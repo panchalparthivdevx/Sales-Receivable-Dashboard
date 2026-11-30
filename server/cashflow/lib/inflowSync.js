@@ -43,7 +43,7 @@ function create({ zr, cfgNow, log = console }) {
     if (!co) throw Object.assign(new Error('Unknown company'), { status: 400 });
     return { co, cfg };
   };
-  const paceOf = cfg => Number(cfg.settings && cfg.settings.pace_ms) || 1200;
+  const paceOf = cfg => Number(cfg.settings && (cfg.settings.inflow_pace_ms || cfg.settings.pace_ms)) || 1200;
 
   // ── Bank accounts and balances ──────────────────────────────────────────────
   async function bankAccounts(co, { force = false, paceMs = 1200 } = {}) {

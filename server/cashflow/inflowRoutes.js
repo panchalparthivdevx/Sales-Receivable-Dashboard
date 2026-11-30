@@ -39,6 +39,35 @@ function cleanFields(body) {
   if (out.agreement_start && out.agreement_end && out.agreement_end < out.agreement_start) throw fail(400, 'The agreement end date is before its start date');
   return out;
 }
+/** Monthly Billing set per month: { 'YYYY-MM': amount | '' / null (back to the every-month amount) } */
+function cleanByMonth(obj) {
+  if (obj === undefined) return undefined;
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw fail(400, 'Monthly Billing must be given per month');
+  const out = {};
+  for (const [m, v] of Object.entries(obj).slice(0, 120)) {
+    if (!IC.isMonth(m)) throw fail(400, `"${m}" is not a month`);
+    if (v === '' || v === null) { out[m] = null; continue; }
+    const n = Number(String(v).replace(/[₹,\s]/g, ''));
+    if (!Number.isFinite(n) || n < 0) throw fail(400, `The Monthly Billing for ${M.label(m)} must be an amount (0 or more)`);
+    out[m] = Math.round(n * 100) / 100;
+  }
+  return out;
+}
+/** Applies a per-month patch to a client row → history entries */
+function applyByMonth(row, patch, by, at, via = 'manual') {
+  const changes = [];
+  if (!patch) return changes;
+  row.monthly_by_month = { ...(row.monthly_by_month || {}) };
+  row.src = { ...(row.src || {}), monthly_by_month: { ...((row.src && row.src.monthly_by_month) || {}) } };
+  for (const [m, v] of Object.entries(patch)) {
+    const cur = row.monthly_by_month[m] === undefined ? null : row.monthly_by_month[m];
+    if (cur === v) continue;
+    changes.push({ at, by, field: `Monthly Billing ${M.label(m)}`, from: cur, to: v === null ? '(every-month amount)' : v });
+    if (v === null) delete row.monthly_by_month[m]; else row.monthly_by_month[m] = v;
+    row.src.monthly_by_month[m] = via;
+  }
+  return changes;
+}
 function cleanLinks(list) {
   if (!Array.isArray(list)) throw fail(400, 'Links must be a list');
   const out = [], seen = new Set();
@@ -125,6 +154,7 @@ function mount(router, h) {
     const co = companyOf(req);
     const body = req.body || {};
     const f = cleanFields(body);
+    const byMonth = cleanByMonth(body.monthly_by_month);
     if (!f.group) throw fail(400, 'Choose the receivable group');
     const link = body.cust ? cleanLinks([{ cust: body.cust, bid: body.bid || '', cname: body.cust_name, bname: body.branch_name }])[0] : null;
     if (!link && !f.client_label) throw fail(400, 'Choose the Zoho customer, or type the client name');
@@ -143,6 +173,7 @@ function mount(router, h) {
       }
       const row = { id, source: link ? 'zoho' : 'manual', ...(link ? { zoho_cname: link.cname, zoho_bname: link.bname } : { links: [] }), created_by: byName(req), created_at: now(), src: {}, history: [] };
       for (const [k, v] of Object.entries(f)) { row[k] = v; row.src[k] = 'manual'; }
+      applyByMonth(row, byMonth, byName(req), now());
       doc.clients[id] = row;
       return { out: row, doc };
     });
@@ -156,6 +187,7 @@ function mount(router, h) {
     if (!/^(z:\d{1,25}:(\d{1,25}|0)|cl[\w]{4,40})$/.test(id)) return bad(res, 400, 'Unknown client');
     const body = req.body || {};
     const f = cleanFields(body);
+    const byMonth = cleanByMonth(body.monthly_by_month);
     const links = body.links !== undefined ? cleanLinks(body.links) : undefined;
     if (links && id.startsWith('z:') && !links.some(l => IN.autoId(l.cust, l.bid) === id)) return bad(res, 400, 'A client made from a Zoho customer keeps that customer and branch — other links can be added or removed');
     const out = await store.update(`inflow_${co.id}`, docDef(), doc => {
@@ -177,6 +209,7 @@ function mount(router, h) {
         changes.push({ at: now(), by: byName(req), field: 'links', from: IN.linksOf(row).map(l => `${l.cname || l.cust}${l.bname ? ` @ ${l.bname}` : ''}`).join('; ') || null, to: links.map(l => `${l.cname || l.cust}${l.bname ? ` @ ${l.bname}` : ''}`).join('; ') || '(none)' });
         row.links = links;
       }
+      changes.push(...applyByMonth(row, byMonth, byName(req), now()));
       if (!changes.length) return { out: { ...row, changed: [] }, doc };
       if (row.agreement_start && row.agreement_end && row.agreement_end < row.agreement_start) throw fail(400, 'The agreement end date is before its start date');
       row.history = [...(row.history || []), ...changes].slice(-60);
@@ -332,4 +365,4 @@ function mount(router, h) {
   }));
 }
 
-module.exports = { mount, cleanFields, cleanAmounts, cleanLinks };
+module.exports = { mount, cleanFields, cleanAmounts, cleanLinks, cleanByMonth };

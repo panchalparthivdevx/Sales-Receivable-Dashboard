@@ -113,6 +113,20 @@ test('three groups: Inter Company found by name, a team move, a manual row claim
   assert.equal(v.summary.total.total, 118000 + 59000 + 23600 + 11800 + 4720);
 });
 
+test('Monthly Billing in every month block: a month\'s own amount wins (0 too); else the every-month amount inside the agreement period', () => {
+  const doc = { clients: {
+    'z:c1:b1': { id: 'z:c1:b1', monthly_amount: 100000, agreement_start: '2026-12-15', agreement_end: '2027-02-28', monthly_by_month: { '2027-01': 110000, '2027-02': 0 } },
+    'z:c2:b1': { id: 'z:c2:b1', monthly_amount: 5000 },                    // no agreement dates → every month
+  } };
+  const x = inv({ id: '41', date: '2026-11-03', cust: 'c1', sub: 1000, gst: 180 });
+  const v = build([part([x], { doc })]);
+  const c1 = v.groups[0].clients.find(c => c.id === 'z:c1:b1'), c2 = v.groups[0].clients.find(c => c.id === 'z:c2:b1');
+  assert.deepEqual(MONTHS.map(m => c1.budget[m] ? `${c1.budget[m].amount}/${c1.budget[m].src}` : '-'), ['-', '100000/default', '110000/month', '0/month', '-']);
+  assert.deepEqual(MONTHS.map(m => c2.budget[m] && c2.budget[m].amount), [5000, 5000, 5000, 5000, 5000]);
+  assert.deepEqual(MONTHS.map(m => v.groups[0].totals[m].budget), [5000, 105000, 115000, 5000, 5000], 'section total per month');
+  assert.equal(v.summary.total.cells['2026-11'], 1180, 'the budget is shown, not added to Total Inflow');
+});
+
 test('bank balances: exact-name mapping, a real ₹0, an unmapped account and a missing line flag the subtotal; opening month only', () => {
   const accounts = { at: 'x', rows: IC.DEVX_BANK.filter(r => r.id !== 'mizuho').map((r, i) => ({ id: `a${i}`, name: r.label, type: 'bank' })) };
   const ids = Object.fromEntries(accounts.rows.map(a => [a.name, a.id]));

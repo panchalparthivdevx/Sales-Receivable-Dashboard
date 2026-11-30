@@ -8,7 +8,7 @@ import { C, Modal, Drawer } from '../cfUi';
 
 const GROUPS = [['regular', 'Client Receivables'], ['intercompany', 'Client Receivables (Inter Company)'], ['other', 'Client Receivables (Others)']];
 const MANUAL = [
-  ['monthly_amount', 'Monthly Billing / Contract Amount / Budgeted Amount (₹)', 'amount'], ['security_deposit', 'Client Sec. Deposit (₹)', 'amount'],
+  ['monthly_amount', 'Monthly Billing / Contract / Budgeted Amount — every month (₹)', 'amount'], ['security_deposit', 'Client Sec. Deposit (₹)', 'amount'],
   ['agreement_start', 'Agreement Start Date', 'date'], ['agreement_end', 'Agreement End Date', 'date'], ['lockin_end', 'Lock-in End Date', 'date'],
   ['escalation_date', 'Escalation Date', 'date'], ['escalation_pct', 'Escalation %', 'pct'],
 ];
@@ -81,6 +81,8 @@ export function CustomerPicker({ company, value, onChange }) {
 export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged, onDrill }) {
   const init = () => ({ group: c.group, client_label: c.client_label, branch_label: c.branch_label, notes: c.notes, ...c.manual });
   const [f, setF] = useState(init);
+  const initBm = () => Object.fromEntries(view.months.map(m => [m, c.by_month[m] !== undefined ? String(c.by_month[m]) : '']));
+  const [bm, setBm] = useState(initBm);
   const [links, setLinks] = useState(c.links);
   const [adding, setAdding] = useState(null);
   const [err, setErr] = useState('');
@@ -89,6 +91,8 @@ export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged
   const base = init();
   const changed = Object.keys(f).filter(k => String(f[k] ?? '') !== String(base[k] ?? ''));
   const linksChanged = JSON.stringify(links.map(l => `${l.cust}|${l.bid}`)) !== JSON.stringify(c.links.map(l => `${l.cust}|${l.bid}`));
+  const bmBase = initBm();
+  const bmChanged = view.months.filter(m => bm[m].trim() !== bmBase[m]);
   const canEdit = rights.plan;
   const months = view.months.filter(m => c.cells[m]);
 
@@ -98,6 +102,7 @@ export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged
       const body = { company: c.company, zoho_cname: c.zoho_cname, zoho_bname: c.zoho_bname };
       for (const k of changed) body[k] = f[k];
       if (linksChanged) body.links = links;
+      if (bmChanged.length) body.monthly_by_month = Object.fromEntries(bmChanged.map(m => [m, bm[m].trim() === '' ? null : bm[m].trim()]));
       await cf.saveClient(c.id, body);
       onChanged('Client saved.');
     } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
@@ -146,9 +151,22 @@ export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged
         <fieldset disabled={!canEdit} style={{ border: 'none', padding: 0, margin: 0 }}><ManualFields f={f} set={set} src={c.src} /></fieldset>
         <Field label="Notes" style={{ marginTop: 10 }}><textarea style={{ ...full, minHeight: 50 }} disabled={!canEdit} value={f.notes || ''} onChange={e => set('notes', e.target.value)} /></Field>
         <div style={{ ...S.small, marginTop: 6 }}>The Client Sec. Deposit is kept apart: it is not a monthly receipt and is not in any total of the summary.</div>
+        <div style={{ fontWeight: 700, fontSize: '0.8rem', margin: '12px 0 4px' }}>Monthly Billing / Contract / Budgeted Amount by month</div>
+        <div style={{ ...S.small, marginBottom: 6 }}>Shown first in each month block. Leave a month empty to use the every-month amount above (only inside the agreement period when its dates are entered); type an amount — 0 included — to set that month's own figure.</div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(118px, 1fr))', gap: 8 }}>
+          {view.months.map(m => {
+            const def = c.budget[m] && c.budget[m].src === 'default' ? c.budget[m].amount : null;
+            return (
+              <Field key={m} label={monthLabel(m)}>
+                <input aria-label={`Monthly Billing ${monthLabel(m)}`} inputMode="decimal" disabled={!canEdit} style={{ ...full, textAlign: 'right', ...(bm[m] !== '' ? { fontWeight: 600 } : {}) }}
+                  value={bm[m]} placeholder={def !== null ? inr(def) : '—'} onChange={e => { const v = e.target.value; setBm(x => ({ ...x, [m]: v })); }} />
+              </Field>
+            );
+          })}
+        </div>
         {canEdit && <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' }}>
-          <button type="button" style={S.primary} disabled={busy || (!changed.length && !linksChanged)} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
-          {(changed.length > 0 || linksChanged) && <button type="button" style={S.ghost} onClick={() => { setF(init()); setLinks(c.links); }}>Undo changes</button>}
+          <button type="button" style={S.primary} disabled={busy || (!changed.length && !linksChanged && !bmChanged.length)} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
+          {(changed.length > 0 || linksChanged || bmChanged.length > 0) && <button type="button" style={S.ghost} onClick={() => { setF(init()); setLinks(c.links); setBm(initBm()); }}>Undo changes</button>}
           <span style={{ flex: 1 }} />
           {!c.links.length && <button type="button" style={S.danger} onClick={remove}><Trash2 size={12} /> Remove client</button>}
         </div>}
@@ -217,6 +235,7 @@ export function AddClientModal({ meta, company, onClose, onSaved }) {
 }
 
 const ACTION = { create: ['new client', 'green'], update: ['updated', 'blue'], unchanged: ['no change', 'grey'], duplicate: ['skipped (duplicate)', 'red'] };
+const fieldName = x => (String(x).startsWith('monthly:') ? `Monthly Billing ${monthLabel(x.slice(8))}` : FIELD_SHORT[x] || x);
 const FIELD_SHORT = { monthly_amount: 'monthly billing', agreement_start: 'agreement start', agreement_end: 'agreement end', lockin_end: 'lock-in end', escalation_date: 'escalation date', escalation_pct: 'escalation %', security_deposit: 'security deposit', group: 'group' };
 
 export function ImportDialog({ meta, company, onClose, onDone }) {
@@ -261,8 +280,8 @@ export function ImportDialog({ meta, company, onClose, onDone }) {
                 <td style={S.td}>{a.match ? <>{a.match.customer}<div style={S.small}>{a.match.branch || ''}{a.match.customer_how !== 'same name' ? ` · ${a.match.customer_how}` : ''}{a.match.branch_how && a.match.branch_how !== 'same name' ? ` · branch: ${a.match.branch_how}` : ''}</div></> : <Tag tone="amber">not found</Tag>}</td>
                 <td style={S.td}><Tag tone={ACTION[a.action][1]}>{ACTION[a.action][0]}</Tag></td>
                 <td style={S.td}>
-                  {a.changes.length > 0 && <div style={S.small}>sets {a.changes.map(x => FIELD_SHORT[x] || x).join(', ')}</div>}
-                  {a.kept.length > 0 && <div style={{ ...S.small, color: '#15803D' }}>kept (edited here): {a.kept.map(x => FIELD_SHORT[x] || x).join(', ')}</div>}
+                  {a.changes.length > 0 && <div style={S.small}>sets {a.changes.map(fieldName).join(', ')}</div>}
+                  {a.kept.length > 0 && <div style={{ ...S.small, color: '#15803D' }}>kept (edited here): {a.kept.map(fieldName).join(', ')}</div>}
                   {a.problems.map((p, j) => <div key={j} style={{ ...S.small, color: '#B45309' }}>{p}</div>)}
                 </td>
               </tr>

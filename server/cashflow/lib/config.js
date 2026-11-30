@@ -45,6 +45,7 @@ const DEFAULTS = {
   },
   settings: {
     pace_ms: 1200,          // one Zoho call every 1.2 s (≈ 50 a minute, well inside Zoho's 150 a minute shared by the whole app)
+    inflow_pace_ms: 800,    // invoices for the Cashflow Summary: one call every 0.8 s (≈ 75 a minute, still half of Zoho's limit)
     step_seconds_pc: 600,   // a refresh step on the office PC
     step_seconds_online: 230, // a refresh step online (Vercel ends a request after 300 s)
     balance_tolerance: 1,   // ₹ — a bill whose figures here differ from Zoho's balance by more is flagged

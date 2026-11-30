@@ -183,6 +183,11 @@ test('API: clients — add, duplicates refused, edits and corrected names kept a
     const r = await call('3', 'PUT', `/inflow/clients/${encodeURIComponent('z:1:11')}`, { company: 'devx', monthly_amount: 118000, agreement_start: '2026-04-01', agreement_end: '2029-03-31', escalation_pct: 5, client_label: 'Acme (corrected)', zoho_cname: 'ACME LTD' });
     assert.equal(r.status, 200); assert.deepEqual(r.body.client.changed.sort(), ['agreement_end', 'agreement_start', 'client_label', 'escalation_pct', 'monthly_amount']);
     assert.equal((await call('3', 'PUT', `/inflow/clients/${encodeURIComponent('z:1:11')}`, { company: 'devx', agreement_start: '2030-01-01' })).status, 400, 'end before start refused');
+    // Monthly Billing for one month (December escalated), and back to the every-month amount
+    const mb = await call('3', 'PUT', `/inflow/clients/${encodeURIComponent('z:1:11')}`, { company: 'devx', monthly_by_month: { '2026-12': '1,23,900', '2027-01': 0 } });
+    assert.equal(mb.status, 200); assert.deepEqual(mb.body.client.changed, ['Monthly Billing Dec-26', 'Monthly Billing Jan-27']);
+    assert.equal((await call('3', 'PUT', `/inflow/clients/${encodeURIComponent('z:1:11')}`, { company: 'devx', monthly_by_month: { '2027-02': -5 } })).status, 400);
+    assert.equal((await call('2', 'PUT', `/inflow/clients/${encodeURIComponent('z:1:11')}`, { company: 'devx', monthly_by_month: { '2027-02': 5 } })).status, 403);
     assert.equal((await call('3', 'POST', '/inflow/clients', { company: 'devx', group: 'regular', client_label: 'Future Client', branch_label: 'Ahm_New', monthly_amount: 50000 })).status, 200);
     assert.equal((await call('3', 'POST', '/inflow/clients', { company: 'devx', group: 'regular', client_label: 'future client', branch_label: 'AHM_NEW' })).status, 409);
     // a Zoho refresh (whole list + bank again) keeps everything entered here
@@ -191,6 +196,8 @@ test('API: clients — add, duplicates refused, edits and corrected names kept a
     const acme = rowOf(v, 'Acme (corrected)');
     assert.equal(acme.zoho_cname, 'ACME LTD', 'still linked to the Zoho customer');
     assert.deepEqual([acme.manual.monthly_amount, acme.manual.agreement_start, acme.manual.escalation_pct], [118000, '2026-04-01', 5]);
+    assert.deepEqual(['2026-11', '2026-12', '2027-01', '2027-02'].map(m => acme.budget[m].amount), [118000, 123900, 0, 118000], 'Monthly Billing per month kept across the refresh');
+    assert.equal(grp(v, 'regular').totals['2026-12'].budget, 123900 + 50000, 'section total: ACME December + Future Client every month');
     assert.equal(acme.cells['2026-11'].out, 46000, 'its invoices still come from Zoho');
     const widgets = rowOf(v, 'WIDGETS PVT LTD');
     assert.equal(widgets.group, 'other'); assert.equal(widgets.manual.security_deposit, 35400);
@@ -300,5 +307,27 @@ test('import: dry run changes nothing; edits made in the app are never overwritt
     // a file without the headings is refused
     const bad = await upload(call, workbook([['nothing here']]));
     assert.equal(bad.status, 400);
+  } finally { close(); }
+});
+
+test('import: the screen\'s layout — Monthly Billing inside each month block, before Basic Amount — fills each month', async () => {
+  const { call, close } = await app();
+  try {
+    const SUBS = ['Monthly Billing/ Contract Amount/ Budgeted Amount', 'Basic Amount', 'Invoice Amt.', 'TDS', 'Receivable Amount', 'Payment Received Date', 'Payment Received Amount', 'Outstanding Amount'];
+    const months = [new Date(Date.UTC(2026, 10, 1)), new Date(Date.UTC(2026, 11, 1)), 'Jan-27'];      // Excel dates and a typed heading
+    const head = ['', 'Branch Name', 'Client Name', 'Agreement Start Date', 'Agreement End Date', 'Lock-in End Date', 'Escalation Date', 'Escalation %', 'Client Sec. Deposit',
+      ...months.flatMap(m => [m, '', '', '', '', '', '', ''])];
+    const sub = ['', '', '', '', '', '', '', '', '', ...months.flatMap(() => SUBS)];
+    const data = ['', 'Amd_The First', 'ACME LTD', '01-04-2026', '', '', '', '', '', 118000, '', '', '', '', '', '', '', 123900, '', '', '', '', '', '', '', 123900];
+    const r = await upload(call, workbook([['Client Receivables'], head, sub, data]));
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(r.body.actions[0].changes.sort(), ['agreement_start', 'group', 'monthly:2026-11', 'monthly:2026-12', 'monthly:2027-01']);
+    const acme = rowOf(await view(call), 'ACME LTD');
+    assert.deepEqual(['2026-11', '2026-12', '2027-01', '2027-02'].map(m => acme.budget[m] ? acme.budget[m].amount : null), [118000, 123900, 123900, null]);
+    // a month changed in the app is kept on the next import
+    await call('3', 'PUT', `/inflow/clients/${encodeURIComponent('z:1:11')}`, { company: 'devx', monthly_by_month: { '2026-12': 130000 } });
+    const again = await upload(call, workbook([['Client Receivables'], head, sub, data]));
+    assert.deepEqual(again.body.actions[0].kept, ['monthly:2026-12']);
+    assert.equal(rowOf(await view(call), 'ACME LTD').budget['2026-12'].amount, 130000);
   } finally { close(); }
 });

@@ -200,6 +200,21 @@ function addTo(cell, at, key) {
 }
 const finishCell = c => ({ ...c, dates: [...new Set(c.dates)].sort() });
 
+/**
+ * "Monthly Billing / Contract Amount / Budgeted Amount" of a client for a month (kept by hand, shown first in each month block):
+ * an amount set for that month wins (0 included); otherwise the client's every-month amount — but only inside the agreement period
+ * when its start / end dates are entered. → { amount, src: 'month' | 'default' } or null
+ */
+function budgetOf(v, m) {
+  const set = v.by_month && v.by_month[m];
+  if (set !== undefined && set !== null && set !== '') return { amount: r2(set), src: 'month' };
+  const def = v.manual && v.manual.monthly_amount;
+  if (def === '' || def === null || def === undefined) return null;
+  const st = v.manual.agreement_start, en = v.manual.agreement_end;
+  if ((st && st > M.monthEnd(m)) || (en && en < M.monthStart(m))) return null;
+  return { amount: r2(def), src: 'default' };
+}
+
 // ── The whole inflow view ─────────────────────────────────────────────────────
 
 /**
@@ -230,6 +245,7 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
         client_label: (s && s.client_label) || '', branch_label: (s && s.branch_label) || '',
         links, manual: {}, src: (s && s.src) || {}, notes: (s && s.notes) || '', history: ((s && s.history) || []).slice(-30),
         updated_by: (s && s.updated_by) || '', updated_at: (s && s.updated_at) || '', created_by: (s && s.created_by) || '', cells: {},
+        by_month: (s && s.monthly_by_month) || {}, budget: {},
       };
       for (const f of IC.MANUAL_FIELDS) v.manual[f] = s && s[f] !== undefined && s[f] !== null ? s[f] : '';
       byId.set(id, v);
@@ -269,6 +285,7 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
       v.branch = v.branch_label || v.zoho_bname || '';
       v.name_corrected = !!(v.client_label || v.branch_label);
       for (const m of Object.keys(v.cells)) v.cells[m] = finishCell(v.cells[m]);
+      for (const m of months) { const b = budgetOf(v, m); if (b) v.budget[m] = b; }
       // a row made from Zoho is shown while it has invoices in the months shown or the team has kept details for it
       if (v.saved || Object.keys(v.cells).length) viewRows.push(v);
     }
@@ -281,7 +298,7 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
     for (const m of months) {
       const t = blankCell();
       for (const c of clients) { const x = c.cells[m]; if (!x) continue; for (const k of CELL_NUM) t[k] = r2(t[k] + x[k]); t.n += x.n; t.invoices.push(...x.invoices); }
-      totals[m] = { ...t, dates: [] };
+      totals[m] = { ...t, dates: [], budget: r2(sum(clients, c => (c.budget[m] ? c.budget[m].amount : 0))) };
     }
     const contract = r2(sum(clients, c => c.manual.monthly_amount));
     const deposits = r2(sum(clients, c => c.manual.security_deposit));
@@ -328,5 +345,5 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
 
 module.exports = {
   r2, num, norm, FAR, listSig, compactInvoice, counts, invoiceAt, zohoDiff, monthsBetween, rangeOf,
-  balanceSheetRows, autoMatch, bankView, linkKey, autoId, linksOf, autoGroup, claims, buildInflow,
+  balanceSheetRows, autoMatch, bankView, linkKey, autoId, linksOf, autoGroup, claims, budgetOf, buildInflow,
 };

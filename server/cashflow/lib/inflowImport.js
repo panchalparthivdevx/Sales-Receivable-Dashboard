@@ -58,6 +58,15 @@ function toPct(cell) {
   return Number.isFinite(n) ? { v: n } : { v: null };
 }
 
+/** A month heading cell (an Excel date such as Nov-26, or text "Nov-26" / "November/26") → YYYY-MM */
+function monthOfHeader(c) {
+  if (!c || c.v === undefined || c.v === null || c.v === '') return null;
+  if (typeof c.v === 'number') return c.v > 30000 && c.v < 80000 ? (excelDate(c.v) || '').slice(0, 7) || null : null;
+  const m = /^([A-Za-z]{3,9})[\s\-/'’]*(\d{2}|\d{4})$/.exec(String(c.w ?? c.v).trim());
+  const mo = m && MON[m[1].slice(0, 3).toLowerCase()];
+  return mo ? `${m[2].length === 2 ? `20${m[2]}` : m[2]}-${pad(mo)}` : null;
+}
+
 const HEAD = [
   ['branch', t => t === 'branch name' || t === 'branch'],
   ['client', t => t === 'client name' || t === 'client' || t === 'customer name'],
@@ -107,6 +116,17 @@ function parseWorkbook(buffer) {
         if (!t) continue;
         for (const [k, test] of HEAD) if (cols[k] === undefined && test(t)) { cols[k] = C; break; }
       }
+      // month blocks: a month heading (Nov-26 …) spans its columns; a "Monthly Billing …" heading in the row below, inside a block,
+      // is that month's own amount (the screen's layout). A single column D (the workbook's layout) is the every-month amount.
+      cols.byMonth = {};
+      let cur = null;
+      for (let C = rg.s.c; C <= lastC; C++) {
+        const m = monthOfHeader(cell(C));
+        if (m) cur = m;
+        if (!cur) continue;
+        const below = ws[XLSX.utils.encode_cell({ r: R + 1, c: C })];
+        if (/monthly|contract amount|budget/.test(norm(below ? below.w ?? below.v : ''))) cols.byMonth[C] = cur;
+      }
       if (!group) group = 'regular';
       continue;
     }
@@ -123,6 +143,12 @@ function parseWorkbook(buffer) {
       else { const p = toPct(c); v = p.v; if (p.note) row.problems.push(`${IC.FIELD_LABEL[f]} ${p.note}`); }
       if (v === null) { row.problems.push(`${IC.FIELD_LABEL[f]} "${text(cols[f])}" could not be read — left out`); continue; }
       if (v !== '') row.values[f] = v;
+    }
+    row.byMonth = {};
+    for (const [C, m] of Object.entries(cols.byMonth || {})) {
+      const v = toAmount(cell(Number(C)));
+      if (v === null) row.problems.push(`Monthly Billing for ${m} "${text(Number(C))}" could not be read — left out`);
+      else if (v !== '') row.byMonth[m] = v;
     }
     sections[group].push(row);
   }
@@ -216,6 +242,15 @@ function applyImport(doc, parsed, { customers = [], branches = [], pairs = new M
         row[f] = v; row.src[f] = 'import'; a.changes.push(f);
       };
       for (const [f, v] of Object.entries(x.values)) set(f, v);
+      for (const [m, v] of Object.entries(x.byMonth || {})) {                 // the month's own Monthly Billing
+        const cur = row.monthly_by_month && row.monthly_by_month[m] !== undefined ? row.monthly_by_month[m] : '';
+        if (String(cur) === String(v)) continue;
+        if (!isNew && row.src.monthly_by_month && row.src.monthly_by_month[m] === 'manual') { a.kept.push(`monthly:${m}`); continue; }
+        hist.push({ at, by, field: `Monthly Billing ${m}`, from: cur === '' ? null : cur, to: v, via: `import${file ? ` (${file})` : ''}` });
+        row.monthly_by_month = { ...(row.monthly_by_month || {}), [m]: v };
+        row.src.monthly_by_month = { ...(row.src.monthly_by_month || {}), [m]: 'import' };
+        a.changes.push(`monthly:${m}`);
+      }
       const curGroup = row.group || '';
       if (curGroup !== g) {
         if (!isNew && row.src.group === 'manual' && curGroup) a.kept.push('group');
