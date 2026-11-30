@@ -29,7 +29,8 @@ function BudgetCell({ c, m, canEdit, onSaved, onError }) {
   const [busy, setBusy] = useState(false);
   const ref = useRef(null);
   const cancelled = useRef(false);
-  useEffect(() => { if (edit && ref.current) { cancelled.current = false; ref.current.focus(); } }, [edit]);
+  // the amount is selected when the box opens, so typing replaces it (as in Excel) instead of adding digits to it
+  useEffect(() => { if (edit && ref.current) { cancelled.current = false; ref.current.focus(); ref.current.select(); } }, [edit]);
   const shown = b ? <span style={b.src === 'default' ? { color: '#5D6C7B' } : { fontWeight: 600 }} title={b.src === 'default' ? 'The client\'s every-month amount (type to set this month\'s own amount)' : 'Set for this month'}>{inr(b.amount)}</span> : '';
   if (!canEdit) return shown;
   if (!edit) return <button type="button" aria-label={`Monthly Billing ${c.client} ${longMonth(m)}`} style={{ ...C.link, textDecoration: 'none', color: 'inherit', minWidth: 60, minHeight: 18, textAlign: 'right' }} onClick={() => { setVal(c.by_month[m] !== undefined ? String(c.by_month[m]) : ''); setEdit(true); }}>{shown || <span style={{ color: '#C9D3CE' }}>+ add</span>}</button>;
@@ -99,23 +100,47 @@ export default function ReceivablesTab({ view, meta, rights, filters, onChanged,
   );
 }
 
+const NUM = ['basic', 'inv', 'tds', 'rec', 'received', 'out'];
+/** Totals of some clients for a month: Monthly Billing and the Zoho columns, and the invoices behind them */
+function sumRows(list, m) {
+  const t = { budget: 0, basic: 0, inv: 0, tds: 0, rec: 0, received: 0, out: 0, n: 0, invoices: [] };
+  for (const c of list) {
+    const x = c.cells[m];
+    if (x) { for (const k of NUM) t[k] += x[k]; t.n += x.n; t.invoices.push(...x.invoices); }
+    if (c.budget[m]) t.budget += c.budget[m].amount;
+  }
+  return t;
+}
+const NO_BRANCH = '(no branch)';
+
 function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, onSaved, onError }) {
   const [collapsed, setCollapsed] = useState(false);
-  // totals: the group's own totals (= the summary row) unless a filter is on
-  const tot = m => (filtering ? rows.reduce((t, c) => {
-    const x = c.cells[m];
-    if (x) for (const [k] of SUB) if (k !== 'dates' && k !== 'budget') t[k] = (t[k] || 0) + x[k];
-    t.budget = (t.budget || 0) + (c.budget[m] ? c.budget[m].amount : 0);
-    return t;
-  }, {}) : g.totals[m]);
-  const fixedTot = k => rows.reduce((s, c) => s + (Number(c.manual[k]) || 0), 0);
+  // branches: a header row each, carrying the branch's own totals; clients show under an opened branch
+  const branches = useMemo(() => {
+    const map = new Map();
+    for (const c of rows) { const b = c.branch || NO_BRANCH; if (!map.has(b)) map.set(b, []); map.get(b).push(c); }
+    return [...map];
+  }, [rows]);
+  const [openB, setOpenB] = useState(() => new Set());
+  const branchKey = branches.map(([b]) => b).join('\u0001');
+  // a search opens the branches it finds (keyed on the names, so it runs once per change, not on every render)
+  useEffect(() => { if (filtering) setOpenB(new Set(branchKey ? branchKey.split('\u0001') : [])); }, [filtering, branchKey]);
+  const toggle = b => setOpenB(s => { const n = new Set(s); if (n.has(b)) n.delete(b); else n.add(b); return n; });
+  // the all-branches total: the group's own totals (= the summary row) unless a filter is on
+  const tot = m => (filtering ? sumRows(rows, m) : g.totals[m]);
+  const depositOf = list => list.reduce((s, c) => s + (Number(c.manual.security_deposit) || 0), 0);
   const th = { ...S.th, whiteSpace: 'normal', lineHeight: 1.25, verticalAlign: 'bottom' };
   const multi = view.statuses && Object.keys(view.statuses).length > 1;
+  const allOpen = branches.length > 0 && branches.every(([b]) => openB.has(b));
+  const BR = { background: '#F3F7F5' };
   return (
     <div style={S.card}>
       <div style={{ ...S.cardHead, padding: '0.6rem 1rem' }}>
         <button type="button" style={{ ...C.link, textDecoration: 'none', fontWeight: 700, fontSize: '0.9rem', color: '#18191B' }} onClick={() => setCollapsed(x => !x)}>{collapsed ? '▸' : '▾'} {g.label}</button>
-        <span style={S.small}>{rows.length} client{rows.length === 1 ? '' : 's'}{filtering ? ` shown of ${g.clients.length}` : ''}</span>
+        <span style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+          <span style={S.small}>{branches.length} branch{branches.length === 1 ? '' : 'es'} · {rows.length} client{rows.length === 1 ? '' : 's'}{filtering ? ` shown of ${g.clients.length}` : ''}</span>
+          {!collapsed && branches.length > 0 && <button type="button" style={{ ...S.ghost, padding: '0.2rem 0.55rem', fontSize: '0.72rem' }} onClick={() => setOpenB(allOpen ? new Set() : new Set(branches.map(([b]) => b)))}>{allOpen ? 'Collapse all branches' : 'Expand all branches'}</button>}
+        </span>
       </div>
       {!collapsed && (
         <div style={{ overflow: 'auto', maxHeight: '64vh' }}>
@@ -135,9 +160,33 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
             </thead>
             <tbody>
               {!rows.length && <tr><td style={{ ...S.td, ...stick(0), color: '#9BA8B0' }} colSpan={2}>No clients{filtering ? ' match the filter' : ' in this group yet'}.</td><td style={S.td} colSpan={FIXED.length + months.length * SUB.length} /></tr>}
-              {rows.map(c => (
+              {branches.map(([b, list]) => {
+                const isOpen = openB.has(b);
+                return (
+                  <React.Fragment key={b}>
+                    <tr data-branch-row={b} style={BR}>
+                      <td style={{ ...S.td, ...stick(0, BR), minWidth: W_BRANCH, maxWidth: W_BRANCH, fontWeight: 700 }}>
+                        <button type="button" aria-expanded={isOpen} aria-label={`${isOpen ? 'Collapse' : 'Expand'} ${b}`} style={{ ...C.link, textDecoration: 'none', fontWeight: 700, color: '#18191B', textAlign: 'left' }} onClick={() => toggle(b)}>{isOpen ? '▾' : '▸'} {b}</button>
+                      </td>
+                      <td style={{ ...S.td, ...stick(W_BRANCH, { ...BR, borderRight: '2px solid #DFE7E3' }), minWidth: W_CLIENT, maxWidth: W_CLIENT, fontWeight: 600, color: '#1C4942' }}>
+                        Branch total <span style={{ ...S.small, fontWeight: 400 }}>· {list.length} client{list.length === 1 ? '' : 's'}</span>
+                      </td>
+                      {FIXED.map(([k]) => <td key={k} style={{ ...S.td, ...C.num, fontWeight: 600 }}>{k === 'security_deposit' && depositOf(list) ? inr(depositOf(list)) : ''}</td>)}
+                      {months.flatMap(m => {
+                        const t = sumRows(list, m);
+                        return SUB.map(([k], i) => {
+                          const st = { ...S.td, ...(k !== 'dates' ? C.num : {}), fontWeight: 600, ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) };
+                          if (k === 'dates') return <td key={`${m}-${k}`} style={st} />;
+                          const v = t[k];
+                          if (k === 'budget' || !t.n) return <td key={`${m}-${k}`} style={st}>{k === 'budget' ? (v ? inr(v) : '') : ''}</td>;
+                          return <td key={`${m}-${k}`} style={{ ...st, ...(v < -0.5 ? C.neg : {}) }}><button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} title={`${t.n} invoice(s) of ${b} — show them`}
+                            onClick={() => onDrill({ kind: 'list', month: m, title: `${b} — ${g.label}`, keys: t.invoices })}>{inr(v)}</button></td>;
+                        });
+                      })}
+                    </tr>
+                    {isOpen && list.map(c => (
                 <tr key={c.key}>
-                  <td style={{ ...S.td, ...stick(0), minWidth: W_BRANCH, maxWidth: W_BRANCH }}>{c.branch || <span style={S.small}>—</span>}{multi ? <div style={S.small}>{c.company_name}</div> : null}</td>
+                  <td style={{ ...S.td, ...stick(0), minWidth: W_BRANCH, maxWidth: W_BRANCH, paddingLeft: '1.4rem', color: '#9BA8B0', fontSize: '0.72rem' }}>{c.branch || '—'}{multi ? <div style={S.small}>{c.company_name}</div> : null}</td>
                   <td style={{ ...S.td, ...stick(W_BRANCH, { borderRight: '2px solid #DFE7E3' }), minWidth: W_CLIENT, maxWidth: W_CLIENT }}>
                     <button type="button" style={{ ...C.link, textDecoration: 'none', fontWeight: 600, textAlign: 'left' }} onClick={() => onOpen(c)} title="Open the client's details">{c.client}</button>
                     <div>
@@ -161,12 +210,15 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                     });
                   })}
                 </tr>
-              ))}
-              <tr style={C.groupRow}>
-                <td style={{ ...S.td, ...stick(0, { background: '#F6FAF8' }), fontWeight: 700 }} colSpan={1}>{filtering ? 'Filtered total' : 'Total'}</td>
-                <td style={{ ...S.td, ...stick(W_BRANCH, { background: '#F6FAF8', borderRight: '2px solid #DFE7E3' }), fontWeight: 700 }}>{g.label}</td>
-                {FIXED.map(([k, , , kind]) => <td key={k} style={{ ...S.td, ...C.num, fontWeight: 700 }}>{kind === 'amount' ? inr(fixedTot(k)) : ''}</td>)}
-                {months.flatMap(m => { const t = tot(m) || {}; return SUB.map(([k], i) => <td key={`${m}-${k}`} style={{ ...S.td, ...(k !== 'dates' ? C.num : {}), fontWeight: 700, ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) }}>{k === 'dates' ? '' : (k === 'out' && !filtering ? <button type="button" style={{ ...C.link, fontWeight: 700 }} onClick={() => onDrill({ kind: 'group', group: g.key, month: m })} title="The figure in the Cashflow Summary">{inr(t[k] || 0)}</button> : inr(t[k] || 0))}</td>); })}
+                    ))}
+                  </React.Fragment>
+                );
+              })}
+              <tr data-total-row="1" style={C.groupRow}>
+                <td style={{ ...S.td, ...stick(0, { background: '#E6F0EB' }), fontWeight: 800, borderTop: '2px solid #A7C4BC' }} colSpan={1}>{filtering ? 'Filtered total' : 'Total — all branches'}</td>
+                <td style={{ ...S.td, ...stick(W_BRANCH, { background: '#E6F0EB', borderRight: '2px solid #DFE7E3' }), fontWeight: 800, borderTop: '2px solid #A7C4BC' }}>{g.label}</td>
+                {FIXED.map(([k, , , kind]) => <td key={k} style={{ ...S.td, ...C.num, fontWeight: 700, borderTop: '2px solid #A7C4BC' }}>{kind === 'amount' ? inr(depositOf(rows)) : ''}</td>)}
+                {months.flatMap(m => { const t = tot(m) || {}; return SUB.map(([k], i) => <td key={`${m}-${k}`} style={{ ...S.td, ...(k !== 'dates' ? C.num : {}), fontWeight: 700, borderTop: '2px solid #A7C4BC', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) }}>{k === 'dates' ? '' : (k === 'out' && !filtering ? <button type="button" style={{ ...C.link, fontWeight: 700 }} onClick={() => onDrill({ kind: 'group', group: g.key, month: m })} title="The figure in the Cashflow Summary">{inr(t[k] || 0)}</button> : inr(t[k] || 0))}</td>); })}
               </tr>
             </tbody>
           </table>

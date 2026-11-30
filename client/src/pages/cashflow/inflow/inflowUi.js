@@ -119,6 +119,9 @@ export function InflowDrill({ drill, view, onClose, onTab }) {
       <div style={{ ...S.small, marginBottom: 6 }}>Monthly Billing / Contract / Budgeted Amount for {longMonth(month)}: <b>{b ? inr2(b.amount) : 'not entered'}</b>{b ? (b.src === 'default' ? ' (the every-month amount)' : ' (set for this month)') : ''}</div>
       <InvoiceTable keys={(c.cells[month] && c.cells[month].invoices) || []} view={view} showClient={false} />
     </>);
+  } else if (kind === 'list') {
+    title = drill.title || 'Invoices';
+    body = <InvoiceTable keys={drill.keys || []} view={view} />;
   } else if (kind === 'other') {
     const o = view.others.find(x => x.key === drill.other);
     title = o ? o.label : 'Other inflow';

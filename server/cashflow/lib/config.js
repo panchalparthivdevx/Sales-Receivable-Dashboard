@@ -16,9 +16,10 @@
 const CATEGORY_ORDER = ['brokerage', 'rent', 'electricity'];
 
 const DEFAULTS = {
+  // The user's instruction (30 Nov 2026): Management Cash Flow reads Zoho organisation 60027116474 (Dev Accelerator Ltd) only.
+  // Entries kept earlier for another company stay stored (plan_neddle …) but are no longer read or shown.
   companies: [
     { id: 'devx', name: 'Dev Accelerator Ltd', org_id: '60027116474' },
-    { id: 'neddle', name: 'Needle And Thread Designs LLP', org_id: '60007894213' },
   ],
   categories: {
     brokerage: {
@@ -54,11 +55,10 @@ const DEFAULTS = {
 
 const clone = v => JSON.parse(JSON.stringify(v));
 
-/** Stored configuration over the defaults (a category or company added later is picked up) */
+/** Stored configuration over the defaults (a category added later is picked up). The companies are always the defaults. */
 function merge(saved) {
   const c = clone(DEFAULTS);
   if (!saved || typeof saved !== 'object') return c;
-  if (Array.isArray(saved.companies) && saved.companies.length) c.companies = saved.companies;
   for (const k of Object.keys(c.categories)) {
     const s = saved.categories?.[k];
     if (s && typeof s === 'object') c.categories[k] = { ...c.categories[k], ...s, kind: c.categories[k].kind };

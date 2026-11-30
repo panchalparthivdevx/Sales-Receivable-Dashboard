@@ -108,7 +108,7 @@ export default function CashFlow() {
   }
   async function copyBudgets(cat) {
     const from = addMonths(filters.month, -1);
-    const company = filters.company === 'all' ? (window.prompt(`Copy for which company? (${meta.companies.map(c => c.id).join(' / ')})`, meta.companies[0].id) || '').trim() : filters.company;
+    const company = meta.companies.length === 1 ? meta.companies[0].id : filters.company === 'all' ? (window.prompt(`Copy for which company? (${meta.companies.map(c => c.id).join(' / ')})`, meta.companies[0].id) || '').trim() : filters.company;
     if (!company) return;
     if (!window.confirm(`Copy ${monthLabel(from)}'s ${catLabel(cat)} budget lines to ${monthLabel(filters.month)}? Lines already there are not copied again.`)) return;
     try { const r = await cf.copyBudgets({ company, from_month: from, to_month: filters.month, category: cat }); setOk(`${r.added} budget line(s) copied to ${longMonth(filters.month)}.`); loadView(); }
@@ -136,10 +136,14 @@ export default function CashFlow() {
       </div>
 
       <div style={{ ...S.card, padding: '0.6rem 0.9rem', display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-        <label><span style={S.label}>Company</span>
-          <select style={S.select} value={filters.company} onChange={e => setF({ company: e.target.value, branch: '' })}>
-            <option value="all">All companies</option>{meta.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select></label>
+        {meta.companies.length > 1 ? (
+          <label><span style={S.label}>Company</span>
+            <select style={S.select} value={filters.company} onChange={e => setF({ company: e.target.value, branch: '' })}>
+              <option value="all">All companies</option>{meta.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select></label>
+        ) : (
+          <div><span style={S.label}>Company</span><div style={{ ...S.input, background: '#F9F9F9', color: '#5D6C7B' }} title={`Zoho organisation ${meta.companies[0].org_id}`}>{meta.companies[0].name}</div></div>
+        )}
         {isInflow && <>
           <label><span style={S.label}>Opening month</span>
             <select style={S.select} value={filters.from} title="Bank balances are the opening balances of this month (Zoho closing balance of the day before)" onChange={e => setF({ from: e.target.value, to: filters.to && filters.to < e.target.value ? '' : filters.to })}>

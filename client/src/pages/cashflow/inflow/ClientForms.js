@@ -219,7 +219,7 @@ export function AddClientModal({ meta, company, onClose, onSaved }) {
       onClose={onClose} footer={<><button type="button" style={S.ghost} onClick={onClose}>Cancel</button><button type="button" style={S.primary} disabled={busy} onClick={submit}>{busy ? 'Saving…' : 'Add client'}</button></>}>
       {err && <div style={S.error}>{err}</div>}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 10 }}>
-        <Field label="Company"><select style={{ ...S.select, width: '100%', maxWidth: 'none' }} value={f.company} onChange={e => { set('company', e.target.value); setPick(null); }}>{meta.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+        {meta.companies.length > 1 ? <Field label="Company"><select style={{ ...S.select, width: '100%', maxWidth: 'none' }} value={f.company} onChange={e => { set('company', e.target.value); setPick(null); }}>{meta.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field> : null}
         <Field label="Receivable group"><select style={{ ...S.select, width: '100%', maxWidth: 'none' }} value={f.group} onChange={e => set('group', e.target.value)}>{GROUPS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
       </div>
       {!notInZoho && <CustomerPicker key={f.company} company={f.company} value={pick} onChange={setPick} />}
@@ -262,7 +262,7 @@ export function ImportDialog({ meta, company, onClose, onDone }) {
       </>}>
       {err && <div style={S.error}>{err}</div>}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 10 }}>
-        <Field label="Company"><select style={S.select} value={co} onChange={e => { setCo(e.target.value); setCheck(null); }}>{meta.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+        {meta.companies.length > 1 && <Field label="Company"><select style={S.select} value={co} onChange={e => { setCo(e.target.value); setCheck(null); }}>{meta.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>}
         <Field label="Excel file"><input type="file" accept=".xlsx,.xlsm,.xls" onChange={e => { setFile(e.target.files[0] || null); setCheck(null); }} /></Field>
       </div>
       <div style={{ ...S.small, marginBottom: 8 }}>Importing again is safe: a client already here is updated, never added twice. A field changed here in the app is never overwritten by the file — it is listed as "kept".</div>

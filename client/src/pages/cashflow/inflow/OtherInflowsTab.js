@@ -121,8 +121,8 @@ function OtherForm({ meta, company, months, edit, onClose, onSaved }) {
       onClose={onClose} footer={<><button type="button" style={S.ghost} onClick={onClose}>Cancel</button><button type="button" style={S.primary} disabled={busy} onClick={submit}>{busy ? 'Saving…' : 'Save'}</button></>}>
       {err && <div style={S.error}>{err}</div>}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-        {!edit && <Field label="Company"><select style={{ ...S.select, width: '100%', maxWidth: 'none' }} value={co} onChange={e => setCo(e.target.value)}>{meta.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>}
-        <Field label="Inflow name" style={edit ? { gridColumn: '1 / -1' } : {}}><input style={{ ...S.input, width: '100%' }} value={name} placeholder="Expected Deposit Refund" onChange={e => setName(e.target.value)} /></Field>
+        {!edit && meta.companies.length > 1 && <Field label="Company"><select style={{ ...S.select, width: '100%', maxWidth: 'none' }} value={co} onChange={e => setCo(e.target.value)}>{meta.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>}
+        <Field label="Inflow name" style={edit || meta.companies.length === 1 ? { gridColumn: '1 / -1' } : {}}><input style={{ ...S.input, width: '100%' }} value={name} placeholder="Expected Deposit Refund" onChange={e => setName(e.target.value)} /></Field>
       </div>
       {!edit && (
         <div style={{ marginTop: 10 }}>

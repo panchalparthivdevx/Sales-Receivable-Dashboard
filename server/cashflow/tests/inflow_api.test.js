@@ -142,6 +142,11 @@ const summary = (v, key) => v.summary.rows.find(r => r.key === key);
 test('API: the Cashflow Summary — bank subtotals at 31 Oct, three groups equal to their detail, history vs today, April 2027 after March', async () => {
   const { w, call, close } = await app();
   try {
+    // Management Cash Flow reads Zoho organisation 60027116474 (Dev Accelerator Ltd) only — even if a stored setting lists another
+    await H.store.write('config', { companies: [{ id: 'neddle', name: 'Needle And Thread Designs LLP', org_id: '60007894213' }] });
+    assert.deepEqual((await call('2', 'GET', '/meta')).body.companies.map(c => c.org_id), ['60027116474']);
+    assert.deepEqual(Object.keys((await call('2', 'GET', '/inflow/view?company=all')).body.statuses), ['devx']);
+    assert.equal((await call('2', 'GET', '/inflow/view?company=neddle')).status, 400);
     const v = await view(call);
     assert.equal(v.from, '2026-11'); assert.equal(v.bank_as_of, '2026-10-31');
     assert.equal(v.months[v.months.indexOf('2027-03') + 1], '2027-04');
