@@ -1,8 +1,46 @@
 # Management Cash Flow
 
-What we planned to pay each month, which bills came, whether payment was initiated on time, what was actually paid, and what still needs action. Every total opens the transactions behind it. In the sidebar it sits under **Finance Overview → Management Cash Flow**. The page is `client/src/pages/CashFlow.js`, and its parts are in `client/src/pages/cashflow/`.
+The monthly management cash flow in the user's own format (the workbook "Cashflow Format.xlsx"), and — for the outflow categories built so far — what we planned to pay each month, which bills came, whether payment was initiated on time, what was actually paid, and what still needs action. Every figure opens what is behind it. In the sidebar it sits under **Finance Overview → Management Cash Flow**. The page is `client/src/pages/CashFlow.js`, and its parts are in `client/src/pages/cashflow/` (inflow screens in `cashflow/inflow/`).
 
-Phase 1 covers three outflow categories, each with its own tab: **Brokerage Charges**, **Rent Expense** and **Electricity Charges**, plus the monthly overview. The other inflow and outflow categories follow once these three are reviewed.
+The page opens on the **Cashflow Summary**. Tabs:
+- **Inflow:** Cashflow Summary, Bank Balances, Client Receivables, Other Inflows (below).
+- **Outflow, Phase 1:** Overview, Brokerage Charges, Rent Expense, Electricity Charges (the rest of this file). The outflow rows of the summary follow once the user shares the Outflow format.
+
+## Inflow (the "Cashflow Format" workbook)
+
+Code: `lib/inflow.js` (calculations), `lib/inflowSync.js` (reading Zoho), `lib/inflowImport.js` (Excel import), `lib/inflowConfig.js` (the workbook's accounts and groups), `inflowRoutes.js` (`/api/cashflow/inflow/*`).
+
+| Summary row (sheet "Cashflow Summery") | Where it comes from |
+|---|---|
+| Bank Balance in Current Accounts / in ESCROW Accounts | Sheet "Bank Balances": its 2 current and 8 escrow accounts, names and order as in the workbook. Each is matched to the Zoho bank account of the same name (else the only one carrying its identifier), or to the account the team chose. Balance = Zoho's balance sheet at the day **before** the opening month (= the opening balance), `show_rows=all` so a real ₹0 is a ₹0. Shown once, in the opening month. An unmatched or unread account is named and its subtotal marked incomplete. |
+| Client Receivables, (Inter Company), (Other) | The **Outstanding Amount** of every client of the group, for the invoices dated in that month (the workbook's Q6 / X6 / AE6 … links, made group totals). An invoice stays in its own month until it is paid, so it is counted once. |
+| Other Inflows | Lines the team adds (name, amounts per month). The heading row carries no amount while open. |
+| Total Inflow | Bank balances (opening month) + the three groups + each other-inflow line — the workbook's `SUM(B2:B12)`, every amount once. It includes opening balances and money still due, not cash received (tooltip on the page). |
+
+**One invoice's seven columns (sheet "Client Receivables"), as at a date** (the page's "Receivables as of"; empty = everything Zoho holds now):
+
+| Column | Rule |
+|---|---|
+| Invoice Amt. | Zoho total + TDS booked on the invoice (Zoho's total is already net of it) = Basic + GST |
+| Basic Amount | Invoice Amt. − GST |
+| TDS | TDS on the invoice + TDS withheld on the customer payments applied to it up to the date (each once; Zoho sometimes holds both, e.g. a TDS-only payment after a full payment) |
+| Receivable Amount | Invoice Amt. − TDS |
+| Payment Received Date / Amount | The payments applied to the invoice up to the date (`/invoices/{id}/payments`). A payment dated before the invoice (an advance) counts from the invoice date. |
+| Outstanding Amount | Receivable − payments − credit notes applied up to the date (`/invoices/{id}/creditsapplied`) − write-off (taken on the last payment date). With no date it equals Zoho's balance; any difference is listed. |
+
+Example (the brief's): ₹1,18,000 invoice with ₹2,000 TDS, ₹70,000 paid in November → receivable ₹1,16,000, outstanding ₹46,000 at 30 November. Settled in December → zero from the settlement date, both dates in its history; the 30-November view still shows ₹46,000.
+
+**Clients.** A row per Zoho customer and branch (from the invoices), in "Client Receivables" unless the name matches a group company (Neddle And Thread, Dev Accelerator → Inter Company). The team can move a client to another group, correct the names shown (Zoho keeps its own), link more Zoho customers / branches to one client, add a client (from Zoho, or "not in Zoho yet") and keep the hand-kept columns D–J: Monthly Billing / Contract / Budget, Agreement Start, End, Lock-in End, Escalation Date, Escalation %, Client Sec. Deposit (kept apart from receipts, in no total). Future months show the blocks empty until Zoho has invoices.
+
+**Import** (Client Receivables → Import from Excel): the populated sheet, found by its headings. Check first (nothing saved), then import. A row lands on its Zoho customer + branch's row (so importing twice adds nothing); an unmatched row becomes a client "not linked to Zoho", found again by its name and branch. A field changed in the app is never overwritten by an import (reported as kept); a field from an earlier import follows the file.
+
+**Reading Zoho.** `GET /invoices` ignores date filters (checked 30 Nov 2026), so it is read newest first and stops below the opening month: the whole window once a day, otherwise only invoices changed since the last reading. Each invoice: `GET /invoices/{id}`, plus `/payments` when it has payments or TDS withheld, plus `/creditsapplied` when it has credits — again only when it changes in Zoho, or daily while money is due. Invoices gone from the whole list are confirmed (404) before they leave. Older invoices still unpaid (`Status.Unpaid`) are shown as a notice, not in the format. Bank: `GET /bankaccounts` daily, `GET /reports/balancesheet` per date (kept 6 hours).
+
+**Kept per company:** `inflow_<co>` (clients, other inflows, bank mappings, imports — manual, never touched by a refresh), `inv_<co>_<YYYY-MM>`, `invi_<co>`, `istatus_<co>`, `bacc_<co>`, `bal_<co>`, `cust_<co>`, `br_<co>`; settings in `config.inflow` (opening month). Rights: the module tick shows everything; **Plan** adds / edits clients, imports and other inflows; **Configure** maps bank accounts, sets the opening month and refreshes.
+
+## Outflow, Phase 1
+
+Phase 1 covers three outflow categories, each with its own tab: **Brokerage Charges**, **Rent Expense** and **Electricity Charges**, plus the monthly overview. The other outflow categories follow once the user shares the Outflow format.
 
 ## Where the figures come from
 
@@ -67,4 +105,5 @@ Admins have every right. The module is shown only to admins and to users ticked 
 - the calculation rules, with the brief's example and the four cases (missing bill, partial payment, advance adjustment, payment settled in a later month);
 - the classifier;
 - reading Zoho through a stand-in;
-- the API.
+- the API;
+- the inflow side (`inflow.test.js`, `inflow_api.test.js`): the ₹1,18,000 / ₹2,000 / ₹70,000 / ₹46,000 example, TDS on payments, advances, credit notes, write-offs, groups = summary, bank mapping / real zero / incomplete, other inflows add and move, months past March 2027, reading Zoho, rights, edits kept across refreshes, the Excel import.

@@ -6,6 +6,48 @@ import { Section } from './cfUi';
 
 // ─── Settings: which Zoho accounts make each category, which bills are read, refresh status per company ───
 
+function InflowSettings({ meta, reloadMeta, setErr, setOk }) {
+  const inf = meta.inflow || {};
+  const [start, setStart] = useState(inf.start_month || meta.current_month);
+  const opts = [];
+  for (let y = 2025; y <= Number(meta.current_month.slice(0, 4)); y++) for (let m = 1; m <= 12; m++) { const k = `${y}-${String(m).padStart(2, '0')}`; if (k <= meta.current_month) opts.push(k); }
+  async function readAgain() {
+    setErr(''); setOk('');
+    try { const r = await cf.inflowRefresh({ company: 'all', force: true }); setOk(`Reading bank balances and the whole invoice list again for about ${Math.round(r.seconds / 60)} minute(s) in the background.`); } catch (e) { setErr(errMsg(e)); }
+  }
+  return (
+    <Section title="Inflow — Cashflow Summary" right={<button type="button" style={S.btn} onClick={readAgain}><RefreshCw size={12} /> Read invoices and bank balances again</button>}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', marginBottom: 10, flexWrap: 'wrap' }}>
+        <Field label="Opening month (the report and the Zoho reading start here)">
+          <select style={S.select} value={start} onChange={e => setStart(e.target.value)}>{opts.map(m => <option key={m} value={m}>{m}</option>)}</select>
+        </Field>
+        {start !== inf.start_month && <button type="button" style={S.primary} onClick={async () => { setErr(''); setOk(''); try { await cf.inflowConfig({ start_month: start }); setOk('Saved — the next refresh reads the invoices from the new opening month.'); await reloadMeta(); } catch (e) { setErr(errMsg(e)); } }}>Save</button>}
+        <span style={S.small}>The workbook starts with November 2026. Bank balances are taken at the day before the opening month chosen on the page.</span>
+      </div>
+      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <thead><tr>{['Company', 'Invoices read', 'Waiting to be read', 'Last reading', 'Whole list read', 'Complete as of', 'Notes'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
+        <tbody>
+          {meta.companies.map(c => {
+            const st = inf.status?.[c.id] || {};
+            return (
+              <tr key={c.id}>
+                <td style={S.td}><b>{c.name}</b></td>
+                <td style={S.td}>{st.invoices ?? '—'}</td>
+                <td style={S.td}>{st.remaining ? <Tag tone="amber">{st.remaining}</Tag> : st.last_step_at ? <Tag tone="green">0</Tag> : '—'}</td>
+                <td style={S.td}>{st.last_step_at ? `${dtm(st.last_step_at)} (${st.last_step_by || ''})` : 'never'}</td>
+                <td style={S.td}>{st.full_at ? dtm(st.full_at) : '—'}</td>
+                <td style={S.td}>{st.last_complete_at ? dtm(st.last_complete_at) : '—'}</td>
+                <td style={S.td}>{(st.errors || []).slice(0, 3).map((e, i) => <div key={i} style={{ ...S.small, color: '#B91C1C' }}>{e}</div>)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <div style={{ ...S.small, marginTop: 6 }}>Invoices dated from the opening month are read with their payments and credit notes; an invoice is read again when it changes in Zoho, and once a day while money is still due. Bank balances come from Zoho's balance sheet. {meta.vercel ? 'Online this continues every 15 minutes by itself.' : 'On this PC it continues every 30 minutes by itself.'}</div>
+    </Section>
+  );
+}
+
 export default function SettingsTab({ meta, onRefresh, reloadMeta }) {
   const [cats, setCats] = useState(meta.category_config || {});
   const [accounts, setAccounts] = useState({});
@@ -23,7 +65,8 @@ export default function SettingsTab({ meta, onRefresh, reloadMeta }) {
     <div style={{ maxWidth: 1150 }}>
       {err && <div style={S.error}>{err}</div>}
       {ok && <div style={S.ok}>{ok}</div>}
-      <Section title="Zoho data" right={<button type="button" style={S.btn} onClick={() => onRefresh('all', true)}><RefreshCw size={12} /> Refresh now (and reload accounts)</button>}>
+      <InflowSettings meta={meta} reloadMeta={reloadMeta} setErr={setErr} setOk={setOk} />
+      <Section title="Zoho data (outflow bills)" right={<button type="button" style={S.btn} onClick={() => onRefresh('all', true)}><RefreshCw size={12} /> Refresh now (and reload accounts)</button>}>
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
           <thead><tr>{['Company', 'Bills listed', 'Read in detail (candidates)', 'Waiting to be read', 'Last refresh', 'Complete as of', 'Notes'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
           <tbody>

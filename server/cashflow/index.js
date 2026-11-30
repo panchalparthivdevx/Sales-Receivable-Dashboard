@@ -26,7 +26,10 @@ const CFG = require('./lib/config');
 const M = require('./lib/months');
 const CL = require('./lib/classify');
 const E = require('./lib/engine');
+const IC = require('./lib/inflowConfig');
 const SY = require('./lib/sync');
+const ISY = require('./lib/inflowSync');
+const inflowRoutes = require('./inflowRoutes');
 const ZR = require('../gstr2b/lib/zohoRead');
 
 const router = express.Router();
@@ -45,7 +48,8 @@ router.init = (deps = {}) => {
   const zr = deps.zr || ZR.create({ zoho: deps.zoho, env });
   const readSynced = deps.readSynced || (async () => null);
   const sync = SY.create({ zr, readSynced, cfgNow, log: deps.log || console });
-  ctx = { zr, sync, readSynced, readPortal: deps.readPortal || (async () => []), now: deps.now || (() => new Date()) };
+  const inflow = ISY.create({ zr, cfgNow, log: deps.log || console });
+  ctx = { zr, sync, inflow, readSynced, readPortal: deps.readPortal || (async () => []), now: deps.now || (() => new Date()) };
   return ctx;
 };
 const need = () => ctx || router.init();
@@ -139,9 +143,11 @@ const statusOf = async company => store.read(`status_${company}`, {});
 router.get('/meta', gate(), wrap(async (req, res) => {
   const r = req.cf, cfg = req.cfg, t = today();
   const fyNow = M.fyOf(t);
-  const statuses = {};
-  for (const c of cfg.companies) statuses[c.id] = await statusOf(c.id);
+  const statuses = {}, istatuses = {};
+  for (const c of cfg.companies) { statuses[c.id] = await statusOf(c.id); istatuses[c.id] = await store.read(`istatus_${c.id}`, {}); }
+  const icfg = await need().inflow.inflowCfg();
   res.json({
+    inflow: { start_month: icfg.start_month, status: istatuses, groups: IC.GROUPS, months_ahead: icfg.months_ahead, max_months: icfg.max_months },
     rights: { plan: r.plan, payments: r.payments, config: r.config, admin: r.admin },
     me: { id: r.user.id, name: r.user.name || r.user.username },
     companies: cfg.companies.map(c => ({ id: c.id, name: c.name, org_id: c.org_id })),
@@ -436,7 +442,12 @@ router.post('/refresh', gate('config'), wrap(async (req, res) => {
   const seconds = Number(IS_VERCEL ? req.cfg.settings.step_seconds_online : req.cfg.settings.step_seconds_pc) || 230;
   const until = Date.now() + seconds * 1000;
   const by = byName(req);
-  const work = (async () => { for (const c of cos) { if (Date.now() > until - 20000) break; try { await need().sync.step(c.id, { until, by, forceCoa: !!req.body?.reload_accounts }); } catch (e) { console.error('[cashflow] refresh', c.id, e.message); } } })();
+  // bills first (up to ~55 % of the time when they have a backlog), then the inflow side (invoices, bank balances)
+  const billsUntil = Date.now() + Math.round(seconds * 550);
+  const work = (async () => {
+    for (const c of cos) { if (Date.now() > billsUntil - 20000) break; try { await need().sync.step(c.id, { until: billsUntil, by, forceCoa: !!req.body?.reload_accounts }); } catch (e) { console.error('[cashflow] refresh', c.id, e.message); } }
+    for (const c of cos) { if (Date.now() > until - 20000) break; try { await need().inflow.step(c.id, { until, by }); } catch (e) { console.error('[cashflow] inflow refresh', c.id, e.message); } }
+  })();
   background(work);
   await audit(by, 'refresh', `Refresh from Zoho started (${cos.map(c => c.name).join(', ')})`);
   res.json({ started: true, seconds });
@@ -469,24 +480,38 @@ router.get('/audit', gate(), wrap(async (req, res) => {
   res.json({ month: m, entries: (await store.read(`audit_${m}`, [])).slice(-500).reverse() });
 }));
 
+// ── Inflow: Cashflow Summary, Bank Balances, Client Receivables, Other Inflows (inflowRoutes.js) ──────────
+inflowRoutes.mount(router, {
+  gate, wrap, bad, byName, newId, audit, companyOf, companiesOf, need, today, upload, background,
+  stepSeconds: async () => Number(IS_VERCEL ? (await cfgNow()).settings.step_seconds_online : (await cfgNow()).settings.step_seconds_pc) || 230,
+});
+
 // ── Errors ────────────────────────────────────────────────────────────────────
 // eslint-disable-next-line no-unused-vars
 router.use((err, req, res, next) => {
   if (err && err.code === 'LIMIT_FILE_SIZE') return bad(res, 413, `The file is larger than ${MAX_MB} MB`);
   const status = err.status && err.status < 600 ? err.status : 500;
   if (status >= 500) console.error('[cashflow]', err.stack || err.message);
-  bad(res, status, err.message || 'Something went wrong');
+  bad(res, status, err.message || 'Something went wrong', err.extra || {});
 });
 
 // ── Scheduler: online by Vercel Cron (/api/cron/cashflow), on the office PC every 30 minutes ─────────────
+// Bills (outflow) take up to ~55 % of the step while they have a backlog; the inflow side (invoices, bank balances) gets the rest.
 router.cronTick = async ({ maxMs = 230000, source = 'a scheduler call' } = {}) => {
   const cfg = await cfgNow();
-  const until = Date.now() + maxMs;
+  const start = Date.now();
+  const until = start + maxMs;
+  const billsUntil = start + Math.round(maxMs * 0.55);
   const out = {};
   for (const c of cfg.companies) {
-    if (Date.now() > until - 20000) break;
-    try { const st = await need().sync.step(c.id, { until, by: source }); out[c.id] = { fetched: st.fetched_last, remaining: st.remaining, busy: !!st.busy, errors: st.errors }; }
+    if (Date.now() > billsUntil - 20000) break;
+    try { const st = await need().sync.step(c.id, { until: billsUntil, by: source }); out[c.id] = { fetched: st.fetched_last, remaining: st.remaining, busy: !!st.busy, errors: st.errors }; }
     catch (e) { out[c.id] = { error: e.message }; }
+  }
+  for (const c of cfg.companies) {
+    if (Date.now() > until - 20000) break;
+    try { const st = await need().inflow.step(c.id, { until, by: source }); out[`${c.id}_inflow`] = { fetched: st.fetched_last, remaining: st.remaining, busy: !!st.busy, errors: st.errors }; }
+    catch (e) { out[`${c.id}_inflow`] = { error: e.message }; }
   }
   return out;
 };

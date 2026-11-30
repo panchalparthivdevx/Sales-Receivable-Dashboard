@@ -33,6 +33,21 @@ export const cf = {
   saveConfig:  (categories)       => axios.put(`${B}/config`, { categories }).then(d),
   accounts:    (company)          => axios.get(`${B}/accounts`, { params: { company } }).then(d),
   audit:       (month)            => axios.get(`${B}/audit`, { params: { month } }).then(d),
+  // Inflow: Cashflow Summary, Bank Balances, Client Receivables, Other Inflows (server/cashflow/inflowRoutes.js)
+  inflowView:    (params)              => axios.get(`${B}/inflow/view`, { params }).then(d),
+  customers:     (company, q)          => axios.get(`${B}/inflow/customers`, { params: { company, q } }).then(d),
+  branches:      (company, cust)       => axios.get(`${B}/inflow/branches`, { params: { company, cust } }).then(d),
+  bankAccounts:  (company)             => axios.get(`${B}/inflow/bank-accounts`, { params: { company } }).then(d),
+  addClient:     (body)                => axios.post(`${B}/inflow/clients`, body).then(d),
+  saveClient:    (id, body)            => axios.put(`${B}/inflow/clients/${encodeURIComponent(id)}`, body).then(d),
+  delClient:     (id, company)         => axios.delete(`${B}/inflow/clients/${encodeURIComponent(id)}`, { params: { company } }).then(d),
+  importClients: (company, file, dry)  => { const f = new FormData(); f.append('company', company); if (dry) f.append('dry_run', '1'); f.append('file', file); return axios.post(`${B}/inflow/import`, f).then(d); },
+  addOther:      (body)                => axios.post(`${B}/inflow/others`, body).then(d),
+  saveOther:     (id, body)            => axios.put(`${B}/inflow/others/${id}`, body).then(d),
+  delOther:      (id, company)         => axios.delete(`${B}/inflow/others/${id}`, { params: { company } }).then(d),
+  mapBank:       (rowId, company, zoho_account_id) => axios.put(`${B}/inflow/bank/${rowId}`, { company, zoho_account_id }).then(d),
+  inflowConfig:  (body)                => axios.put(`${B}/inflow/config`, body).then(d),
+  inflowRefresh: (body)                => axios.post(`${B}/inflow/refresh`, body).then(d),
 };
 
 // ── Formatting ────────────────────────────────────────────────────────────────

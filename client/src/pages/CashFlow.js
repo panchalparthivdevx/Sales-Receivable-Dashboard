@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { RefreshCw, Plus } from 'lucide-react';
+import { RefreshCw, Plus, X } from 'lucide-react';
 import { S, Msg, dtm } from './billbooking/ui';
 import { cf, errMsg, monthLabel, longMonth, fyMonths, fyOfMonth, addMonths } from './cashflow/cfApi';
 import { C } from './cashflow/cfUi';
@@ -8,29 +8,45 @@ import CategoryTab from './cashflow/CategoryTab';
 import BudgetForm from './cashflow/BudgetForm';
 import SettingsTab from './cashflow/SettingsTab';
 import { PartDrawer, BudgetDrawer, AdvanceDrawer } from './cashflow/RowDrawer';
+import InflowSummary from './cashflow/inflow/InflowSummary';
+import BankTab from './cashflow/inflow/BankTab';
+import ReceivablesTab from './cashflow/inflow/ReceivablesTab';
+import OtherInflowsTab from './cashflow/inflow/OtherInflowsTab';
 
-// ─── Management Cash Flow (Phase 1: Brokerage Charges, Rent Expense, Electricity Charges + monthly overview) ───
-// Server: server/cashflow (reads Zoho Books only). Every figure opens the transactions behind it.
+// ─── Management Cash Flow ───
+// Inflow (the user's "Cashflow Format" workbook): Cashflow Summary (default), Bank Balances, Client Receivables, Other Inflows.
+// Outflow, Phase 1: Overview, Brokerage Charges, Rent Expense, Electricity Charges.
+// Server: server/cashflow (reads Zoho Books only). Every figure opens what is behind it.
+
+const INFLOW_TABS = [['summary', 'Cashflow Summary'], ['bank', 'Bank Balances'], ['receivables', 'Client Receivables'], ['others', 'Other Inflows']];
+const OUTFLOW_KEYS = ['overview', 'brokerage', 'rent', 'electricity'];
 
 export default function CashFlow() {
   const [meta, setMeta] = useState(null);
   const [error, setError] = useState('');
   const [ok, setOk] = useState('');
-  const [tab, setTab] = useState('overview');
+  const [tab, setTab] = useState('summary');
   const [filters, setFilters] = useState(null);
   const [view, setView] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [iview, setIview] = useState(null);
+  const [iloading, setIloading] = useState(false);
+  const [addInflow, setAddInflow] = useState(false);
   const [open, setOpen] = useState(null);         // { type: 'part'|'budget'|'advance', key|id|pid, obj }
   const [form, setForm] = useState(null);         // budget being added / edited
   const [audit, setAudit] = useState(null);
 
+  const isInflow = INFLOW_TABS.some(([k]) => k === tab);
+  const isOutflow = OUTFLOW_KEYS.includes(tab);
+
   const loadMeta = useCallback(() => cf.meta().then(m => {
     setMeta(m);
-    setFilters(f => f || { company: 'all', fy: m.current_fy, month: m.current_month, branch: '', vendor: '', mode: 'current' });
+    setFilters(f => f || { company: 'all', fy: m.current_fy, month: m.current_month, branch: '', vendor: '', mode: 'current', from: m.inflow?.start_month || m.current_month, to: '', asOf: '' });
     return m;
   }).catch(e => setError(errMsg(e))), []);
   useEffect(() => { loadMeta(); }, [loadMeta]);
 
+  // the outflow figures (bills) are read only when an outflow tab is open
   const loadView = useCallback(async () => {
     if (!filters) return;
     setLoading(true);
@@ -38,7 +54,17 @@ export default function CashFlow() {
     catch (e) { setError(errMsg(e)); }
     finally { setLoading(false); }
   }, [filters]);
-  useEffect(() => { loadView(); }, [loadView]);
+  useEffect(() => { if (isOutflow) loadView(); }, [loadView, isOutflow]);
+
+  const loadInflow = useCallback(async () => {
+    if (!filters) return;
+    setIloading(true);
+    try { setIview(await cf.inflowView({ company: filters.company, from: filters.from, to: filters.to || undefined, as_of: filters.asOf || undefined })); setError(''); }
+    catch (e) { setError(errMsg(e)); }
+    finally { setIloading(false); }
+  }, [filters]);
+  const inflowKey = filters ? `${filters.company}|${filters.from}|${filters.to}|${filters.asOf}` : '';
+  useEffect(() => { if (isInflow) loadInflow(); }, [inflowKey, isInflow]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // keep the open drawer on the fresh figures after a change
   const openObj = useMemo(() => {
@@ -57,19 +83,27 @@ export default function CashFlow() {
   const setF = patch => setFilters(f => ({ ...f, ...patch }));
   const months = fyMonths(filters.fy);
   const statuses = view?.statuses || meta.status || {};
+  const istatuses = iview?.statuses || meta.inflow?.status || {};
   const waiting = Object.values(statuses).reduce((s, x) => s + (x?.remaining || 0), 0);
-  const lastStep = Object.values(statuses).map(x => x?.last_step_at).filter(Boolean).sort().pop();
-  const running = Object.values(statuses).some(x => x?.running_until && Date.parse(x.running_until) > Date.now());
+  const iwaiting = Object.values(istatuses).reduce((s, x) => s + (x?.remaining || 0), 0);
+  const lastStep = Object.values(isInflow ? istatuses : statuses).map(x => x?.last_step_at).filter(Boolean).sort().pop();
+  const running = Object.values(isInflow ? istatuses : statuses).some(x => x?.running_until && Date.parse(x.running_until) > Date.now());
   const openPart = p => setOpen({ type: 'part', key: p.key, company: p.company, obj: p });
   const openBudget = b => (b.advance ? setOpen({ type: 'advance', pid: b.advance.pid, obj: b.advance }) : setOpen({ type: 'budget', id: b.id, obj: b }));
   const changed = async () => { await loadView(); };
+  const inflowChanged = async msg => { if (msg) setOk(msg); await loadInflow(); };
+
+  // opening month: from the reading window's first month up to the current month; last month: up to three years on
+  const startM = meta.inflow?.start_month || meta.current_month;
+  const fromOptions = []; for (let m = startM; m <= meta.current_month && fromOptions.length < 60; m = addMonths(m, 1)) fromOptions.push(m);
+  const toOptions = Array.from({ length: 36 }, (_, i) => addMonths(filters.from, i));
 
   async function refresh(company = filters.company, reloadAccounts = false) {
     setError(''); setOk('');
     try {
       const r = await cf.refresh({ company, reload_accounts: reloadAccounts });
-      setOk(`Reading Zoho for about ${Math.round(r.seconds / 60)} minute(s) in the background — the figures update as bills come in. Press Reload in a minute.`);
-      setTimeout(() => { loadMeta(); loadView(); }, 15000);
+      setOk(`Reading Zoho for about ${Math.round(r.seconds / 60)} minute(s) in the background (bills, then invoices and bank balances) — the figures update as they come in. Press Reload in a minute.`);
+      setTimeout(() => { loadMeta(); if (isInflow) loadInflow(); if (isOutflow) loadView(); }, 15000);
     } catch (e) { setError(errMsg(e)); }
   }
   async function copyBudgets(cat) {
@@ -81,20 +115,23 @@ export default function CashFlow() {
     catch (e) { setError(errMsg(e)); }
   }
 
-  const TABS = [['overview', 'Overview'], ...meta.categories.map(c => [c.key, c.label]), ...(rights.config ? [['settings', 'Settings']] : []), ['activity', 'Activity log']];
+  const OUT_TABS = [['overview', 'Overview'], ...meta.categories.map(c => [c.key, c.label])];
+  const TOOLS = [...(rights.config ? [['settings', 'Settings']] : []), ['activity', 'Activity log']];
+  const tabBtn = ([k, l]) => <button key={k} type="button" style={S.tab(tab === k)} onClick={() => { setTab(k); if (k === 'activity') cf.audit(meta.current_month).then(setAudit).catch(e => setError(errMsg(e))); }}>{l}</button>;
+  const groupLabel = t => <span style={{ alignSelf: 'center', fontSize: '0.64rem', fontWeight: 700, color: '#9BA8B0', textTransform: 'uppercase', letterSpacing: '0.05em', padding: '0 4px 0 10px' }}>{t}</span>;
 
   return (
     <div style={S.page}>
       <div style={S.topBar}>
         <div>
           <h1 style={S.pageTitle}>Management Cash Flow</h1>
-          <p style={S.pageSub}>Planned vs. actual payments by category · Phase 1: Brokerage, Rent and Electricity outflows · data from Zoho Books (read only)</p>
+          <p style={S.pageSub}>Monthly management cash flow · Inflow: bank balances, client receivables, other inflows · Outflow (Phase 1): Brokerage, Rent, Electricity · data from Zoho Books (read only)</p>
         </div>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span style={S.small}>{running ? 'Reading Zoho…' : lastStep ? `Zoho read ${dtm(lastStep)}` : 'Zoho not read yet'}{waiting ? ` · ${waiting} bill(s) waiting` : ''}</span>
-          <button type="button" style={S.ghost} onClick={() => { loadMeta(); loadView(); }}><RefreshCw size={12} /> Reload</button>
+          <span style={S.small}>{running ? 'Reading Zoho…' : lastStep ? `Zoho read ${dtm(lastStep)}` : 'Zoho not read yet'}{isInflow ? (iwaiting ? ` · ${iwaiting} invoice(s) waiting` : '') : (waiting ? ` · ${waiting} bill(s) waiting` : '')}</span>
+          <button type="button" style={S.ghost} onClick={() => { loadMeta(); if (isInflow) loadInflow(); if (isOutflow) loadView(); }}><RefreshCw size={12} /> Reload</button>
           {rights.config && <button type="button" style={S.btn} onClick={() => refresh()}><RefreshCw size={12} /> Refresh from Zoho</button>}
-          {rights.plan && <button type="button" style={S.primary} onClick={() => setForm({ category: ['brokerage', 'rent', 'electricity'].includes(tab) ? tab : 'rent', planned_month: filters.month, company: filters.company === 'all' ? meta.companies[0].id : filters.company })}><Plus size={13} /> Budget line</button>}
+          {rights.plan && isOutflow && <button type="button" style={S.primary} onClick={() => setForm({ category: ['brokerage', 'rent', 'electricity'].includes(tab) ? tab : 'rent', planned_month: filters.month, company: filters.company === 'all' ? meta.companies[0].id : filters.company })}><Plus size={13} /> Budget line</button>}
         </div>
       </div>
 
@@ -103,45 +140,76 @@ export default function CashFlow() {
           <select style={S.select} value={filters.company} onChange={e => setF({ company: e.target.value, branch: '' })}>
             <option value="all">All companies</option>{meta.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select></label>
-        <label><span style={S.label}>Financial year</span>
-          <select style={S.select} value={filters.fy} onChange={e => { const fy = e.target.value; const m = fyMonths(fy).includes(meta.current_month) ? meta.current_month : fyMonths(fy)[0]; setF({ fy, month: m }); }}>
-            {meta.fys.map(f => <option key={f} value={f}>FY {f}</option>)}
-          </select></label>
-        <label><span style={S.label}>Month (planned payment)</span>
-          <select style={S.select} value={filters.month} onChange={e => setF({ month: e.target.value, fy: fyOfMonth(e.target.value) })}>
-            {months.map(m => <option key={m} value={m}>{monthLabel(m)}{m === meta.current_month ? ' (this month)' : ''}</option>)}
-          </select></label>
-        <label><span style={S.label}>Branch</span>
-          <select style={S.select} value={filters.branch} onChange={e => setF({ branch: e.target.value })}>
-            <option value="">All branches</option>{(view?.branches || []).map(b => <option key={b} value={b}>{b}</option>)}
-          </select></label>
-        <label><span style={S.label}>Vendor</span>
-          <input style={{ ...S.input, width: 170 }} defaultValue={filters.vendor} placeholder="Name contains…" onKeyDown={e => { if (e.key === 'Enter') setF({ vendor: e.target.value.trim() }); }} onBlur={e => { if (e.target.value.trim() !== filters.vendor) setF({ vendor: e.target.value.trim() }); }} /></label>
-        <div><span style={S.label}>Status</span>
-          <div style={{ display: 'flex' }}>
-            {[['current', 'Current status'], ['month_end', 'Month-end status']].map(([k, l], i) => (
-              <button key={k} type="button" title={k === 'month_end' ? 'Everything as it stood on the last day of the month' : 'As it stands today (payments made after the month show as paid later)'}
-                style={{ ...C.pill(filters.mode === k), borderRadius: i ? '0 6px 6px 0' : '6px 0 0 6px', marginLeft: i ? -1 : 0 }} onClick={() => setF({ mode: k })}>{l}</button>
-            ))}
+        {isInflow && <>
+          <label><span style={S.label}>Opening month</span>
+            <select style={S.select} value={filters.from} title="Bank balances are the opening balances of this month (Zoho closing balance of the day before)" onChange={e => setF({ from: e.target.value, to: filters.to && filters.to < e.target.value ? '' : filters.to })}>
+              {fromOptions.map(m => <option key={m} value={m}>{monthLabel(m)}{m === meta.current_month ? ' (this month)' : ''}</option>)}
+            </select></label>
+          <label><span style={S.label}>Up to</span>
+            <select style={S.select} value={filters.to} onChange={e => setF({ to: e.target.value })}>
+              <option value="">12 months on (automatic)</option>
+              {toOptions.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}
+            </select></label>
+          <div><span style={S.label}>Receivables as of</span>
+            <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+              <input type="date" aria-label="Receivables as of date" style={S.input} value={filters.asOf} max={meta.today} onChange={e => setF({ asOf: e.target.value })} />
+              {filters.asOf ? <button type="button" style={{ ...S.ghost, padding: '0.3rem 0.45rem' }} title="Back to today" onClick={() => setF({ asOf: '' })}><X size={12} /> today</button> : <span style={S.small}>today (all Zoho records)</span>}
+            </div></div>
+          {iloading && <span style={S.small}>Loading…</span>}
+        </>}
+        {isOutflow && <>
+          <label><span style={S.label}>Financial year</span>
+            <select style={S.select} value={filters.fy} onChange={e => { const fy = e.target.value; const m = fyMonths(fy).includes(meta.current_month) ? meta.current_month : fyMonths(fy)[0]; setF({ fy, month: m }); }}>
+              {meta.fys.map(f => <option key={f} value={f}>FY {f}</option>)}
+            </select></label>
+          <label><span style={S.label}>Month (planned payment)</span>
+            <select style={S.select} value={filters.month} onChange={e => setF({ month: e.target.value, fy: fyOfMonth(e.target.value) })}>
+              {months.map(m => <option key={m} value={m}>{monthLabel(m)}{m === meta.current_month ? ' (this month)' : ''}</option>)}
+            </select></label>
+          <label><span style={S.label}>Branch</span>
+            <select style={S.select} value={filters.branch} onChange={e => setF({ branch: e.target.value })}>
+              <option value="">All branches</option>{(view?.branches || []).map(b => <option key={b} value={b}>{b}</option>)}
+            </select></label>
+          <label><span style={S.label}>Vendor</span>
+            <input style={{ ...S.input, width: 170 }} defaultValue={filters.vendor} placeholder="Name contains…" onKeyDown={e => { if (e.key === 'Enter') setF({ vendor: e.target.value.trim() }); }} onBlur={e => { if (e.target.value.trim() !== filters.vendor) setF({ vendor: e.target.value.trim() }); }} /></label>
+          <div><span style={S.label}>Status</span>
+            <div style={{ display: 'flex' }}>
+              {[['current', 'Current status'], ['month_end', 'Month-end status']].map(([k, l], i) => (
+                <button key={k} type="button" title={k === 'month_end' ? 'Everything as it stood on the last day of the month' : 'As it stands today (payments made after the month show as paid later)'}
+                  style={{ ...C.pill(filters.mode === k), borderRadius: i ? '0 6px 6px 0' : '6px 0 0 6px', marginLeft: i ? -1 : 0 }} onClick={() => setF({ mode: k })}>{l}</button>
+              ))}
+            </div>
           </div>
-        </div>
-        {loading && <span style={S.small}>Loading…</span>}
+          {loading && <span style={S.small}>Loading…</span>}
+        </>}
       </div>
 
       <Msg error={error} ok={ok} onClose={() => { setError(''); setOk(''); }} />
-      {view && !view.coa_ready && <div style={S.notice}>Zoho has not been read yet for {(view.coa_missing || []).join(', ') || 'a company'}, so its bills are not in these figures yet. {meta.vercel ? 'Reading starts by itself every 15 minutes; the first full read of the year takes a few hours.' : 'Reading starts by itself every 30 minutes.'}{rights.config ? ' Press Refresh from Zoho to start now.' : ''}</div>}
-      {view && view.coa_ready && waiting > 0 && <div style={S.notice}>{waiting} bill(s) are still being read from Zoho; the figures fill in as they arrive{meta.vercel ? ' (every 15 minutes, or press Refresh from Zoho)' : ''}.</div>}
+      {isOutflow && view && !view.coa_ready && <div style={S.notice}>Zoho has not been read yet for {(view.coa_missing || []).join(', ') || 'a company'}, so its bills are not in these figures yet. {meta.vercel ? 'Reading starts by itself every 15 minutes; the first full read of the year takes a few hours.' : 'Reading starts by itself every 30 minutes.'}{rights.config ? ' Press Refresh from Zoho to start now.' : ''}</div>}
+      {isOutflow && view && view.coa_ready && waiting > 0 && <div style={S.notice}>{waiting} bill(s) are still being read from Zoho; the figures fill in as they arrive{meta.vercel ? ' (every 15 minutes, or press Refresh from Zoho)' : ''}.</div>}
 
-      <div style={S.tabs}>{TABS.map(([k, l]) => <button key={k} type="button" style={S.tab(tab === k)} onClick={() => { setTab(k); if (k === 'activity') cf.audit(filters.month).then(setAudit).catch(e => setError(errMsg(e))); }}>{l}</button>)}</div>
+      <div style={S.tabs}>
+        {groupLabel('Inflow')}{INFLOW_TABS.map(tabBtn)}
+        <span style={{ borderLeft: '1px solid #DFE7E3', margin: '6px 4px' }} />
+        {groupLabel('Outflow · Phase 1')}{OUT_TABS.map(tabBtn)}
+        <span style={{ borderLeft: '1px solid #DFE7E3', margin: '6px 4px' }} />
+        {TOOLS.map(tabBtn)}
+      </div>
 
-      {!view && tab !== 'settings' && tab !== 'activity' && <div style={S.center}>{loading ? 'Loading…' : 'No data.'}</div>}
+      {isInflow && !iview && <div style={S.center}>{iloading ? 'Loading…' : 'No data.'}</div>}
+      {iview && tab === 'summary' && <InflowSummary view={iview} rights={rights} onTab={setTab} onAddInflow={() => { setTab('others'); setAddInflow(true); }} />}
+      {iview && tab === 'bank' && <BankTab view={iview} rights={rights} onChanged={inflowChanged} />}
+      {iview && tab === 'receivables' && <ReceivablesTab view={iview} meta={meta} rights={rights} filters={filters} onChanged={inflowChanged} onTab={setTab} />}
+      {iview && tab === 'others' && <OtherInflowsTab view={iview} meta={meta} rights={rights} filters={filters} onChanged={inflowChanged} addOpen={addInflow} setAddOpen={setAddInflow} />}
+
+      {isOutflow && !view && <div style={S.center}>{loading ? 'Loading…' : 'No data.'}</div>}
       {view && tab === 'overview' && <Overview view={view} categories={meta.categories} onOpenPart={openPart} onOpenBudget={openBudget} onTab={setTab} />}
       {view && meta.categories.some(c => c.key === tab) && (
         <CategoryTab key={tab} cat={tab} catLabel={catLabel(tab)} view={view} meta={meta} filters={filters} rights={rights}
           onOpenPart={openPart} onOpenBudget={openBudget} copyBudgets={copyBudgets}
           onAddBudget={cat => setForm({ category: cat, planned_month: filters.month, company: filters.company === 'all' ? meta.companies[0].id : filters.company })} />
       )}
-      {tab === 'settings' && rights.config && <SettingsTab meta={meta} onRefresh={refresh} reloadMeta={loadMeta} />}
+      {tab === 'settings' && rights.config && <SettingsTab meta={meta} onRefresh={refresh} reloadMeta={loadMeta} onOk={setOk} />}
       {tab === 'activity' && (
         <div style={S.card}>
           <div style={S.cardHead}><span style={S.cardTitle}>Activity log — {audit ? longMonth(audit.month) : ''}</span></div>
