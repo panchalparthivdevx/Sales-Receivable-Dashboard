@@ -33,7 +33,10 @@ const num = IN.num;
 /** The list row as kept in the index (enough to sign, queue and show it) */
 const rowOf = r => ({ invoice_id: String(r.invoice_id), invoice_number: r.invoice_number || '', date: r.date || '', status: r.status || '', customer_id: String(r.customer_id || ''),
   customer_name: r.customer_name || '', branch_id: String(r.branch_id || ''), branch_name: r.branch_name || '', total: num(r.total), balance: num(r.balance),
-  write_off_amount: num(r.write_off_amount), last_modified_time: r.last_modified_time || '' });
+  write_off_amount: num(r.write_off_amount), last_modified_time: r.last_modified_time || '', cat: IN.categoryOf(null, r) });
+// Version of what a kept list row holds. Raising it lists the whole window once more (a few pages, no detail calls), e.g. v2 = the
+// invoice category added on 1 Dec 2026, so invoices read before then get theirs without being read again.
+const ROWS_V = 2;
 
 function create({ zr, cfgNow, log = console }) {
   const inflowCfg = async () => IC.merge(((await store.read('config', null)) || {}).inflow);
@@ -171,7 +174,7 @@ function create({ zr, cfgNow, log = console }) {
         catch (e) { errors.push(`Bank balances: ${zr.errText ? zr.errText(e) : e.message}`); }
       }
       // 2. the invoice list of the window
-      full = force || !idx.full_at || ageMs(idx.full_at) > IC.DEFAULTS.full_list_hours * 3600e3 || idx.window !== win;
+      full = force || !idx.full_at || ageMs(idx.full_at) > IC.DEFAULTS.full_list_hours * 3600e3 || idx.window !== win || idx.rows_v !== ROWS_V;
       const listed = new Map();
       let reachedEnd = false;
       let maxLmt = num(idx.hwm);
@@ -260,7 +263,7 @@ function create({ zr, cfgNow, log = console }) {
           if (errors.length >= 8) break;
         }
       }
-      if (reachedEnd) { idx.hwm = maxLmt; if (full) { idx.full_at = new Date().toISOString(); idx.window = win; } }
+      if (reachedEnd) { idx.hwm = maxLmt; if (full) { idx.full_at = new Date().toISOString(); idx.window = win; idx.rows_v = ROWS_V; } }
       await flush();
     } catch (e) {
       errors.push(zr.errText ? zr.errText(e) : e.message);

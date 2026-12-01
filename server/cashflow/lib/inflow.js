@@ -46,10 +46,31 @@ const listSig = r => [r.last_modified_time || '', r.status || '', num(r.total), 
  * GET /invoices/{id} (+ /payments, + /creditsapplied) → what is kept.
  * Zoho's detail of this organisation answers empty payments/credits arrays, so they come from the two sub-lists.
  */
+/**
+ * The invoice's "Invoice Category" (Zoho custom field cf_invoice_category: Managed Space, Co-working Space, Internet Charges …).
+ * The list rows carry it as cf_invoice_category; the detail as custom_fields[] (api_name) or custom_field_hash. Zoho keeps some
+ * options with a trailing space ("Managed Space "), so it is trimmed.
+ */
+function categoryOf(d, listRow) {
+  const pick = x => (x === undefined || x === null ? '' : String(x).trim());
+  if (listRow && pick(listRow.cat)) return pick(listRow.cat);   // the list row as kept in the index
+  for (const r of [listRow, d]) {
+    if (!r) continue;
+    const v = pick(r.cf_invoice_category_unformatted) || pick(r.cf_invoice_category);
+    if (v) return v;
+  }
+  if (d) {
+    const f = (Array.isArray(d.custom_fields) ? d.custom_fields : []).find(x => x && (x.api_name === 'cf_invoice_category' || x.placeholder === 'cf_invoice_category'));
+    if (f && pick(f.value)) return pick(f.value);
+    if (d.custom_field_hash && pick(d.custom_field_hash.cf_invoice_category)) return pick(d.custom_field_hash.cf_invoice_category);
+  }
+  return '';
+}
+
 function compactInvoice(d, pays = [], cns = [], listRow = {}) {
   const total = num(d.total), tds = num(d.tds_amount), tax = num(d.tax_total);
   return {
-    id: String(d.invoice_id), no: d.invoice_number || '', date: d.date || '', due: d.due_date || '', status: d.status || '',
+    id: String(d.invoice_id), no: d.invoice_number || '', date: d.date || '', due: d.due_date || '', status: d.status || '', cat: categoryOf(d, listRow),
     cust: String(d.customer_id || listRow.customer_id || ''), cname: d.customer_name || listRow.customer_name || '',
     bid: String(d.branch_id || listRow.branch_id || ''), bname: d.branch_name || listRow.branch_name || '',
     sub: num(d.sub_total), tax, adj: num(d.adjustment), total, tds, gross: r2(total + tds), bal: num(d.balance),
@@ -218,7 +239,8 @@ function budgetOf(v, m) {
 // ── The whole inflow view ─────────────────────────────────────────────────────
 
 /**
- * parts: one per company { co: {id,name}, doc (inflow_<co>), invoices: [stored], bank: bankView(…), pre: [list rows before the window], status }
+ * parts: one per company { co: {id,name}, doc (inflow_<co>), invoices: [stored], bank: bankView(…), pre: [list rows before the window], status,
+ *        rows: {invoice id → latest list row} (optional; supplies the category of invoices read before it was kept) }
  * → summary (the Cashflow Summery sheet), groups (the Client Receivables sheet), bank, others, invoices (for the drill-downs), notices
  */
 function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.intercompany_names, windowStart }) {
@@ -270,7 +292,9 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
       if (inv.date >= v.latest) { v.latest = inv.date; v.zoho_cname = inv.cname || v.zoho_cname; v.zoho_bname = inv.bname || v.zoho_bname; }
       const cell = v.cells[m] || (v.cells[m] = blankCell());
       addTo(cell, at, key);
-      invoices[key] = { key, company: co.id, id: inv.id, no: inv.no, date: inv.date, due: inv.due, status: inv.status, cname: inv.cname, bname: inv.bname, row: v.key,
+      // category: from the invoice as read, else from the latest list row (invoices read before the category was kept)
+      const cat = inv.cat || (p.rows && p.rows[inv.id] && p.rows[inv.id].cat) || '';
+      invoices[key] = { key, company: co.id, id: inv.id, no: inv.no, date: inv.date, due: inv.due, status: inv.status, cat, cname: inv.cname, bname: inv.bname, row: v.key,
         zoho_total: inv.total, zoho_balance: inv.bal, write_off: inv.wo, ref: inv.ref, diff: asOf === FAR ? zohoDiff(inv) : null, at };
     }
     // invoices dated before the reading window, still unpaid today (Zoho's list): not part of the format, shown as a notice
@@ -344,6 +368,6 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
 }
 
 module.exports = {
-  r2, num, norm, FAR, listSig, compactInvoice, counts, invoiceAt, zohoDiff, monthsBetween, rangeOf,
+  r2, num, norm, FAR, listSig, categoryOf, compactInvoice, counts, invoiceAt, zohoDiff, monthsBetween, rangeOf,
   balanceSheetRows, autoMatch, bankView, linkKey, autoId, linksOf, autoGroup, claims, budgetOf, buildInflow,
 };

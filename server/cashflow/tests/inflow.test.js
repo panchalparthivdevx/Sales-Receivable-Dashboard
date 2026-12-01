@@ -113,6 +113,22 @@ test('three groups: Inter Company found by name, a team move, a manual row claim
   assert.equal(v.summary.total.total, 118000 + 59000 + 23600 + 11800 + 4720);
 });
 
+test('Invoice Category (Zoho cf_invoice_category): from the list row, the kept row or the detail, trimmed; invoices read before it was kept get it from the list row', () => {
+  assert.equal(IN.categoryOf({}, { cf_invoice_category: 'Managed Space ' }), 'Managed Space', 'Zoho\'s trailing space trimmed');
+  assert.equal(IN.categoryOf({}, { cat: 'Internet Charges' }), 'Internet Charges', 'the row as kept in the index');
+  assert.equal(IN.categoryOf({ custom_fields: [{ api_name: 'cf_sector', value: 'IT' }, { api_name: 'cf_invoice_category', value: 'Co-working Space' }] }, {}), 'Co-working Space', 'detail custom_fields');
+  assert.equal(IN.categoryOf({ custom_field_hash: { cf_invoice_category: 'Flexi Desk' } }, null), 'Flexi Desk', 'detail custom_field_hash');
+  assert.equal(IN.categoryOf({ custom_fields: [] }, {}), '', 'not set');
+  const a = IN.compactInvoice({ invoice_id: '51', date: '2026-11-02', status: 'sent', customer_id: 'c1', branch_id: 'b1', sub_total: 1000, tax_total: 180, total: 1180, balance: 1180 }, [], [], { invoice_id: '51', cf_invoice_category: 'Managed Space ' });
+  assert.equal(a.cat, 'Managed Space');
+  const old = inv({ id: '52', date: '2026-11-04', sub: 2000, gst: 360 });           // read before the category was kept
+  assert.equal(old.cat, '');
+  const v = build([part([a, old], { rows: { 52: { invoice_id: '52', cat: 'Internet Charges' } } })]);
+  assert.equal(v.invoices['devx:51'].cat, 'Managed Space');
+  assert.equal(v.invoices['devx:52'].cat, 'Internet Charges', 'from the latest list row');
+  assert.equal(build([part([old])]).invoices['devx:52'].cat, '', 'no list row → not set');
+});
+
 test('Monthly Billing in every month block: a month\'s own amount wins (0 too); else the every-month amount inside the agreement period', () => {
   const doc = { clients: {
     'z:c1:b1': { id: 'z:c1:b1', monthly_amount: 100000, agreement_start: '2026-12-15', agreement_end: '2027-02-28', monthly_by_month: { '2027-01': 110000, '2027-02': 0 } },

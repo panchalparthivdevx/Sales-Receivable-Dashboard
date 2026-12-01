@@ -113,7 +113,7 @@ function mount(router, h) {
       try { bank = await inflow().bankFor(co.id, rg.bank_as_of, { fetch: req.query.no_fetch !== '1' }); }
       catch (e) { bank = IN.bankView({ rows: icfg.bank_accounts[co.id] || [], asOf: rg.bank_as_of, accounts: { rows: [] }, bs: { error: e.message } }); }
       statuses[co.id] = { ...status, read: !!idx, full_at: idx ? idx.full_at : null, pre_at: idx && idx.pre ? idx.pre.at : null };
-      parts.push({ co, doc, invoices, bank, pre: (idx && idx.pre && idx.pre.rows) || [], status });
+      parts.push({ co, doc, invoices, bank, pre: (idx && idx.pre && idx.pre.rows) || [], rows: (idx && idx.rows) || {}, status });
     }
     const v = IN.buildInflow({ parts, months: rg.months, from: rg.from, asOf, icNames: icfg.intercompany_names, windowStart: M.monthStart(icfg.start_month) });
     res.json({ ...v, months: rg.months, from: rg.from, to: rg.to, as_of: asOf === IN.FAR ? '' : asOf, today: t, window_start: icfg.start_month, bank_as_of: rg.bank_as_of,

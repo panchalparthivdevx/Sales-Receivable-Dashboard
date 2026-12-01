@@ -13,17 +13,17 @@ const IC = require('../lib/inflowConfig');
 
 const TODAY = new Date('2026-11-30T06:30:00Z');   // 12:00 IST
 
-function zInv({ id, date, cust, cname, bid, bname, sub, tax, tds = 0, paid = 0, wh = 0, cn = 0, status, lmt }) {
+function zInv({ id, date, cust, cname, bid, bname, sub, tax, tds = 0, paid = 0, wh = 0, cn = 0, status, lmt, cat = 'Co-working Space' }) {
   const total = sub + tax - tds;
   const balance = total - paid - wh - cn;
   return { invoice_id: id, invoice_number: `IN/${id}`, date, due_date: date, status: status || (balance > 0 ? 'overdue' : 'paid'), customer_id: cust, customer_name: cname, branch_id: bid, branch_name: bname,
     sub_total: sub, tax_total: tax, tds_amount: tds, adjustment: 0, total, balance, payment_made: paid, tax_amount_withheld: wh, credits_applied: cn, write_off_amount: 0,
-    last_modified_time: lmt || `${date}T10:00:00+0530`, last_payment_date: '' };
+    last_modified_time: lmt || `${date}T10:00:00+0530`, last_payment_date: '', cf_invoice_category: cat };
 }
 
 function world() {
   const invoices = [
-    zInv({ id: '101', date: '2026-11-05', cust: '1', cname: 'ACME LTD', bid: '11', bname: 'Amd_The First', sub: 100000, tax: 18000, tds: 2000, paid: 70000, lmt: '2026-11-20T10:00:00+0530' }),
+    zInv({ id: '101', date: '2026-11-05', cust: '1', cname: 'ACME LTD', bid: '11', bname: 'Amd_The First', sub: 100000, tax: 18000, tds: 2000, paid: 70000, lmt: '2026-11-20T10:00:00+0530', cat: 'Managed Space ' }),
     zInv({ id: '102', date: '2026-11-10', cust: '2', cname: 'NEDDLE AND THREAD DESIGNS LLP', bid: '11', bname: 'Amd_The First', sub: 20000, tax: 3600 }),
     zInv({ id: '103', date: '2026-10-15', cust: '1', cname: 'ACME LTD', bid: '11', bname: 'Amd_The First', sub: 25000, tax: 0 }),
     zInv({ id: '104', date: '2026-11-12', cust: '3', cname: 'WIDGETS PVT LTD', bid: '12', bname: 'Pun_Solitaire', sub: 5000, tax: 900, status: 'void' }),
@@ -41,7 +41,7 @@ function world() {
   return { invoices, payments, credits, bankAccounts, bs, bal, customers, branches };
 }
 
-const LIST_FIELDS = ['invoice_id', 'invoice_number', 'date', 'due_date', 'status', 'customer_id', 'customer_name', 'branch_id', 'branch_name', 'total', 'balance', 'write_off_amount', 'last_modified_time'];
+const LIST_FIELDS = ['invoice_id', 'invoice_number', 'date', 'due_date', 'status', 'customer_id', 'customer_name', 'branch_id', 'branch_name', 'total', 'balance', 'write_off_amount', 'last_modified_time', 'cf_invoice_category'];
 function fakeZr(w) {
   const calls = [];
   const gone = () => Object.assign(new Error('not found'), { response: { status: 404 } });
@@ -92,10 +92,25 @@ test('reading Zoho: window list, details (payments / credits only when the invoi
   const invs = await sync.loadInvoices('devx');
   assert.deepEqual(invs.map(i => i.id).sort(), ['101', '102', '105'], 'void and pre-window invoices are not read in detail');
   assert.equal((await sync.loadIndex('devx')).pre.rows.map(r => r.invoice_number).join(), 'IN/103', 'older unpaid invoice kept for the notice');
+  assert.deepEqual(invs.map(i => `${i.id}:${i.cat}`).sort(), ['101:Managed Space', '102:Co-working Space', '105:Co-working Space'], 'Invoice Category kept, trimmed');
   // nothing changed → only the changes list, no detail, no bank call
   zr.calls.length = 0;
   await sync.step('devx', { until: Date.now() + 60000 });
   assert.deepEqual(zr.calls, ['/invoices?Status.All&last_modified_time']);
+  // invoices read before the category was kept (1 Dec 2026): the whole window is listed once more — no detail call — and the
+  // category comes from the list row
+  for (const m of ['2026-11']) await H.store.update(`inv_devx_${m}`, {}, d => { for (const x of Object.values(d.invoices || {})) delete x.cat; });
+  await H.store.update('invi_devx', {}, d => { delete d.rows_v; for (const r of Object.values(d.rows)) delete r.cat; });
+  zr.calls.length = 0;
+  st = await sync.step('devx', { until: Date.now() + 60000 });
+  assert.equal(st.full_list, true, 'one whole-window list');
+  assert.deepEqual(zr.calls.filter(c => c.startsWith('/invoices/')), [], 'no invoice read again');
+  const idx = await sync.loadIndex('devx');
+  assert.equal(idx.rows['101'].cat, 'Managed Space');
+  assert.equal((await sync.loadInvoices('devx')).find(i => i.id === '101').cat, undefined, 'stored invoice untouched');
+  zr.calls.length = 0;
+  await sync.step('devx', { until: Date.now() + 60000 });
+  assert.deepEqual(zr.calls, ['/invoices?Status.All&last_modified_time'], 'back to changes only');
   // a payment arrives for 102 in Zoho → only 102 is read again
   Object.assign(w.invoices[1], { balance: 0, payment_made: 23600, status: 'paid', last_modified_time: '2026-11-29T18:00:00+0530' });
   w.payments[102] = [{ payment_id: '503', date: '2026-11-29', amount: 23600 }];
@@ -162,6 +177,7 @@ test('API: the Cashflow Summary — bank subtotals at 31 Oct, three groups equal
     assert.equal(v.notices.earlier.out, 25000, 'October invoice still unpaid: a notice, not in the format');
     assert.equal(v.summary.total.cells['2026-11'], v.bank.total + 46000 + 23600);
     assert.equal(v.invoices['devx:101'].at.tds, 2000);
+    assert.equal(v.invoices['devx:101'].cat, 'Managed Space', 'Invoice Category in the drill-down');
     // historical: before the payment of 20 Nov the whole receivable was outstanding
     const h = await view(call, '&as_of=2026-11-19');
     assert.equal(summary(h, 'group_regular').cells['2026-11'], 116000 + 11800, 'ACME in full, and WIDGETS (paid 25 Nov, credit note 26 Nov)');

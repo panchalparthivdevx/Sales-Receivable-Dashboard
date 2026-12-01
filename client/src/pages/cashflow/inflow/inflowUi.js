@@ -17,7 +17,7 @@ export function InvoiceTable({ keys, view, showClient = true }) {
   const list = keys.map(k => view.invoices[k]).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date) || a.no.localeCompare(b.no));
   if (!list.length) return <div style={S.center}>No invoices.</div>;
   const tot = f => list.reduce((s, x) => s + (Number(f(x)) || 0), 0);
-  const H = [...(showClient ? ['Client', 'Branch'] : []), 'Invoice', 'Invoice date', 'Basic Amount', 'Invoice Amt.', 'TDS', 'Receivable Amount', 'Payments received (date · amount)', 'Credit notes / write-off', 'Outstanding Amount'];
+  const H = [...(showClient ? ['Client', 'Branch'] : []), 'Invoice Category', 'Invoice', 'Invoice date', 'Basic Amount', 'Invoice Amt.', 'TDS', 'Receivable Amount', 'Payments received (date · amount)', 'Credit notes / write-off', 'Outstanding Amount'];
   const numCols = new Set(['Basic Amount', 'Invoice Amt.', 'TDS', 'Receivable Amount', 'Outstanding Amount']);
   return (
     <div style={{ overflowX: 'auto' }}>
@@ -28,6 +28,7 @@ export function InvoiceTable({ keys, view, showClient = true }) {
             <tr key={x.key}>
               {showClient && <td style={S.td}>{x.cname}</td>}
               {showClient && <td style={S.td}>{x.bname || '—'}</td>}
+              <td style={S.td} data-col="category">{x.cat || <span style={S.small} title="No Invoice Category is set on this invoice in Zoho">not set</span>}</td>
               <td style={S.td}>{x.no}{x.status === 'overdue' && x.at.out > 0.5 ? <div><Tag tone="red">overdue</Tag></div> : null}{x.diff && Math.abs(x.diff) > 1 ? <div><Tag tone="amber" title={`Zoho's balance ${inr2(x.zoho_balance)}`}>differs from Zoho by {inr2(x.diff)}</Tag></div> : null}</td>
               <td style={S.td}>{dmy(x.date)}{x.due ? <div style={S.small}>due {dmy(x.due)}</div> : null}</td>
               <td style={{ ...S.td, ...C.num }}>{inr2(x.at.basic)}</td>
@@ -49,7 +50,7 @@ export function InvoiceTable({ keys, view, showClient = true }) {
             </tr>
           ))}
           <tr style={C.groupRow}>
-            <td style={{ ...S.td, fontWeight: 700 }} colSpan={showClient ? 4 : 2}>Total ({list.length} invoice{list.length === 1 ? '' : 's'})</td>
+            <td style={{ ...S.td, fontWeight: 700 }} colSpan={showClient ? 5 : 3}>Total ({list.length} invoice{list.length === 1 ? '' : 's'})</td>
             <td style={{ ...S.td, ...C.num, fontWeight: 700 }}>{inr2(tot(x => x.at.basic))}</td>
             <td style={{ ...S.td, ...C.num, fontWeight: 700 }}>{inr2(tot(x => x.at.inv))}</td>
             <td style={{ ...S.td, ...C.num, fontWeight: 700 }}>{inr2(tot(x => x.at.tds))}</td>
