@@ -4,10 +4,21 @@ import { Plus, Edit2, Trash2, X, Check, Eye, EyeOff, ShieldCheck, User } from 'l
 
 const BASE = `/api`;
 
-// ── Permission module definitions (mirrors server/auth.js MODULES) ───────────
+// ── Permission module definitions (mirrors server/auth.js MODULES, in sidebar order) ───────────
+// The server's list is the master: anything it has that is missing here is still shown (see mergeModules).
 const MODULES = {
+  fpa:          { label: 'FP&A — Financial Model', note: 'with Baseline Closure, CFO Approval, Mgmt Closure, Mgmt Inputs', sections: {} },
+  cashflow: {
+    label: 'Management Cash Flow',
+    sections: {
+      cf_plan:     'Plan (budgets and commitments, Pay On date and amount, instalments, links to bills, client names)',
+      cf_payments: 'Payments (record payment initiation and its status, payment advice slips)',
+      cf_config:   'Configure (category accounts and rules, refresh from Zoho)',
+    },
+  },
   sales: {
     label: 'Sales & Receivables',
+    note: 'also shows Finance Overview',
     sections: {
       kpi_avg_delay:           'Avg Payment Delay KPI',
       kpi_invoice_count:       'Invoice Count KPI',
@@ -57,6 +68,10 @@ const MODULES = {
       bb_config:       'Configure (team & mailboxes, categories & fields, settings)',
     },
   },
+  msme_compliance: { label: 'MSME Compliance', note: 'DevX and Neddle', sections: {} },
+  vendor_regs:  { label: 'Vendor Registrations',     sections: {} },
+  rpt:          { label: 'Related Party Transactions', sections: {} },
+  gst:          { label: 'GST Dashboard',              sections: {} },
   gstr2b: {
     label: 'GSTR-2B Reco',
     sections: {
@@ -66,13 +81,21 @@ const MODULES = {
       g2b_config:  'Configure (companies, GSTINs, branches, tolerances, schedule)',
     },
   },
-  vendor_regs:  { label: 'Vendor Registrations',     sections: {} },
-  rpt:          { label: 'Related Party Transactions', sections: {} },
-  gst:          { label: 'GST Dashboard',              sections: {} },
   tds:          { label: 'TDS Dashboard',              sections: {} },
   payroll:      { label: 'Payroll Dashboard',          sections: {} },
-  loan:         { label: 'Loan Module',                sections: {} },
-  pocm:         { label: 'POCM Dashboard',             sections: {} },
+  compliance:   { label: 'Compliance Dashboard',       sections: {} },
+  // Same ticks as server/compliance2/lib/access.js SECTIONS
+  compliance_v2: {
+    label: 'Compliance Dashboard Vr.2.0',
+    sections: {
+      c2_initiator: 'Initiator: prepare tasks and workings, upload evidence, record filings and payments, ask for missing-evidence exceptions',
+      c2_approver:  'Approver: check and approve filing packs, verify acknowledgements and close tasks, decide exceptions, re-open filings, approve rule versions, extensions and master data',
+      c2_master:    'Master data: entities, registrations, events, team mapping, generate tasks, document folders',
+      c2_rules:     'Rules & applicability: draft and verify rule versions, decide applicability',
+      c2_admin:     'Administer: settings, access scopes, OneDrive connection, demo reset',
+      c2_auditor:   'Auditor (READ-ONLY, limited to the scope set in the module\'s Settings → Access)',
+    },
+  },
   fin_stmt: {
     label: 'Financial Statements',
     sections: {
@@ -89,38 +112,71 @@ const MODULES = {
       t26_config:  'Configure (entities, PAN, Zoho organisation, TDS Receivable ledgers, settings)',
     },
   },
-  cashflow: {
-    label: 'Management Cash Flow',
-    sections: {
-      cf_plan:     'Plan (budgets and commitments, Pay On date and amount, instalments, links to bills, client names)',
-      cf_payments: 'Payments (record payment initiation and its status, payment advice slips)',
-      cf_config:   'Configure (category accounts and rules, refresh from Zoho)',
-    },
-  },
   budget:       { label: 'Budget vs. Actual',          sections: {} },
+  loan:         { label: 'Loan Module',                sections: {} },
+  pocm:         { label: 'POCM Dashboard',             sections: {} },
   portal:       { label: 'Finance Portal',             sections: {} },
   activity:     { label: 'Activity Tracker',           sections: {} },
 };
 
-function emptyPerms() {
+// Edit rights (not just viewing): ticked one by one — never by "All" or a new user's default access
+const GRANT_ONLY = new Set(['vpr_purchase_team', 'vpr_accounts_team', 'bb_review', 'bb_create_draft', 'bb_config', 'g2b_prepare', 'g2b_review', 'g2b_approve', 'g2b_config', 'fs_import', 'fs_adjust', 'fs_inputs', 't26_prepare', 't26_review', 't26_config', 'cf_plan', 'cf_payments', 'cf_config',
+  'c2_initiator', 'c2_approver', 'c2_master', 'c2_rules', 'c2_admin', 'c2_auditor']);
+// Pages seen only when ticked (Sidebar `grantOnly`; the server checks the same). Every other module stays open
+// to a user saved before it existed (AuthContext.hasPerm: no entry = allowed).
+const TICK_ONLY_MODULES = new Set(['cashflow', 'bill_booking', 'gstr2b', 'compliance_v2', 'tds26as']);
+
+// A module or right this page does not know (added on the server only) is treated the safe way: off until ticked.
+const isGrantOnly = (mod, sk) => GRANT_ONLY.has(sk) || !(MODULES[mod] && sk in MODULES[mod].sections);
+const isTickOnly  = (mod) => TICK_ONLY_MODULES.has(mod) || !MODULES[mod];
+
+/** This page's list plus anything the server's list (GET /api/auth/modules) has that is missing here. */
+function mergeModules(server) {
+  const out = JSON.parse(JSON.stringify(MODULES));
+  for (const [mod, def] of Object.entries(server || {})) {
+    if (!def || typeof def !== 'object') continue;
+    out[mod] = out[mod] || { label: def.label || mod, sections: {} };
+    for (const [sk, label] of Object.entries(def.sections || {})) {
+      if (!(sk in out[mod].sections)) out[mod].sections[sk] = label;
+    }
+  }
+  return out;
+}
+
+function fullPerms(modules) {
   const p = {};
-  for (const [mod, def] of Object.entries(MODULES)) {
-    p[mod] = { enabled: false, sections: {} };
-    for (const sk of Object.keys(def.sections)) p[mod].sections[sk] = false;
+  for (const [mod, def] of Object.entries(modules)) {
+    p[mod] = { enabled: !!MODULES[mod], sections: {} };
+    for (const sk of Object.keys(def.sections)) p[mod].sections[sk] = !isGrantOnly(mod, sk);
   }
   return p;
 }
 
-// Edit rights (not just viewing): ticked one by one — never by "All" or a new user's default access
-const GRANT_ONLY = new Set(['vpr_purchase_team', 'vpr_accounts_team', 'bb_review', 'bb_create_draft', 'bb_config', 'g2b_prepare', 'g2b_review', 'g2b_approve', 'g2b_config', 'fs_import', 'fs_adjust', 'fs_inputs', 't26_prepare', 't26_review', 't26_config', 'cf_plan', 'cf_payments', 'cf_config']);
-
-function fullPerms() {
-  const p = {};
-  for (const [mod, def] of Object.entries(MODULES)) {
-    p[mod] = { enabled: true, sections: {} };
-    for (const sk of Object.keys(def.sections)) p[mod].sections[sk] = !GRANT_ONLY.has(sk);
+/**
+ * A user's saved permissions written out in full, showing what they can see today: a module or report
+ * saved before it existed is open to them (AuthContext.hasPerm), except tick-only pages and edit rights,
+ * which stay off until ticked. Saving this changes nothing for the user; it only makes the ticks match.
+ */
+function withDefaults(perms, modules) {
+  const p = JSON.parse(JSON.stringify(perms || {}));
+  for (const [mod, def] of Object.entries(modules)) {
+    if (!p[mod] || typeof p[mod] !== 'object') p[mod] = { enabled: !isTickOnly(mod), sections: {} };
+    if (!p[mod].sections || typeof p[mod].sections !== 'object') p[mod].sections = {};
+    for (const sk of Object.keys(def.sections)) {
+      if (typeof p[mod].sections[sk] !== 'boolean') p[mod].sections[sk] = !isGrantOnly(mod, sk);
+    }
   }
   return p;
+}
+
+/** The modules a user really sees (same rule as the sidebar), for the list's "Modules Visible" column. */
+function visibleModules(u, modules) {
+  return Object.entries(modules)
+    .filter(([mod]) => {
+      const m = u.permissions?.[mod];
+      return m == null ? !isTickOnly(mod) : m.enabled === true;
+    })
+    .map(([, def]) => def.label);
 }
 
 // ── Styles ───────────────────────────────────────────────────────────────────
@@ -160,7 +216,7 @@ function Modal({ title, onClose, children }) {
 }
 
 // ── Permission matrix ─────────────────────────────────────────────────────────
-function PermMatrix({ perms, onChange, isAdmin }) {
+function PermMatrix({ perms, onChange, isAdmin, modules }) {
   const toggle = (mod, section, val) => {
     const next = JSON.parse(JSON.stringify(perms));
     // Users saved before a module existed have no entry for it yet
@@ -183,8 +239,8 @@ function PermMatrix({ perms, onChange, isAdmin }) {
     next[mod] = next[mod] || { enabled: false, sections: {} };
     next[mod].enabled = val;
     next[mod].sections = next[mod].sections || {};
-    for (const sk of new Set([...Object.keys(next[mod].sections), ...Object.keys(MODULES[mod].sections)])) {
-      next[mod].sections[sk] = GRANT_ONLY.has(sk) ? (val && !!next[mod].sections[sk]) : val;
+    for (const sk of new Set([...Object.keys(next[mod].sections), ...Object.keys(modules[mod].sections)])) {
+      next[mod].sections[sk] = isGrantOnly(mod, sk) ? (val && !!next[mod].sections[sk]) : val;
     }
     onChange(next);
   };
@@ -199,7 +255,7 @@ function PermMatrix({ perms, onChange, isAdmin }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-      {Object.entries(MODULES).map(([mod, def]) => {
+      {Object.entries(modules).map(([mod, def]) => {
         const mp         = perms[mod] || { enabled: false, sections: {} };
         const hasSections = Object.keys(def.sections).length > 0;
         return (
@@ -214,6 +270,7 @@ function PermMatrix({ perms, onChange, isAdmin }) {
                   style={{ accentColor: '#1C4942', width: 16, height: 16 }}
                 />
                 <span style={{ fontWeight: 700, color: mp.enabled ? '#18191B' : '#9BA8B0', fontSize: '0.88rem' }}>{def.label}</span>
+                {def.note && <span style={{ color: '#9BA8B0', fontSize: '0.74rem', fontWeight: 400 }}>({def.note})</span>}
               </label>
               {hasSections && (
                 <div style={{ display: 'flex', gap: 6 }}>
@@ -246,14 +303,14 @@ function PermMatrix({ perms, onChange, isAdmin }) {
 }
 
 // ── User form modal ───────────────────────────────────────────────────────────
-function UserModal({ user: editUser, onClose, onSaved }) {
+function UserModal({ user: editUser, modules, onClose, onSaved }) {
   const isNew = !editUser;
   const [name,     setName]     = useState(editUser?.name     || '');
   const [username, setUsername] = useState(editUser?.username || '');
   const [password, setPassword] = useState('');
   const [role,     setRole]     = useState(editUser?.role     || 'user');
   const [active,   setActive]   = useState(editUser?.active !== false);
-  const [perms,    setPerms]    = useState(() => editUser?.permissions || fullPerms());
+  const [perms,    setPerms]    = useState(() => editUser ? withDefaults(editUser.permissions, modules) : fullPerms(modules));
   const [showPass, setShowPass] = useState(false);
   const [tab,      setTab]      = useState('info');
   const [busy,     setBusy]     = useState(false);
@@ -333,7 +390,7 @@ function UserModal({ user: editUser, onClose, onSaved }) {
       )}
 
       {tab === 'permissions' && (
-        <PermMatrix perms={perms} onChange={setPerms} isAdmin={role === 'admin'} />
+        <PermMatrix perms={perms} onChange={setPerms} isAdmin={role === 'admin'} modules={modules} />
       )}
 
       {error && <div style={{ marginTop: '1rem', background: 'rgba(220,38,38,0.06)', border: '1px solid #DC2626', borderRadius: 8, padding: '0.6rem 0.85rem', color: '#DC2626', fontSize: '0.82rem' }}>{error}</div>}
@@ -354,6 +411,7 @@ export default function AdminPage() {
   const [loading,  setLoading]  = useState(true);
   const [editUser, setEditUser] = useState(null);   // null = closed, false = new, obj = edit
   const [confirm,  setConfirm]  = useState(null);   // user to delete
+  const [modules,  setModules]  = useState(MODULES);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -363,6 +421,10 @@ export default function AdminPage() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  // The server's module list is the master; this page's own list still works if it cannot be read
+  useEffect(() => {
+    axios.get(`${BASE}/auth/modules`).then(r => setModules(mergeModules(r.data))).catch(() => {});
+  }, []);
 
   const deleteUser = async (id) => {
     await axios.delete(`${BASE}/auth/users/${id}`);
@@ -401,9 +463,7 @@ export default function AdminPage() {
             </thead>
             <tbody>
               {users.map(u => {
-                const enabledMods = u.role === 'admin'
-                  ? Object.values(MODULES).map(m => m.label)
-                  : Object.entries(MODULES).filter(([mod]) => u.permissions?.[mod]?.enabled).map(([, def]) => def.label);
+                const enabledMods = u.role === 'admin' ? [] : visibleModules(u, modules);
                 return (
                   <tr key={u.id}>
                     <td style={S.td}>
@@ -445,6 +505,7 @@ export default function AdminPage() {
       {editUser !== null && (
         <UserModal
           user={editUser || null}
+          modules={modules}
           onClose={() => setEditUser(null)}
           onSaved={() => { setEditUser(null); load(); }}
         />
