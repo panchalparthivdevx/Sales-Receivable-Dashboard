@@ -14,7 +14,8 @@ const U = require('./util');
 
 const KINDS = {
   challan: 'Paid challan / payment receipt', bank_proof: 'Bank payment proof', return_file: 'Return / acknowledgement', working: 'Working',
-  payroll_source: 'Payroll source file', ecr_source: 'ECR source file', esic_source: 'ESIC member contribution file', notice: 'Notice / source copy', other: 'Other',
+  payroll_source: 'Payroll source file', ecr_source: 'ECR source file', esic_source: 'ESIC member contribution file', notice: 'Notice / source copy',
+  registration_doc: 'Registration certificate / letter', other: 'Other',
 };
 const EMPTY = () => ({ files: [] });
 

@@ -63,7 +63,8 @@ function cleanEntity(input, org, existing) {
     type: str(input.type, 20), cin: '', llpin: '', pan: '', incorporation_date: optDate(input.incorporation_date, 'Incorporation date', errors),
     listed: bool3(input.listed), listing_type: LISTING_TYPES.includes(input.listing_type) ? input.listing_type : null, exchanges: (Array.isArray(input.exchanges) ? input.exchanges : String(input.exchanges || '').split(',')).map(x => str(x, 20)).filter(Boolean),
     fy: 'April–March', zoho_org_id: str(input.zoho_org_id, 30), group_id: str(input.group_id, 20) || 'G-1',
-    status: input.status === 'inactive' ? 'inactive' : 'active', flags: cleanFlags(input.flags, ENTITY_FLAGS), notes: str(input.notes, 2000),
+    // the entity form no longer asks these facts: values sent are applied, facts not sent keep what is stored (never wiped)
+    status: input.status === 'inactive' ? 'inactive' : 'active', flags: { ...(existing?.flags || {}), ...cleanFlags(input.flags, ENTITY_FLAGS) }, notes: str(input.notes, 2000),
   };
   if (!e.legal_name) errors.push('Legal name is required');
   if (!e.short_code) errors.push('Short code is required (used in file names, e.g. DEVX)');
@@ -103,16 +104,39 @@ function cleanEntity(input, org, existing) {
   return { value: e, errors, warnings };
 }
 
+// Registration forms of the main types (user's field lists, 2 Dec 2026): the certificate / letter slots and the fields the
+// form makes compulsory. Compulsory fields are enforced when the form sends `strict` (imports and older records stay drafts).
+const DOC_SLOTS = { TAN: ['tan_letter'], GST_REGULAR: ['gst_certificate'], GST_ISD: ['gst_certificate'], PF: ['pf_letter'], ESIC: ['esic_letter'], PT_PTRC: ['prc_letter'], PT_PTEC: ['pec_letter'] };
+const REQUIRED = {
+  TAN: ['active_from'],
+  GST_REGULAR: ['state', 'filing_frequency', 'regime', 'active_from', 'jurisdiction', 'division', 'range', 'unit', 'doc:gst_certificate'],
+  PF: ['city', 'active_from'],
+  ESIC: ['city', 'active_from'],
+};
+REQUIRED.GST_ISD = REQUIRED.GST_REGULAR;
+const REQUIRED_LABEL = { state: 'State', filing_frequency: 'Filing frequency', regime: 'Regime', active_from: 'Active from', jurisdiction: 'Jurisdiction', division: 'Division', range: 'Range', unit: 'Unit', city: 'City', 'doc:gst_certificate': 'GST certificate' };
+const FILE_ID = /^F-[0-9a-f]{16}$/;
+
 function cleanRegistration(input, org, existing) {
   refuseSecrets(input);
   const errors = [], warnings = [];
   const ent = org.entities.find(x => x.id === input.entity_id);
+  const type = str(input.type, 30);
+  const docs = {};
+  for (const slot of DOC_SLOTS[type] || []) { const id = str(input.documents?.[slot], 40); if (id && FILE_ID.test(id)) docs[slot] = id; else if (!input.documents && existing?.documents?.[slot]) docs[slot] = existing.documents[slot]; }
   const r = {
-    entity_id: str(input.entity_id, 30), type: str(input.type, 30), number: '', state: '', active_from: optDate(input.active_from, 'Active from', errors),
+    entity_id: str(input.entity_id, 30), type, number: '', state: '', active_from: optDate(input.active_from, 'Active from', errors),
     active_to: optDate(input.active_to, 'Active to / expiry', errors), filing_frequency: str(input.filing_frequency, 20) || null, regime: str(input.regime, 20) || null,
     jurisdiction: str(input.jurisdiction, 200), authority: str(input.authority, 200), establishment_ids: Array.isArray(input.establishment_ids) ? input.establishment_ids.map(x => str(x, 30)) : [],
-    portal_url: str(input.portal_url, 300), flags: cleanFlags(input.flags, REG_FLAGS), status: input.status === 'inactive' ? 'inactive' : 'active', notes: str(input.notes, 2000),
+    // a form that does not show the flags does not send them: the stored ones are kept
+    portal_url: str(input.portal_url, 300), flags: input.flags === undefined ? { ...(existing?.flags || {}) } : cleanFlags(input.flags, REG_FLAGS), status: input.status === 'inactive' ? 'inactive' : 'active', notes: str(input.notes, 2000),
+    city: str(input.city, 100), division: str(input.division, 150), range: str(input.range, 150), unit: str(input.unit, 150), traces_user_id: str(input.traces_user_id, 60),
+    apob: (Array.isArray(input.apob) ? input.apob : []).slice(0, 50).map(b => ({ name: str(b?.name, 200), address: str(b?.address, 600) })).filter(b => b.name || b.address),
+    documents: docs,
   };
+  if (input.strict === true) {
+    for (const k of REQUIRED[type] || []) if (!(k.startsWith('doc:') ? r.documents[k.slice(4)] : r[k] || (k === 'state' && input.state))) errors.push(`${REQUIRED_LABEL[k]} is compulsory`);
+  }
   if (!ent) errors.push('Choose the legal entity this registration belongs to');
   if (!CAT.REG_TYPES[r.type]) errors.push(`Registration type must be one of: ${Object.keys(CAT.REG_TYPES).join(', ')}`);
   const st = input.state ? V.stateOf(input.state) : null;
@@ -219,6 +243,53 @@ function upsert(org, kind, input, { actor, id, expectedRev, illustrative } = {})
   return { record: rec, before: null, warnings };
 }
 
+/**
+ * The TAN typed on the entity form is kept as the entity's TAN registration (TDS tasks are keyed to that registration).
+ * Blank leaves existing TAN registrations as they are; an entity with several TANs changes them in Registrations.
+ * Returns the upsert result of the registration, or null when nothing changed.
+ */
+function syncEntityTan(org, entity, raw, { actor, illustrative } = {}) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+  const v = V.tan(raw);
+  if (v.errors.length) throw U.httpError(400, v.errors.join('; '));
+  const tans = org.registrations.filter(r => r.entity_id === entity.id && r.type === 'TAN' && r.status !== 'inactive');
+  if (tans.some(r => r.number === v.value)) return null;
+  if (tans.length > 1) throw U.httpError(400, `${entity.short_code} has several TANs (${tans.map(r => r.number).join(', ')}) — change them in Registrations`);
+  if (tans.length === 1) return upsert(org, 'registration', { ...tans[0], number: v.value }, { actor, id: tans[0].id });
+  return upsert(org, 'registration', { entity_id: entity.id, type: 'TAN', number: v.value }, { actor, illustrative });
+}
+
+/**
+ * Professional Tax is entered as one form: the PTRC (employer deduction) and PTEC (entity enrolment) numbers of a state are
+ * kept as their two registrations, because their obligations and dates differ. input: { entity_id, state, prc_number,
+ * pec_number, prc_frequency, pec_frequency, documents { prc_letter, pec_letter }, prc_id, pec_id, strict }
+ * Returns { prc, pec } (upsert results, or null for a side left blank in a non-strict save).
+ */
+function savePtPair(org, input, { actor, illustrative } = {}) {
+  refuseSecrets(input);
+  const errors = [];
+  const prcNo = str(input.prc_number, 40), pecNo = str(input.pec_number, 40);
+  if (!org.entities.some(e => e.id === input.entity_id)) errors.push('Choose the legal entity this registration belongs to');
+  if (input.strict === true) {
+    if (!prcNo) errors.push('PRC number is compulsory');
+    if (!pecNo) errors.push('PEC number is compulsory');
+    if (!input.state) errors.push('State is compulsory (Professional Tax rules differ by state)');
+  }
+  const prcOld = input.prc_id ? org.registrations.find(r => r.id === input.prc_id && r.type === 'PT_PTRC') : null;
+  const pecOld = input.pec_id ? org.registrations.find(r => r.id === input.pec_id && r.type === 'PT_PTEC') : null;
+  if ((input.prc_id && !prcOld) || (input.pec_id && !pecOld)) errors.push('The Professional Tax registration being edited was not found — reload');
+  if (errors.length) throw U.httpError(400, errors.join('; '), { errors });
+  const side = (old, type, number, frequency, slot) => {
+    if (!number && !old) return null;
+    const rec = { ...(old || {}), entity_id: input.entity_id, type, number: number || old.number, state: input.state || old?.state || '', filing_frequency: frequency || old?.filing_frequency || '',
+      documents: { [slot]: input.documents?.[slot] || old?.documents?.[slot] || '' } };
+    return upsert(org, 'registration', rec, old ? { actor, id: old.id } : { actor, illustrative });
+  };
+  const prc = side(prcOld, 'PT_PTRC', prcNo, input.prc_frequency, 'prc_letter');
+  const pec = side(pecOld, 'PT_PTEC', pecNo, input.pec_frequency, 'pec_letter');
+  return { prc, pec };
+}
+
 /** Approve entity master data (and, optionally, its registrations). */
 function approve(org, kind, id, actor) {
   const K = KINDS[kind];
@@ -249,4 +320,4 @@ function scopeLabel(org, scopeType, scopeId) {
   return scopeId;
 }
 
-module.exports = { EMPTY, FREQ, REGIMES, LISTING_TYPES, ENTITY_FLAGS, REG_FLAGS, EST_FLAGS, FY_FACTS, KINDS, refuseSecrets, upsert, approve, activeIn, scopeLabel, bool3 };
+module.exports = { EMPTY, FREQ, REGIMES, LISTING_TYPES, ENTITY_FLAGS, REG_FLAGS, EST_FLAGS, FY_FACTS, KINDS, DOC_SLOTS, REQUIRED, refuseSecrets, upsert, syncEntityTan, savePtPair, approve, activeIn, scopeLabel, bool3 };

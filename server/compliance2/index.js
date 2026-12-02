@@ -41,6 +41,7 @@ const GR = require('./lib/graph');
 const GS = require('./lib/graphSim');
 const MS = require('./lib/msauth');
 const DEMO2 = require('./lib/demo2');
+const AT = require('./lib/attachments');
 const TDS = require('./lib/tds');
 const UP = require('./lib/updates');
 const { background } = require('../background');
@@ -222,6 +223,55 @@ router.get('/org', gate(), wrap(async (req, res) => {
   res.json(S.scopedOrg(org, req.c2.actor));
 }));
 
+/** The TAN typed on the entity form became (or changed) the entity's TAN registration */
+const auditTan = (tx, req, entity, t) => audit(tx, req, { action: t.before ? 'registration_updated' : 'registration_created', object_type: 'registration', object_id: t.record.id, entity_id: entity.id,
+  before: t.before, after: t.record, summary: `TAN ${t.record.number} ${t.before ? 'changed' : 'added'} from the entity form` });
+
+/** A registration's certificate / letter files must be uploaded files of the same company; they are linked to the registration */
+async function linkRegDocs(tx, req, recs) {
+  const files = await tx.get(S.keys(req.c2.sp).files, S.DEF.files());
+  let changed = false;
+  for (const rec of recs) {
+    const ids = Object.values(rec.documents || {}).filter(Boolean);
+    if (!ids.length) continue;
+    AT.linkAll(files, ids, rec.entity_id, { module: 'registration', id: rec.id });
+    changed = true;
+  }
+  if (changed) S.set(tx, req.c2.sp, 'files', files);
+}
+
+/** Certificate / letter for a registration (GST certificate, TAN / PF / ESIC / PRC / PEC letter) — stored like all evidence */
+router.post('/org/registration-file', gate('master'), upload.single('file'), wrap(async (req, res) => {
+  const entityId = String(req.body?.entity_id || '');
+  mustSeeEntity(req, entityId);
+  const prepared = await DOC.prepare(req.c2.sp, req.file, { maxMb: Math.min(MAX_MB(), req.c2.settings.max_upload_mb || 25) });
+  const f = await store.transaction(async tx => {
+    const { org, files } = await S.load(tx, req.c2.sp, ['org', 'files']);
+    if (!org.entities.some(e => e.id === entityId)) throw U.httpError(400, 'Choose the company first');
+    const x = AT.add(files, { prepared, entity_id: entityId, kind: 'registration_doc', actor: req.c2.actor, sample: req.c2.sp === 'demo' });
+    S.set(tx, req.c2.sp, 'files', files);
+    await audit(tx, req, { action: 'registration_file_uploaded', object_type: 'file', object_id: x.id, entity_id: entityId, summary: `"${prepared.original_name}" (sha256 ${prepared.sha.slice(0, 12)}…, scan ${prepared.scan.status})` });
+    return x;
+  });
+  res.json({ file: AT.summary(f) });
+}));
+
+/** Professional Tax: one form, saved as the state's PTRC and PTEC registrations */
+router.post('/org/pt', gate('master'), wrap(async (req, res) => {
+  mustSeeEntity(req, String(req.body?.entity_id || ''));
+  const out = await store.transaction(async tx => {
+    const { org } = await S.load(tx, req.c2.sp, ['org']);
+    const r = ORG.savePtPair(org, req.body || {}, { actor: req.c2.actor, illustrative: req.c2.sp === 'demo' });
+    const recs = [r.prc, r.pec].filter(Boolean);
+    await linkRegDocs(tx, req, recs.map(x => x.record));
+    S.set(tx, req.c2.sp, 'org', org);
+    for (const x of recs) await audit(tx, req, { action: x.before ? 'registration_updated' : 'registration_created', object_type: 'registration', object_id: x.record.id, entity_id: x.record.entity_id, before: x.before, after: x.record, summary: `Professional Tax ${x.record.type === 'PT_PTRC' ? 'PTRC' : 'PTEC'} ${x.record.number}` });
+    return { prc: r.prc?.record || null, pec: r.pec?.record || null, warnings: recs.flatMap(x => x.warnings) };
+  });
+  autoFolders(req, String(req.body.entity_id));
+  res.json(out);
+}));
+
 router.post('/org/:kind', gate('master'), wrap(async (req, res) => {
   if (!ORG.KINDS[req.params.kind]) return bad(res, 404, 'Unknown master');
   if (req.params.kind === 'entity') mustBeUnscoped(req);
@@ -229,9 +279,12 @@ router.post('/org/:kind', gate('master'), wrap(async (req, res) => {
   const out = await store.transaction(async tx => {
     const { org } = await S.load(tx, req.c2.sp, ['org']);
     const r = ORG.upsert(org, req.params.kind, req.body || {}, { actor: req.c2.actor, illustrative: req.c2.sp === 'demo' });
+    const t = req.params.kind === 'entity' ? ORG.syncEntityTan(org, r.record, req.body?.tan, { actor: req.c2.actor, illustrative: req.c2.sp === 'demo' }) : null;
+    if (req.params.kind === 'registration') await linkRegDocs(tx, req, [r.record]);
     S.set(tx, req.c2.sp, 'org', org);
     await audit(tx, req, { action: `${req.params.kind}_created`, object_type: req.params.kind, object_id: r.record.id, entity_id: r.record.entity_id || r.record.id, after: r.record, summary: `${req.params.kind} created` });
-    return r;
+    if (t) await auditTan(tx, req, r.record, t);
+    return { ...r, tan_registration: t?.record || null };
   });
   autoFolders(req, out.record.entity_id || (req.params.kind === 'entity' ? out.record.id : null));
   res.json(out);
@@ -247,9 +300,12 @@ router.put('/org/:kind/:id', gate('master'), wrap(async (req, res) => {
     const ent = cur.entity_id || (kind === 'person' ? cur.roles?.[0]?.entity_id : cur.id);
     mustSeeEntity(req, ent);
     const r = ORG.upsert(org, kind, req.body || {}, { actor: req.c2.actor, id: req.params.id, expectedRev: req.body?.rev });
+    const t = kind === 'entity' ? ORG.syncEntityTan(org, r.record, req.body?.tan, { actor: req.c2.actor, illustrative: req.c2.sp === 'demo' }) : null;
+    if (kind === 'registration') await linkRegDocs(tx, req, [r.record]);
     S.set(tx, req.c2.sp, 'org', org);
     await audit(tx, req, { action: `${kind}_updated`, object_type: kind, object_id: r.record.id, entity_id: ent, before: r.before, after: r.record, reason: req.body?.reason || '', summary: `${kind} updated` });
-    return { ...r, entity_for_folders: ['entity', 'registration', 'establishment'].includes(kind) ? ent : null };
+    if (t) await auditTan(tx, req, r.record, t);
+    return { ...r, tan_registration: t?.record || null, entity_for_folders: ['entity', 'registration', 'establishment'].includes(kind) ? ent : null };
   });
   autoFolders(req, out.entity_for_folders);
   res.json(out);

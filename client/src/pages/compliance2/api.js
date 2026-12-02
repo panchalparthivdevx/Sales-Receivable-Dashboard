@@ -21,6 +21,7 @@ export const api = {
   meta: () => get('/meta'), users: () => get('/users'), org: () => get('/org'),
   saveOrg: (kind, body, id) => (id ? put(`/org/${kind}/${id}`, body) : post(`/org/${kind}`, body)),
   approveOrg: (kind, id) => post(`/org/${kind}/${id}/approve`, {}),
+  regFile: form => post('/org/registration-file', form, { timeout: 300000 }), savePt: body => post('/org/pt', body),
   rules: () => get('/rules'),
   newDraft: (id, body) => post(`/rules/${id}/versions`, body),
   editDraft: (id, v, patch) => put(`/rules/${id}/versions/${v}`, { patch }),

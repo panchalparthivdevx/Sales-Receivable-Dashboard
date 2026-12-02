@@ -578,3 +578,99 @@ test('routes: reconciliation maker / checker, tax audit and updates rights; demo
   assert.equal(up.curated_only, true);
   assert.ok(up.updates.every(x => x.curated));
 });
+
+test('entity form: TAN No. becomes the TAN registration; facts no longer asked are kept on save, never wiped', async () => {
+  const org = async () => ok(await call('1', 'GET', '/org'));
+  const tansOf = async id => (await org()).registrations.filter(r => r.entity_id === id && r.type === 'TAN');
+  // an invalid TAN refuses the whole save — no entity is created without it
+  assert.equal((await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Tan Ltd', short_code: 'SYNT', type: 'PUBLIC', pan: 'ZZZCT8201K', tan: 'BAD123' })).status, 400);
+  assert.ok(!(await org()).entities.some(e => e.short_code === 'SYNT'));
+  const c = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Tan Ltd', short_code: 'SYNT', type: 'PUBLIC', pan: 'ZZZCT8201K', cin: 'L74999GJ2019PLC820001', listed: false, tan: 'ahmt82011a', flags: { has_employees: true, has_exports: false } }));
+  assert.equal(c.tan_registration.number, 'AHMT82011A');
+  let tans = await tansOf(c.record.id);
+  assert.equal(tans.length, 1);
+  assert.equal(tans[0].data_status, 'draft');
+  // edit as the new form does: no facts sent, same TAN → facts kept, no second TAN
+  const e1 = ok(await call('1', 'PUT', `/org/entity/${c.record.id}`, { ...c.record, flags: undefined, notes: 'edited', tan: 'AHMT82011A', rev: c.record.rev }));
+  assert.deepEqual(e1.record.flags, { has_employees: true, has_exports: false });
+  assert.equal(e1.tan_registration, null);
+  assert.equal((await tansOf(c.record.id)).length, 1);
+  // a changed TAN updates that same registration (an approved one goes back to draft)
+  ok(await call('1', 'POST', `/org/entity/${c.record.id}/approve`));
+  ok(await call('1', 'POST', `/org/registration/${tans[0].id}/approve`));
+  const cur = (await org()).entities.find(e => e.id === c.record.id);
+  const e2 = ok(await call('1', 'PUT', `/org/entity/${c.record.id}`, { ...cur, tan: 'AHMT82012B', rev: cur.rev }));
+  assert.equal(e2.tan_registration.id, tans[0].id);
+  tans = await tansOf(c.record.id);
+  assert.equal(tans.length, 1);
+  assert.equal(tans[0].number, 'AHMT82012B');
+  assert.equal(tans[0].data_status, 'draft', 'a changed TAN needs approval again');
+  // blank TAN leaves the registration alone; a TAN already used by another entity is refused
+  const cur2 = (await org()).entities.find(e => e.id === c.record.id);
+  ok(await call('1', 'PUT', `/org/entity/${c.record.id}`, { ...cur2, tan: '', rev: cur2.rev }));
+  assert.equal((await tansOf(c.record.id))[0].number, 'AHMT82012B');
+  const d = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Other Tan LLP', short_code: 'SYNU', type: 'LLP', pan: 'ZZZFU8202L', llpin: 'ABC-8202' }));
+  assert.equal(d.tan_registration, null, 'no TAN typed → no registration');
+  assert.match((await call('1', 'PUT', `/org/entity/${d.record.id}`, { ...d.record, tan: 'AHMT82012B', rev: d.record.rev })).body.error, /already recorded/);
+  // with two TANs the form cannot pick one: changing it is refused, typing an existing one is fine
+  ok(await call('1', 'POST', '/org/registration', { entity_id: c.record.id, type: 'TAN', number: 'AHMT82013C' }));
+  const cur3 = (await org()).entities.find(e => e.id === c.record.id);
+  assert.match((await call('1', 'PUT', `/org/entity/${c.record.id}`, { ...cur3, tan: 'AHMT82019Z', rev: cur3.rev })).body.error, /several TANs/);
+  ok(await call('1', 'PUT', `/org/entity/${c.record.id}`, { ...cur3, tan: 'AHMT82013C', rev: cur3.rev }));
+});
+
+test('registration forms: compulsory fields per type, certificates linked, PT saved as PTRC + PTEC, hidden values kept', async () => {
+  const PAN = 'ZZZCR8301K';
+  const E = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Reg Forms Ltd', short_code: 'SYNRF', type: 'PRIVATE', pan: PAN, cin: 'U74999GJ2019PTC830001', listed: false })).record;
+  const E2 = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Reg Other LLP', short_code: 'SYNRO', type: 'LLP', pan: 'ZZZFR8302L', llpin: 'ABC-8302' })).record;
+  const upload = (entity, name) => call('1', 'POST', '/org/registration-file', undefined, { form: H.fileForm(Buffer.from(`%PDF-1.4 ${name}`), `${name}.pdf`, { entity_id: entity }) });
+  // GST regular: every compulsory field and the certificate
+  const gst = { entity_id: E.id, type: 'GST_REGULAR', number: H.gstin('24', PAN), strict: true };
+  const r1 = await call('1', 'POST', '/org/registration', gst);
+  assert.equal(r1.status, 400);
+  for (const f of ['State', 'Filing frequency', 'Regime', 'Active from', 'Jurisdiction', 'Division', 'Range', 'Unit', 'GST certificate']) assert.match(r1.body.error, new RegExp(`${f} is compulsory`));
+  const cert = ok(await upload(E.id, 'gst-cert')).file;
+  const otherCert = ok(await upload(E2.id, 'other-cert')).file;
+  const full = { ...gst, state: 'GJ', filing_frequency: 'monthly', regime: 'regular', active_from: '2020-08-29', jurisdiction: 'Ahmedabad South', division: 'Division-IV', range: 'Range-II', unit: 'Ghatak 12',
+    apob: [{ name: 'SG Highway office', address: 'Synthetic address 1, Ahmedabad' }, { name: '', address: '' }] };
+  assert.match((await call('1', 'POST', '/org/registration', { ...full, documents: { gst_certificate: otherCert.id } })).body.error, /belongs to another entity/);
+  const G = ok(await call('1', 'POST', '/org/registration', { ...full, documents: { gst_certificate: cert.id } })).record;
+  assert.equal(G.division, 'Division-IV');
+  assert.equal(G.unit, 'Ghatak 12');
+  assert.deepEqual(G.apob, [{ name: 'SG Highway office', address: 'Synthetic address 1, Ahmedabad' }], 'empty rows dropped');
+  assert.equal(G.documents.gst_certificate, cert.id);
+  const files = ok(await call('1', 'GET', `/files?ids=${cert.id}`)).files;
+  assert.ok(files[0].links.some(l => l.module === 'registration' && l.id === G.id), 'the certificate is linked to the registration');
+  // TAN: active from compulsory, TRACES user ID kept, a password-like field refused, flags not on the form are kept
+  const T0 = ok(await call('1', 'POST', '/org/registration', { entity_id: E.id, type: 'TAN', number: 'AHMR83011A', flags: { deducts_salary: true } })).record;
+  assert.match((await call('1', 'PUT', `/org/registration/${T0.id}`, { ...T0, flags: undefined, active_from: '', strict: true, rev: T0.rev })).body.error, /Active from is compulsory/);
+  assert.match((await call('1', 'PUT', `/org/registration/${T0.id}`, { ...T0, flags: undefined, active_from: '2020-09-01', traces_password: 'x', strict: true, rev: T0.rev })).body.error, /looks like a password/);
+  const T1 = ok(await call('1', 'PUT', `/org/registration/${T0.id}`, { ...T0, flags: undefined, active_from: '2020-09-01', traces_user_id: 'AHMR83011A', strict: true, rev: T0.rev })).record;
+  assert.equal(T1.traces_user_id, 'AHMR83011A');
+  assert.deepEqual(T1.flags, { deducts_salary: true }, 'the TDS flags hidden from the form are kept');
+  // PF / ESIC: city compulsory
+  assert.match((await call('1', 'POST', '/org/registration', { entity_id: E.id, type: 'PF', number: 'GJAHD0083001000', active_from: '2020-09-01', strict: true })).body.error, /City is compulsory/);
+  const P = ok(await call('1', 'POST', '/org/registration', { entity_id: E.id, type: 'PF', number: 'GJAHD0083001000', city: 'Ahmedabad', active_from: '2020-09-01', strict: true })).record;
+  assert.equal(P.city, 'Ahmedabad');
+  // Professional Tax: one form → PTRC + PTEC of the state
+  assert.match((await call('1', 'POST', '/org/pt', { entity_id: E.id, state: 'GJ', prc_number: 'PRC-830-1', strict: true })).body.error, /PEC number is compulsory/);
+  assert.match((await call('1', 'POST', '/org/pt', { entity_id: E.id, prc_number: 'PRC-830-1', pec_number: 'PEC-830-1', strict: true })).body.error, /State is compulsory/);
+  const prcLetter = ok(await upload(E.id, 'prc-letter')).file;
+  const pt = ok(await call('1', 'POST', '/org/pt', { entity_id: E.id, state: 'GJ', prc_number: 'PRC-830-1', pec_number: 'PEC-830-1', prc_frequency: 'monthly', pec_frequency: 'annual', documents: { prc_letter: prcLetter.id }, strict: true }));
+  assert.equal(pt.prc.type, 'PT_PTRC');
+  assert.equal(pt.pec.type, 'PT_PTEC');
+  assert.equal(pt.prc.state, 'GJ');
+  assert.equal(pt.prc.filing_frequency, 'monthly');
+  assert.equal(pt.prc.documents.prc_letter, prcLetter.id);
+  const pt2 = ok(await call('1', 'POST', '/org/pt', { entity_id: E.id, state: 'GJ', prc_number: 'PRC-830-2', pec_number: 'PEC-830-1', prc_id: pt.prc.id, pec_id: pt.pec.id, documents: {}, strict: true }));
+  assert.equal(pt2.prc.id, pt.prc.id, 'edited in place, not duplicated');
+  assert.equal(pt2.prc.number, 'PRC-830-2');
+  assert.equal(pt2.prc.documents.prc_letter, prcLetter.id, 'the letter stays when no new one is chosen');
+  const regs = ok(await call('1', 'GET', '/org')).registrations.filter(r => r.entity_id === E.id);
+  assert.equal(regs.filter(r => r.type === 'PT_PTRC').length, 1);
+  assert.equal(regs.filter(r => r.type === 'PT_PTEC').length, 1);
+  // other callers (imports, older screens) still save drafts without the new compulsory fields
+  ok(await call('1', 'POST', '/org/registration', { entity_id: E.id, type: 'GST_REGULAR', number: H.gstin('24', PAN, '2'), state: 'GJ' }));
+  // the upload route needs the master-data right
+  assert.equal((await call('ini', 'POST', '/org/registration-file', undefined, { form: H.fileForm(Buffer.from('%PDF-1.4 x'), 'x.pdf', { entity_id: E.id }) })).status, 403);
+});
