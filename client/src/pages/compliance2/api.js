@@ -22,6 +22,10 @@ export const api = {
   saveOrg: (kind, body, id) => (id ? put(`/org/${kind}/${id}`, body) : post(`/org/${kind}`, body)),
   approveOrg: (kind, id) => post(`/org/${kind}/${id}/approve`, {}),
   regFile: form => post('/org/registration-file', form, { timeout: 300000 }), savePt: body => post('/org/pt', body),
+  // TDS → Workings (server/compliance2/tdsWorking.js): a fetch step can take ~2 minutes
+  tdswMeta: entity_id => get('/tdsw/meta', { entity_id }), tdswAccounts: (entity_id, refresh) => axios.get(`${B}/tdsw/accounts`, cfg({ params: clean({ entity_id, refresh: refresh ? '1' : '' }), timeout: 300000 })).then(d),
+  tdswMapping: body => put('/tdsw/mapping', body), tdswSync: body => post('/tdsw/sync', body, { timeout: 300000 }), tdswStop: entity_id => post('/tdsw/sync/stop', { entity_id }),
+  tdswWorking: params => get('/tdsw/working', params), tdswRemark: body => put('/tdsw/remark', body),
   rules: () => get('/rules'),
   newDraft: (id, body) => post(`/rules/${id}/versions`, body),
   editDraft: (id, v, patch) => put(`/rules/${id}/versions/${v}`, { patch }),

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, errMsg, setContext, clean } from './compliance2/api';
 import { C, S, GlobalStyle, Note, Btn, Select, Empty } from './compliance2/ui';
 import { Pills, fyOf } from './compliance2/ui2';
-import FilterBar, { EMPTY_FILTERS } from './compliance2/FilterBar';
+import FilterBar, { EMPTY_FILTERS, pickFilters } from './compliance2/FilterBar';
 import OverviewTab from './compliance2/OverviewTab';
 import ReportsTab from './compliance2/ReportsTab';
 import CalendarTab from './compliance2/CalendarTab';
@@ -30,10 +30,12 @@ import TaskDrawer from './compliance2/TaskDrawer';
 
 const TABS = [
   ['overview', 'Overview', true], ['reports', 'Reports'], ['register', 'Compliance register', true], ['calendar', 'Calendar', true], ['gst', 'GST workspace', true],
-  ['tds', 'TDS Section-wise', true], ['payroll', 'Provident Fund & PT', true], ['imports', 'Payroll imports'], ['taxaudit', 'Tax audit'], ['updates', 'Compliance Updates'],
+  ['tds', 'TDS', true], ['payroll', 'Provident Fund & PT', true], ['imports', 'Payroll imports'], ['taxaudit', 'Tax audit'], ['updates', 'Compliance Updates'],
   ['coverage', 'Coverage & rules'], ['masters', 'Companies & GSTINs'], ['evidence', 'Evidence vault'], ['folders', 'Document Folders'], ['team', 'Team & approvals', true], ['prompt', 'Claude build prompt'], ['settings', 'Settings & audit'],
 ];
 const OLD = { approvals: 'team', workload: 'team', rules: 'coverage' };          // tab ids saved by the previous layout
+// the TDS tab shows (and applies) only these filters; the financial year is compulsory there
+const TDS_FILTERS = ['company', 'registration', 'fy', 'owner', 'approver', 'status', 'flags'];
 const read = (k, d) => { try { const v = JSON.parse(sessionStorage.getItem(k)); return v ?? d; } catch (_) { return d; } };
 const write = (k, v) => { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* optional */ } };
 
@@ -66,6 +68,8 @@ export default function Compliance2() {
   useEffect(() => write('c2_tab', tab), [tab]);
   useEffect(() => write('c2_filters', filters), [filters]);
   const params = useMemo(() => clean(filters), [filters]);
+  const tdsParams = useMemo(() => clean(pickFilters(filters, TDS_FILTERS)), [filters]);
+  useEffect(() => { if (tab === 'tds' && meta && !filters.fy) setFilters(f => ({ ...f, fy: fyOf(meta.today) })); }, [tab, meta, filters.fy]);
   const changed = useCallback(() => { setStamp(s => s + 1); api.org().then(setOrg).catch(() => {}); }, []);
   const drill = useCallback(extra => { setFilters(f => ({ ...f, ...extra })); setRegisterView('all'); setTab('register'); }, []);
   const goto = useCallback((id, page) => { setTab(id); if (id === 'reports') setReportPage(page || null); window.scrollTo?.(0, 0); }, []);
@@ -112,13 +116,13 @@ export default function Compliance2() {
               style={{ border: 'none', borderRadius: 9, padding: '10px 13px', fontSize: 13, cursor: 'pointer', fontFamily: 'inherit', background: tab === id ? '#6554C5' : 'transparent', color: tab === id ? '#fff' : '#485570', boxShadow: tab === id ? '0 3px 10px #6554C51a' : 'none', fontWeight: tab === id ? 600 : 500 }}>{label}</button>
           ))}
         </nav>
-        {current[2] && <FilterBar filters={filters} setFilters={setFilters} meta={meta} org={org} users={users} fyOptions={fyOptions} />}
+        {current[2] && <FilterBar filters={filters} setFilters={setFilters} meta={meta} org={org} users={users} fyOptions={fyOptions} only={tab === 'tds' ? TDS_FILTERS : undefined} fyRequired={tab === 'tds'} />}
         {tab === 'overview' && <OverviewTab {...common} onDrill={drill} />}
         {tab === 'reports' && <ReportsTab {...common} initialPage={reportPage} />}
         {tab === 'register' && <RegisterTab params={params} stamp={stamp} onOpenTask={setOpenTask} initialView={registerView} />}
         {tab === 'calendar' && <CalendarTab params={params} stamp={stamp} onOpenTask={setOpenTask} today={meta.today} demo={demo} />}
         {tab === 'gst' && <GstTab {...common} />}
-        {tab === 'tds' && <TdsTab {...common} />}
+        {tab === 'tds' && <TdsTab {...common} params={tdsParams} />}
         {tab === 'payroll' && <PayrollTab {...common} />}
         {tab === 'imports' && <ImportsTab {...common} />}
         {tab === 'taxaudit' && <TaxAuditTab {...common} />}

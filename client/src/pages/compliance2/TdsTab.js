@@ -1,24 +1,47 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api, errMsg, openFile } from './api';
 import { S, Btn, Note, Modal, Empty, dt } from './ui';
-import { Hero, Pills, Stats, Panel, Notice, DataTable, Toolbar, PrintBtn, Filters, FSel, FInput, Badge, REVIEW_TONE, downloadCsv, money, moneyOr, monthName } from './ui2';
+import { Hero, Pills, Stats, Panel, Notice, DataTable, Toolbar, PrintBtn, Filters, FSel, Badge, REVIEW_TONE, downloadCsv, money, moneyOr, monthName } from './ui2';
 import { InputCards, ReconEditor, useRecon } from './ReconParts';
 import { TaskBlock } from './WorkspaceTabs';
+import TdsWorkings, { fyMonthList } from './TdsWorkings';
 
-// TDS Section-wise (V3) — server: lib/tds.js. One challan = one cash payment (header with tax, surcharge, cess, interest, fee);
+// TDS tab: three sections — TDS Reports, Workings (TdsWorkings.js: the transaction-wise working read from Zoho Books) and Returns and
+// Challans (below). The tab shows only the Company, Registration, Financial year, Owner, Approver, Status and Flags filters (Compliance2.js).
+//
+// Returns and Challans = the former "TDS Section-wise" (V3) — server: lib/tds.js. One challan = one cash payment (header with tax, surcharge, cess, interest, fee);
 // its principal is allocated to section codes exactly as paid (each rupee once). Several challans may cover one month and
 // section. The monthly TDS task closes only after its allocation and the paid challan are recorded.
 
 const VIEWS = [['summary', 'Monthly section summary'], ['pivot', 'Month × section'], ['challans', 'Challans & allocations'], ['queue', 'Reconciliation queue'], ['master', 'Section master']];
 
-export default function TdsTab({ meta, org, ws, demo, params, stamp, onOpenTask, onGotoReport }) {
+const SUBS = [['reports', 'TDS Reports'], ['workings', 'Workings'], ['returns', 'Returns and Challans']];
+const readSub = () => { try { const v = sessionStorage.getItem('c2_tds_sub'); return SUBS.some(s => s[0] === v) ? v : 'workings'; } catch (_) { return 'workings'; } };
+
+export default function TdsTab(props) {
+  const [sub, setSub] = useState(readSub);
+  useEffect(() => { try { sessionStorage.setItem('c2_tds_sub', sub); } catch (_) { /* optional */ } }, [sub]);
+  return (
+    <div>
+      <Hero eyebrow="TDS" title="TDS" sub="Workings read from Zoho Books, returns and challans, and TDS reports — for each company and financial year." tag="ITNS 281 / 281N" tagSub="Liability month ≠ payment month" />
+      <Pills items={SUBS} value={sub} onChange={setSub} label="TDS sections" />
+      {sub === 'workings' && <TdsWorkings {...props} />}
+      {sub === 'returns' && <ReturnsChallans {...props} />}
+      {sub === 'reports' && <Panel title="TDS Reports" note="The TDS liability vs deposit reconciliation already in Reports stays available meanwhile.">
+        <p style={{ ...S.muted, marginTop: 0 }}>The TDS reports will be added here.</p>
+        <Btn kind="ghost" onClick={() => props.onGotoReport('tdsliab')}>Open the TDS liability vs deposits report ↗</Btn>
+      </Panel>}
+    </div>
+  );
+}
+
+function ReturnsChallans({ meta, org, ws, demo, params, stamp, onOpenTask, onGotoReport }) {
   const [view, setView] = useState('summary');
   const [dataset, setDataset] = useState(demo ? 'illustrative' : 'recorded');
-  const [entity, setEntity] = useState('');
-  const [month, setMonth] = useState('');
-  const [payMonth, setPayMonth] = useState('');
-  const [section, setSection] = useState('');
-  const [tan, setTan] = useState('');
+  // the tab's filter bar: company, registration (TAN) and financial year (the liability months of that year)
+  const entity = params.entity_ids || '';
+  const tan = params.registration_ids || '';
+  const months = fyMonthList(params.fy).join(',');
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
@@ -27,38 +50,29 @@ export default function TdsTab({ meta, org, ws, demo, params, stamp, onOpenTask,
   const [edit, setEdit] = useState(null);
   const [recs, reloadRecon] = useRecon(['TDS'], dataset, stamp);
   useEffect(() => setDataset(demo ? 'illustrative' : 'recorded'), [demo]);
-  const load = useCallback(() => api.tds({ dataset, entity_ids: entity, registration_ids: tan, months: month, payment_months: payMonth, section }).then(setData).catch(e => setErr(errMsg(e))), [dataset, entity, tan, month, payMonth, section]);
+  const load = useCallback(() => api.tds({ dataset, entity_ids: entity, registration_ids: tan, months }).then(setData).catch(e => setErr(errMsg(e))), [dataset, entity, tan, months]);
   useEffect(() => { load(); }, [load, stamp]);
   const r = meta.actor.rights;
   const nameOf = id => org.entities.find(e => e.id === id)?.short_code || '—';
   const act = async (fn, m) => { setErr(''); setMsg(''); try { await fn(); setMsg(m); load(); } catch (e) { setErr(errMsg(e)); } };
   const ill = dataset === 'illustrative';
-  if (!data) return <div><Hero eyebrow="TDS SECTION-WISE" title="TDS deposits · section-wise" sub="Which sections your team paid under, for each company, TAN and deduction month." />{err ? <Note tone="error">{err}</Note> : <Empty>Loading…</Empty>}</div>;
+  if (!data) return <div>{err ? <Note tone="error">{err}</Note> : <Empty>Loading…</Empty>}</div>;
   const rows = data.rows;
   const principal = rows.reduce((s, x) => s + x.principal, 0);
-  const sections = data.sections.map(s => [s.code, `${s.act === '2025' ? '2025 Act' : '1961 Act'} · ${s.code} — ${s.nature}`]);
-  const csv = () => downloadCsv('TDS_section_wise_monthly.csv', { Report: 'TDS section-wise monthly', Dataset: ill ? 'Illustrative (demo)' : 'Recorded', Company: entity ? nameOf(entity) : 'All', 'Liability month': month || 'All', 'Payment month': payMonth || 'All', Section: section || 'All', Basis: 'Principal (+ surcharge + cess) allocations; interest / fees stay on the challan' },
+  const csv = () => downloadCsv('TDS_section_wise_monthly.csv', { Report: 'TDS section-wise monthly', Dataset: ill ? 'Illustrative (demo)' : 'Recorded', Company: entity ? entity.split(',').map(nameOf).join(', ') : 'All', 'Financial year (liability months)': params.fy || 'All', Basis: 'Principal (+ surcharge + cess) allocations; interest / fees stay on the challan' },
     ['Company', 'TAN', 'Liability month', 'Act', 'Actual section / code', 'Legacy reference', 'Nature', 'TDS liability', 'Principal deposited', 'Balance', 'Excess', 'Due date', 'Payment dates', 'Challans', 'Allocations with evidence', 'Review status', 'Mapping'],
     rows.map(x => [nameOf(x.entity_id), x.tan, x.liability_month, x.act, x.section_code, x.legacy_ref, x.nature, x.liability ?? 'Not entered', x.principal, x.balance ?? '', x.excess ?? '', x.due_date || 'From approved rule only', x.paid_dates.join(' '), x.challans.length, x.evidence, x.review.join(' '), x.mapping_unverified ? 'Requires verification' : 'Verified']));
   return (
     <div>
-      <Hero eyebrow="TDS SECTION-WISE" title="TDS deposits · section-wise" sub="See which sections your team paid under, for each company, TAN and deduction month — challan header, section allocations, evidence and review." tag="ITNS 281 / 281N" tagSub="Liability month ≠ payment month" />
       {ws.datasets.length > 1 && <Filters><FSel label="Dataset" value={dataset} onChange={setDataset} options={[['illustrative', 'Illustrative (demo)'], ['recorded', 'Recorded by the team']]} width={220} /></Filters>}
       <Notice><b>{ill ? 'Illustrative allocation register.' : 'Allocation register.'}</b> The amount is the principal TDS allocated to a section, not the full challan cash. A challan covering several sections has one allocation per section; interest and fees stay on the challan. A section code is shown as “requires verification” until someone verifies it against the portal — an old-Act alias is never substituted for a new-Act code.</Notice>
-      <Filters>
-        <FSel label="Company" value={entity} onChange={v => { setEntity(v); setTan(''); }} options={org.entities.map(e => [e.id, `${e.short_code} — ${e.legal_name}`])} placeholder="All companies" width={220} />
-        <FSel label="TAN" value={tan} onChange={setTan} options={data.tans.filter(t => !entity || t.entity_id === entity).map(t => [t.id, t.number])} placeholder="All TANs" width={150} />
-        <FInput label="Deduction / liability month" type="month" value={month} onChange={setMonth} width={190} />
-        <FInput label="Payment month" type="month" value={payMonth} onChange={setPayMonth} width={160} />
-        <FSel label="Section / legacy reference" value={section} onChange={setSection} options={sections} placeholder="All sections" width={260} />
-      </Filters>
       {err && <Note tone="error">{err}</Note>}
       {msg && <Note tone="ok">{msg}</Note>}
       <Toolbar>
         {!ill && (r.prepare || r.file) && <Btn kind="primary" onClick={() => setChallanForm(true)}>+ Record challan</Btn>}
         <Btn kind="ghost" onClick={csv}>Export monthly report · CSV</Btn><PrintBtn />
       </Toolbar>
-      <Stats items={[{ label: 'Principal TDS deposited', value: money(principal), sub: 'Selected months and filters' }, { label: 'Section allocations', value: rows.reduce((s, x) => s + x.allocations.length, 0), sub: 'Each line is a section allocation' }, { label: 'Challan references', value: data.challans.filter(c => c.status !== 'reversed').length, sub: 'Distinct challans (counted once)' }, { label: 'Sections reported', value: new Set(rows.map(x => `${x.act}|${x.section_code}`)).size, sub: 'Act and actual code kept separate' }]} />
+      <Stats items={[{ label: 'Principal TDS deposited', value: money(principal), sub: `Liability months of FY ${params.fy || '(all years)'}` }, { label: 'Section allocations', value: rows.reduce((s, x) => s + x.allocations.length, 0), sub: 'Each line is a section allocation' }, { label: 'Challan references', value: data.challans.filter(c => c.status !== 'reversed').length, sub: 'Distinct challans (counted once)' }, { label: 'Sections reported', value: new Set(rows.map(x => `${x.act}|${x.section_code}`)).size, sub: 'Act and actual code kept separate' }]} />
       <Pills items={VIEWS.map(([k, l]) => [k, k === 'queue' ? `${l} (${data.queue.length})` : l])} value={view} onChange={setView} label="TDS views" />
       {view === 'summary' && <Panel title="Monthly section summary" note="Liability comes from the TDS monthly liability inputs below (exact company, TAN, month, Act and code). No input = not entered, never zero. The due date is taken from the approved monthly TDS task.">
         <DataTable headers={['Company / TAN / month', 'Act / actual section', 'Legacy · nature', 'TDS liability', 'Principal deposited', 'Balance / excess', 'Due / paid', 'Challans · evidence', 'Review']} numeric={[3, 4]}

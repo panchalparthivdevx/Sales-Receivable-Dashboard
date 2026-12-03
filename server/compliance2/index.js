@@ -51,8 +51,14 @@ const IS_VERCEL = !!process.env.VERCEL;
 let usersOf = loadUsers;
 // tests inject a simulated OneDrive (deps.graph) and a stand-in for the Microsoft sign-in (deps.msauth)
 let graphOverride = null, msauthOverride = null, fetchOverride = null;
+// TDS working: the read-only Zoho reader (tests inject a stand-in), the central sync data by Zoho organisation (vendors' PAN), pacing options
+let zrOverride = null, liveZr = null, readSyncedFn = async () => null, tdswOptions = {};
+const zohoReader = () => zrOverride || liveZr || (liveZr = require('../gstr2b/lib/zohoRead').create({}));
 router.init = (deps = {}) => {
   if (deps.loadUsers) usersOf = deps.loadUsers;
+  if (deps.zr) zrOverride = deps.zr;
+  if (deps.readSynced) readSyncedFn = deps.readSynced;
+  if (deps.tdsWorking) tdswOptions = { ...deps.tdsWorking };
   if (deps.fetcher) fetchOverride = deps.fetcher;
   if (deps.graph !== undefined) { graphOverride = deps.graph; liveGraph = null; }
   if (deps.msauth) msauthOverride = deps.msauth;
@@ -1330,6 +1336,9 @@ router.post('/documents/:id/onedrive', gate(['prepare', 'file']), wrap(async (re
 
 // ── Workspace: payments, TDS section-wise, reconciliations, payroll imports, tax audit, updates, reports ──
 require('./workspace').mount(router, { gate, wrap, audit, upload, store, MAX_MB, derivedTasks, slim, isVercel: IS_VERCEL, get fetcher() { return fetchOverride; } });
+
+// ── TDS → Workings: TDS transaction-wise detailed working read from Zoho Books (lib/tdsWorking.js) ──
+require('./tdsWorking').mount(router, { gate, wrap, audit, store, isVercel: IS_VERCEL, get zr() { return zohoReader(); }, get readSynced() { return readSyncedFn; }, get tdswOptions() { return tdswOptions; } });
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 router.use((err, req, res, next) => { // eslint-disable-line no-unused-vars

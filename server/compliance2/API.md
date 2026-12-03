@@ -152,6 +152,23 @@ Datasets: in the demo space `?dataset=illustrative` (default) or `recorded`; the
 | PUT `/updates/settings`, POST `/updates/sources`, PUT `/updates/sources/:id`, POST `/updates/run` | admin | Monitor on / off, time, extra official domains, sources, check now (live only). |
 | GET `/reports/payments`, `/reports/trends`, `/reports/tasks`, `/reports/recon/:page` | view | Report data (`fy`, `basis`, `entity_ids`, `registration_ids`, `section`, `month`, `status`, `metric`, `period`). |
 
+## TDS → Workings (tdsWorking.js, lib/tdsWorking.js)
+
+"TDS Transaction Wise Detailed Working" read from Zoho Books (GET only). Live space only; one company (its `zoho_org_id`) at a time.
+Bills, vendor credits and manual journals whose TDS posts to a mapped account: a bill's / vendor credit's TDS rate → `GET /settings/taxes/{id}` →
+`tds_payable_account_id`; a journal's lines on a mapped account. The account-transactions report is not used (empty answers on 3 Dec 2026).
+Period = `fy` + `period` (`month` from/to `YYYY-MM`, `quarter` Q1–Q4, `half` H1/H2), all compulsory.
+
+| Method and path | Right | Purpose |
+|---|---|---|
+| GET `/tdsw/meta?entity_id` | view | Company, mapping, fetch status, what the user may do. |
+| GET `/tdsw/accounts?entity_id&refresh=1` | master or admin | Liability accounts from Zoho's chart of accounts (TDS ones suggested) with the TDS rates posting to each; kept a day. |
+| PUT `/tdsw/mapping` | master or admin | `{ entity_id, accounts: [{ account_id, section }] }` — audited. |
+| POST `/tdsw/sync` | prepare, file or master | Starts a fetch (`{ entity_id, fy, period, from, to, mode: changes | full }`) or continues it (`{ entity_id }`); repeat while `more`. Audited. |
+| POST `/tdsw/sync/stop` | prepare, file or master | Stops the running fetch. |
+| GET `/tdsw/working?entity_id&fy&period&from&to` | view | `{ rows, totals, excluded (unmapped, unknown_tax, deposits, pending), coverage, missing, mapping, status }`. |
+| PUT `/tdsw/remark` | prepare, file, review or approve | `{ entity_id, key, text }` — the row's "Remarks (if any)"; last 5 versions kept. |
+
 ## Team, settings, audit, exports, import, demo
 
 | Method and path | Right | Purpose |

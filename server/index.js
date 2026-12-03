@@ -16272,7 +16272,16 @@ app.use('/api/compliance', require('./compliance'));
 
 // ─── Compliance Dashboard Vr.2.0 (entities → registrations, rule engine, maker/checker workflow, evidence vault) ─
 // Self-contained module — see server/compliance2/README.md. Its own data and files; Compliance v1 above is untouched.
-app.use('/api/compliance2', require('./compliance2'));
+const compliance2 = require('./compliance2');
+// TDS → Workings reads vendors' PAN from an organisation's central sync data when there is one (DevX's engine, or an MSME company engine)
+compliance2.init({
+  readSynced: async (orgId, entity) => {
+    if (String(orgId) === String(process.env.ZOHO_ORG_ID)) return _devxSyncEngine.readSyncedData(entity);
+    const co = Object.values(companyCtx.COMPANIES).find(c => String(c.orgId) === String(orgId));
+    return co && _companyEngines[co.id] ? _companyEngines[co.id].readSyncedData(entity) : null;
+  },
+});
+app.use('/api/compliance2', compliance2);
 
 // ─── Bill Collection & Booking (mailboxes + ERP uploads → Zoho draft bills) ───
 // Self-contained module — see server/bill-booking/README.md. It reads each company's central
