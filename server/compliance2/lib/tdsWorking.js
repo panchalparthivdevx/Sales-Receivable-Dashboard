@@ -441,7 +441,14 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
       }
       if (run.phase === 'details') {
         const z = await store.read(K.zoho(sp, entity.id), EMPTY_ZOHO());
-        const knownTax = new Set(Object.keys(z.taxes || {}));
+        const knownTax = new Set(Object.entries(z.taxes || {}).filter(([, t]) => t && t.account_id).map(([id]) => id));
+        const readNewTaxes = async () => {
+          const ids = run.new_taxes.splice(0, 50);
+          const t = await loadTaxes(get, ids);
+          await update(K.zoho(sp, entity.id), EMPTY_ZOHO(), d => { d.taxes = { ...d.taxes, ...t }; });
+          for (const id of ids) knownTax.add(id);                          // asked once per fetch, whatever Zoho answered
+          await save();
+        };
         let pending = [];
         const flush = async () => {
           if (!pending.length) return;
@@ -484,13 +491,15 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
           run.queue.splice(0, batch.length);
           pending.push(...got);
           if (pending.length >= FLUSH_EVERY) await flush();
+          if (run.new_taxes.length) await readNewTaxes();               // at once, so that a half-finished fetch already shows these rows
         }
         await flush();
-        if (run.new_taxes.length) {
-          const t = await loadTaxes(get, run.new_taxes.slice(0, 50));
-          await update(K.zoho(sp, entity.id), EMPTY_ZOHO(), d => { d.taxes = { ...d.taxes, ...t }; });
-          run.new_taxes = [];
+        // TDS rates on documents read by earlier (perhaps unfinished) fetches whose account is still unknown
+        for (const ym of run.months_done) {
+          const d = await store.read(K.month(sp, entity.id, ym), EMPTY_MONTH());
+          for (const kind of ['bill', 'vendor_credit']) for (const x of Object.values(d[FIELD[kind]] || {})) for (const g of x.groups || []) if (!knownTax.has(g.tax_id) && !run.new_taxes.includes(g.tax_id)) run.new_taxes.push(g.tax_id);
         }
+        if (run.new_taxes.length) await readNewTaxes();
       }
 
       st.last_ok_at = U.nowIso();

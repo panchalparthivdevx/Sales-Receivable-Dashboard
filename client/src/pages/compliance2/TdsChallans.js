@@ -1,0 +1,241 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { api, errMsg, openFile } from './api';
+import { S, C, Btn, Note, Modal, Empty, dt, dtm } from './ui';
+import { Panel, Notice, Stats, Toolbar, Badge, monthName } from './ui2';
+import { TaskBlock } from './WorkspaceTabs';
+import { amt, periodText, oneCompany, usePeriod, PeriodFilters } from './TdsShared';
+
+// TDS → Returns and Challans — server: tdsWorking.js (/tdsw/challans) + lib/tdsChallans.js.
+// The working's transactions (Workings tab) grouped by section. The team ticks whole sections (pay in full) or opens a section and ticks
+// single transactions (pay partly), clicks Submit, fills Challan Amount, Date of Deposit, BSR Code, Challan No. and attaches the challan,
+// then Final Submit. The paid transactions then show those four values in the Workings tab. A transaction can be on one challan only;
+// a wrong challan is cancelled with a reason (kept) and its transactions become payable again.
+
+export default function TdsChallans({ meta, org, params, stamp, onOpenTask, onGotoWorkings }) {
+  const fy = params.fy || '';
+  const entityId = oneCompany(org, params);
+  const entity = org.entities.find(e => e.id === entityId);
+  const P = usePeriod(fy);
+  const { per } = P;
+  const ready = !!(entityId && P.complete);
+  const q = useMemo(() => ({ entity_id: entityId, fy, period: per.period, from: per.from, to: per.to }), [entityId, fy, per]);
+  const [m, setM] = useState(null);
+  const [w, setW] = useState(null);
+  const [list, setList] = useState(null);
+  const [sel, setSel] = useState(() => new Set());
+  const [open, setOpen] = useState({});
+  const [form, setForm] = useState(false);
+  const [err, setErr] = useState('');
+  const [msg, setMsg] = useState('');
+
+  const loadMeta = useCallback(() => { if (!entityId) { setM(null); return Promise.resolve(); } return api.tdswMeta(entityId).then(setM).catch(e => setErr(errMsg(e))); }, [entityId]);
+  const loadWorking = useCallback(() => {
+    setSel(new Set());
+    if (!ready) { setW(null); return Promise.resolve(); }
+    return api.tdswWorking(q).then(setW).catch(e => { setW(null); setErr(errMsg(e)); });
+  }, [ready, q]);
+  const loadList = useCallback(() => { if (!entityId || !fy) { setList(null); return Promise.resolve(); } return api.tdswChallans({ entity_id: entityId, fy }).then(x => setList(x.challans)).catch(e => setErr(errMsg(e))); }, [entityId, fy]);
+  useEffect(() => { setM(null); loadMeta(); }, [loadMeta]);
+  useEffect(() => { loadWorking(); }, [loadWorking]);
+  useEffect(() => { loadList(); }, [loadList]);
+
+  const rows = useMemo(() => (w && w.rows) || [], [w]);
+  const sections = useMemo(() => {
+    const g = new Map();
+    for (const r of rows) { const k = r.section || '—'; if (!g.has(k)) g.set(k, []); g.get(k).push(r); }
+    return [...g.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([section, list]) => ({
+      section, rows: list, total: sum(list.map(r => r.tds)), paid: sum(list.filter(r => r.challan).map(r => r.paid_tds)), unpaidRows: list.filter(r => !r.challan),
+    }));
+  }, [rows]);
+  const chosen = rows.filter(r => sel.has(r.key));
+  const chosenTotal = sum(chosen.map(r => r.tds));
+  const chosenSections = new Set(chosen.map(r => r.section || '—'));
+  const toggle = keys => setSel(s => { const n = new Set(s); const all = keys.every(k => n.has(k)); for (const k of keys) { if (all) n.delete(k); else n.add(k); } return n; });
+
+  const filters = <PeriodFilters fy={fy} entity={entity} p={P} note="Tick a section to pay it in full, or open a section and tick single transactions to pay partly — then Submit. The transactions come from the Workings tab." />;
+  if (!entityId) return <>{filters}<Note tone="info">Choose <b>one company</b> in the Company filter above.</Note>{tasks()}</>;
+  if (!m) return <>{filters}{err ? <Note tone="error">{err}</Note> : <Empty>Loading…</Empty>}</>;
+  if (!m.live) return <>{filters}<Note tone="info">Challans are paid against the Zoho working, so this works in the <b>Live</b> space only.</Note>{tasks()}</>;
+
+  const ex = w && w.excluded;
+  const pending = ex ? ex.pending.bill + ex.pending.vendor_credit + ex.pending.journal : 0;
+  const unpaidTotal = sum(rows.filter(r => !r.challan).map(r => r.tds));
+  const paidTotal = sum(rows.filter(r => r.challan).map(r => r.paid_tds));
+  const can = m.can.challan;
+  return (
+    <div>
+      {filters}
+      {err && <Note tone="error">{err}</Note>}
+      {msg && <Note tone="ok">{msg}</Note>}
+      {!m.mapping.accounts.length && <Notice tone="red">No TDS accounts are mapped for {m.entity.short_code} yet — do that in <b>Workings → Account mapping</b> and fetch the period first. <Btn small kind="ghost" onClick={onGotoWorkings}>Go to Workings</Btn></Notice>}
+      {w && (w.missing.length > 0 || pending > 0) && m.mapping.accounts.length > 0 && <Notice>{w.missing.length > 0 && <>Not fetched from Zoho yet: <b>{w.missing.map(monthName).join(', ')}</b>. </>}{pending > 0 && <>{pending} document(s) are not read in detail yet. </>}Their transactions are not listed here until the fetch in Workings is complete. <Btn small kind="ghost" onClick={onGotoWorkings}>Go to Workings</Btn></Notice>}
+      {w && (w.orphans || []).length > 0 && <Notice tone="red">{w.orphans.length} paid transaction(s) are no longer in Zoho's documents for this period: {w.orphans.slice(0, 6).map(o => `${o.type} ${o.number} ${amt(o.tds)} (challan ${o.challan.challan_no})`).join('; ')}. Check them in Zoho; cancel the challan below if it was recorded wrongly.</Notice>}
+      {ready && w && rows.length > 0 && <Stats items={[
+        { label: 'TDS in the period', value: amt(w.totals.tds), sub: `${periodText(per)} · FY ${fy}` },
+        { label: 'Paid by challans', value: amt(paidTotal), sub: `${rows.filter(r => r.challan).length} transaction(s)`, color: '#249D98' },
+        { label: 'Not paid yet', value: amt(unpaidTotal), sub: `${rows.filter(r => !r.challan).length} transaction(s)`, color: '#D85D70' },
+        { label: 'Selected now', value: amt(chosenTotal), sub: `${chosen.length} transaction(s) in ${chosenSections.size} section(s)` },
+      ]} />}
+      <Toolbar>
+        <Btn kind="ghost" disabled={!rows.some(r => !r.challan)} onClick={() => setSel(new Set(rows.filter(r => !r.challan).map(r => r.key)))}>Select all sections (full payment)</Btn>
+        <Btn kind="ghost" disabled={!sel.size} onClick={() => setSel(new Set())}>Clear selection</Btn>
+        {can ? <Btn kind="primary" disabled={!chosen.length || chosenTotal <= 0} title={chosenTotal <= 0 && chosen.length ? 'The selection adds up to no TDS' : ''} onClick={() => { setErr(''); setMsg(''); setForm(true); }}>Submit{chosen.length ? ` — ${amt(chosenTotal)}` : ''}</Btn>
+          : <span style={S.muted}>Recording a challan needs the Prepare or File right.</span>}
+      </Toolbar>
+      <Panel title="Section wise transactions" note="Paid transactions cannot be selected again. Vendor credits (negative) reduce the TDS of their section.">
+        <div className="c2-scroll" style={{ overflow: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, color: '#485570' }}>
+            <thead><tr>{['', 'Section', 'Transactions', 'TDS Amount', 'Paid', 'Not paid', 'Selected', ''].map((h, i) => <th key={i} style={{ ...th, textAlign: i >= 3 && i <= 6 ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
+            <tbody>
+              {!ready && <tr><td colSpan={8} style={empty}>Select the company, financial year and period above.</td></tr>}
+              {ready && !w && !err && <tr><td colSpan={8} style={empty}>Loading…</td></tr>}
+              {ready && w && !rows.length && <tr><td colSpan={8} style={empty}>{m.mapping.accounts.length ? 'No TDS transactions in this period (fetch it in Workings first).' : 'Map the TDS accounts in Workings first.'}</td></tr>}
+              {sections.map(s => {
+                const keys = s.unpaidRows.map(r => r.key);
+                const nSel = keys.filter(k => sel.has(k)).length;
+                const isOpen = !!open[s.section];
+                return (
+                  <React.Fragment key={s.section}>
+                    <tr style={{ background: nSel ? '#F7F5FE' : undefined }}>
+                      <td style={{ ...td, width: 34 }}><input type="checkbox" aria-label={`Pay section ${s.section}`} disabled={!keys.length} checked={!!keys.length && nSel === keys.length} ref={el => { if (el) el.indeterminate = nSel > 0 && nSel < keys.length; }} onChange={() => toggle(keys)} /></td>
+                      <td style={td}><b>{s.section}</b>{!keys.length && <Badge tone="green">Paid</Badge>}</td>
+                      <td style={td}>{s.rows.length}{s.unpaidRows.length !== s.rows.length && <small style={{ color: C.muted }}> ({s.unpaidRows.length} not paid)</small>}</td>
+                      <td style={{ ...td, ...S.num }}>{amt(s.total)}</td>
+                      <td style={{ ...td, ...S.num }}>{s.paid ? amt(s.paid) : '—'}</td>
+                      <td style={{ ...td, ...S.num }}>{amt(sum(s.unpaidRows.map(r => r.tds)))}</td>
+                      <td style={{ ...td, ...S.num, fontWeight: nSel ? 700 : 400 }}>{nSel ? amt(sum(s.unpaidRows.filter(r => sel.has(r.key)).map(r => r.tds))) : '—'}</td>
+                      <td style={{ ...td, whiteSpace: 'nowrap' }}><Btn small kind="ghost" aria-expanded={isOpen} onClick={() => setOpen(o => ({ ...o, [s.section]: !o[s.section] }))}>{isOpen ? 'Hide transactions ▴' : 'Transactions ▾'}</Btn></td>
+                    </tr>
+                    {isOpen && <tr><td colSpan={8} style={{ ...td, background: '#FAFBFE', padding: '6px 10px 12px 34px' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                        <thead><tr>{['', 'Date', 'Vendor Name', 'PAN of Vendor', 'Transaction Type', 'Bill Number', 'Basic Amount', 'TDS Amount', 'Challan'].map((h, i) => <th key={i} style={{ ...th, background: 'transparent', textAlign: i === 6 || i === 7 ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
+                        <tbody>{s.rows.map(r => (
+                          <tr key={r.key} style={{ background: sel.has(r.key) ? '#F1EEFD' : undefined, color: r.challan ? C.muted : undefined }}>
+                            <td style={{ ...td, width: 30 }}><input type="checkbox" aria-label={`Pay ${r.type} ${r.number}`} disabled={!!r.challan} checked={sel.has(r.key)} onChange={() => toggle([r.key])} /></td>
+                            <td style={{ ...td, whiteSpace: 'nowrap' }}>{dt(r.date)}</td><td style={td}>{r.vendor_name || '—'}</td><td style={td}>{r.pan || '—'}</td><td style={td}>{r.type}</td><td style={td}>{r.number}</td>
+                            <td style={{ ...td, ...S.num }}>{r.basic === null ? '—' : amt(r.basic)}</td>
+                            <td style={{ ...td, ...S.num, color: r.tds < 0 ? C.red : undefined }}>{amt(r.tds)}{r.paid_changed && <small style={{ display: 'block', color: C.red }}>paid {amt(r.paid_tds)}</small>}</td>
+                            <td style={{ ...td, whiteSpace: 'nowrap' }}>{r.challan ? <>No. {r.challan.challan_no} · {dt(r.challan.deposit_date)}</> : <span style={{ color: C.muted }}>Not paid</span>}</td>
+                          </tr>
+                        ))}</tbody>
+                      </table>
+                    </td></tr>}
+                  </React.Fragment>
+                );
+              })}
+              {sections.length > 0 && <tr style={{ background: '#F8F9FD', fontWeight: 700 }}>
+                <td style={td} /><td style={td}>Total</td><td style={td}>{rows.length}</td><td style={{ ...td, ...S.num }}>{amt(w.totals.tds)}</td><td style={{ ...td, ...S.num }}>{amt(paidTotal)}</td><td style={{ ...td, ...S.num }}>{amt(unpaidTotal)}</td><td style={{ ...td, ...S.num }}>{chosen.length ? amt(chosenTotal) : '—'}</td><td style={td} />
+              </tr>}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
+      <ChallanList list={list} fy={fy} entity={m.entity} canCancel={m.can.cancel} onErr={setErr} onChanged={t => { setMsg(t); loadWorking(); loadList(); }} />
+      {tasks()}
+      {form && <SubmitModal meta={meta} fy={fy} per={per} q={q} entity={m.entity} rows={chosen} total={chosenTotal} onClose={() => setForm(false)}
+        onDone={c => { setForm(false); setMsg(`Challan ${c.challan_no} submitted for ${c.transactions} transaction(s). The Workings tab now shows its Challan Amount, Date of Deposit, BSR Code and Challan No. on those transactions.`); loadWorking(); loadList(); }} />}
+    </div>
+  );
+
+  function tasks() {
+    return <TaskBlock title="Monthly TDS deposit and statement tasks" params={params} categories={['TDS/TCS']} stamp={stamp} onOpenTask={onOpenTask} note="A monthly TDS deposit task can be closed once a challan with its copy is submitted here for transactions of that month. Owner, Approver, Status and Flags in the filter bar apply to this list." />;
+  }
+}
+
+const sum = a => Math.round(a.reduce((s, x) => s + (Number(x) || 0), 0) * 100) / 100;
+const th = { ...S.th, background: '#F8F9FD', color: '#7C87A0', fontSize: 10, letterSpacing: 0.7, padding: '10px', whiteSpace: 'nowrap' };
+const td = { ...S.td, padding: '8px 10px', borderColor: '#EDF0F6', verticalAlign: 'middle' };
+const empty = { ...S.td, textAlign: 'center', color: C.muted, padding: '1.4rem' };
+
+/** Submit → the challan's details and copy → Final Submit */
+function SubmitModal({ meta, fy, per, q, entity, rows, total, onClose, onDone }) {
+  const [f, setF] = useState({ amount: String(total), deposit_date: '', bsr_code: '', challan_no: '' });
+  const [file, setFile] = useState(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const bySection = useMemo(() => {
+    const g = new Map();
+    for (const r of rows) { const k = r.section || '—'; const x = g.get(k) || { section: k, count: 0, tds: 0 }; x.count++; x.tds = sum([x.tds, r.tds]); g.set(k, x); }
+    return [...g.values()].sort((a, b) => a.section.localeCompare(b.section));
+  }, [rows]);
+  const set = (k, v) => setF(x => ({ ...x, [k]: v }));
+  const amount = Number(f.amount);
+  const diff = Number.isFinite(amount) && f.amount !== '' ? sum([amount, -total]) : null;
+  const today = meta.today_ist || meta.today;
+  const submit = async () => {
+    setErr('');
+    const miss = [];
+    if (!(amount > 0)) miss.push('Challan Amount');
+    if (!f.deposit_date) miss.push('Date of Deposit');
+    if (!f.bsr_code.trim()) miss.push('BSR Code');
+    if (!f.challan_no.trim()) miss.push('Challan No.');
+    if (!file) miss.push('Challan Attachment');
+    if (miss.length) { setErr(`Fill in: ${miss.join(', ')} (all compulsory)`); return; }
+    if (!/^\d{7}$/.test(f.bsr_code.trim())) { setErr('BSR Code must be 7 digits'); return; }
+    if (!/^\d{1,5}$/.test(f.challan_no.trim())) { setErr('Challan No. (challan serial number) must be up to 5 digits'); return; }
+    setBusy(true);
+    try {
+      const form = new FormData();
+      form.append('entity_id', entity.id); form.append('kind', 'challan'); form.append('file', file);
+      const up = await api.uploadFile(form);
+      const { challan } = await api.tdswChallan({ ...q, keys: rows.map(r => r.key), amount, deposit_date: f.deposit_date, bsr_code: f.bsr_code.trim(), challan_no: f.challan_no.trim(), file_id: up.file.id });
+      onDone(challan);
+    } catch (e) { setErr(errMsg(e)); setBusy(false); }
+  };
+  return (
+    <Modal title={`Challan · ${entity.short_code} · FY ${fy}`} onClose={busy ? () => {} : onClose} width={760}>
+      <p style={{ ...S.muted, marginTop: 0 }}>{periodText(per)} — {rows.length} transaction(s) selected:</p>
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, marginBottom: 14 }}>
+        <thead><tr>{['Section', 'Transactions', 'TDS Amount'].map((h, i) => <th key={h} style={{ ...th, textAlign: i === 2 ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
+        <tbody>
+          {bySection.map(s => <tr key={s.section}><td style={td}><b>{s.section}</b></td><td style={td}>{s.count}</td><td style={{ ...td, ...S.num }}>{amt(s.tds)}</td></tr>)}
+          <tr style={{ fontWeight: 700, background: '#F8F9FD' }}><td style={td}>Total</td><td style={td}>{rows.length}</td><td style={{ ...td, ...S.num }}>{amt(total)}</td></tr>
+        </tbody>
+      </table>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12, background: '#FAFBFE', border: '1px solid #EDF0F6', borderRadius: 12, padding: 14 }}>
+        <label><span style={S.label}>Challan Amount (₹) *</span><input type="number" min="0" step="0.01" value={f.amount} onChange={e => set('amount', e.target.value)} style={S.input} /></label>
+        <label><span style={S.label}>Date of Deposit *</span><input type="date" max={today} value={f.deposit_date} onChange={e => set('deposit_date', e.target.value)} style={S.input} /></label>
+        <label><span style={S.label}>BSR Code *</span><input inputMode="numeric" maxLength={7} placeholder="7 digits" value={f.bsr_code} onChange={e => set('bsr_code', e.target.value.replace(/\D/g, ''))} style={S.input} /></label>
+        <label><span style={S.label}>Challan No. *</span><input inputMode="numeric" maxLength={5} placeholder="Challan serial no." value={f.challan_no} onChange={e => set('challan_no', e.target.value.replace(/\D/g, ''))} style={S.input} /></label>
+        <label style={{ gridColumn: '1 / -1' }}><span style={S.label}>Challan Attachment *</span><input type="file" accept=".pdf,.png,.jpg,.jpeg" aria-label="Challan Attachment" onChange={e => setFile(e.target.files[0] || null)} style={{ fontSize: 13 }} /></label>
+      </div>
+      {diff !== null && diff !== 0 && <p style={{ ...S.small, color: diff < 0 ? C.red : C.muted }}>{diff > 0 ? `The challan is ${amt(diff)} more than the TDS selected (interest / late fee / other).` : `The challan is ${amt(-diff)} less than the TDS selected — allowed only for rounding (up to ₹1 per section).`}</p>}
+      {err && <Note tone="error" style={{ marginTop: 10 }}>{err}</Note>}
+      <div style={{ ...S.row, marginTop: 12 }}>
+        <Btn kind="primary" disabled={busy} onClick={submit}>{busy ? 'Submitting…' : 'Final Submit'}</Btn>
+        <Btn kind="ghost" disabled={busy} onClick={onClose}>Back</Btn>
+      </div>
+    </Modal>
+  );
+}
+
+/** Challans submitted in the financial year (newest deposit first); cancelled ones stay listed */
+function ChallanList({ list, fy, entity, canCancel, onErr, onChanged }) {
+  const cancel = async c => {
+    const why = window.prompt(`Why is challan ${c.challan_no} cancelled? Its ${c.transactions} transaction(s) become payable again; the record is kept.`);
+    if (!why) return;
+    try { await api.tdswCancel(c.id, { entity_id: entity.id, reason: why }); onChanged(`Challan ${c.challan_no} cancelled — its transactions can be paid again.`); }
+    catch (e) { onErr(errMsg(e)); }
+  };
+  return (
+    <Panel title={`Challans submitted — FY ${fy || '…'}`}>
+      {!list ? <Empty>Loading…</Empty> : !list.length ? <span style={S.muted}>No challan submitted for {entity.short_code} in FY {fy} yet.</span> : (
+        <div className="c2-scroll" style={{ overflow: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, color: '#485570' }}>
+            <thead><tr>{['Date of Deposit', 'Challan No.', 'BSR Code', 'Challan Amount', 'TDS paid', 'Difference', 'Sections', 'Transactions', 'Months', 'Challan', 'Submitted by', ''].map((h, i) => <th key={h || i} style={{ ...th, textAlign: i >= 3 && i <= 5 ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
+            <tbody>{list.map(c => (
+              <tr key={c.id} style={{ color: c.status === 'cancelled' ? C.muted : undefined, textDecoration: c.status === 'cancelled' ? 'line-through' : undefined }}>
+                <td style={{ ...td, whiteSpace: 'nowrap' }}>{dt(c.deposit_date)}</td><td style={td}><b>{c.challan_no}</b></td><td style={td}>{c.bsr_code}</td>
+                <td style={{ ...td, ...S.num }}>{amt(c.amount)}</td><td style={{ ...td, ...S.num }}>{amt(c.selected_total)}</td><td style={{ ...td, ...S.num }}>{c.difference ? amt(c.difference) : '—'}</td>
+                <td style={td}>{c.sections.map(s => `${s.section} ${amt(s.tds)}`).join(', ')}</td><td style={td}>{c.transactions}</td><td style={td}>{c.months.map(monthName).join(', ')}</td>
+                <td style={{ ...td, textDecoration: 'none' }}>{c.file ? <Btn small kind="ghost" onClick={() => openFile(c.file.id).catch(e => onErr(errMsg(e)))}>Open</Btn> : '—'}</td>
+                <td style={{ ...td, whiteSpace: 'nowrap' }}>{c.created_by}<small style={{ display: 'block', color: C.muted }}>{dtm(c.created_at)}</small></td>
+                <td style={{ ...td, textDecoration: 'none' }}>{c.status === 'cancelled' ? <span title={`${c.cancel_reason} — ${c.cancelled_by}, ${dtm(c.cancelled_at)}`}><Badge tone="grey">Cancelled</Badge></span> : canCancel ? <Btn small kind="danger" onClick={() => cancel(c)}>Cancel</Btn> : null}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
+    </Panel>
+  );
+}

@@ -168,6 +168,11 @@ Period = `fy` + `period` (`month` from/to `YYYY-MM`, `quarter` Q1–Q4, `half` H
 | POST `/tdsw/sync/stop` | prepare, file or master | Stops the running fetch. |
 | GET `/tdsw/working?entity_id&fy&period&from&to` | view | `{ rows, totals, excluded (unmapped, unknown_tax, deposits, pending), coverage, missing, mapping, status }`. |
 | PUT `/tdsw/remark` | prepare, file, review or approve | `{ entity_id, key, text }` — the row's "Remarks (if any)"; last 5 versions kept. |
+| GET `/tdsw/challans?entity_id&fy` | view | Challans of the year (newest deposit first; cancelled kept) with sections, months, transaction count and the copy. |
+| POST `/tdsw/challans` | prepare or file | Returns and Challans (lib/tdsChallans.js): `{ entity_id, fy, period, from, to, keys, amount, deposit_date, bsr_code, challan_no, file_id }` — all compulsory; `file_id` from POST `/files` (kind `challan`). Amounts are re-read from the working; a transaction is on one active challan only (409); the amount may exceed the TDS (interest / fee) and fall short only by ₹1 per section. The working then carries `challan` on the paid rows. Audited. |
+| POST `/tdsw/challans/:id/cancel` | file or approve | `{ entity_id, reason }` — kept as cancelled; its transactions are payable again. Audited. |
+
+A monthly TDS deposit task (TDS-DEP) also closes when an active challan with its copy pays a transaction dated in the task's month (besides the section-wise allocation register of `/tds`).
 
 ## Team, settings, audit, exports, import, demo
 

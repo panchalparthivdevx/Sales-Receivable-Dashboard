@@ -3,7 +3,8 @@
  * (same login, rights, spaces and audit). The logic and the Zoho reading are in lib/tdsWorking.js; Zoho is only READ.
  *
  * Rights: everyone with the module sees the working of the companies they may see; mapping the TDS accounts = master (or admin);
- * fetching from Zoho = prepare, file or master; typing a remark = prepare, file, review or approve. Auditors read only.
+ * fetching from Zoho = prepare, file or master; typing a remark = prepare, file, review or approve; recording a challan (Returns and
+ * Challans, lib/tdsChallans.js) = prepare or file; cancelling one = file or approve. Auditors read only.
  * Live space only: the demo space has no Zoho organisation behind it.
  */
 
@@ -13,6 +14,8 @@ const U = require('./lib/util');
 const S = require('./lib/service');
 const AC = require('./lib/access');
 const TW = require('./lib/tdsWorking');
+const TC = require('./lib/tdsChallans');
+const AT = require('./lib/attachments');
 
 function mount(router, h) {
   const { gate, wrap, audit, store, isVercel } = h;
@@ -44,7 +47,8 @@ function mount(router, h) {
     res.json({
       entity: { id: e.id, short_code: e.short_code, legal_name: e.legal_name, zoho_org_id: e.zoho_org_id || '' }, live: req.c2.sp === 'live',
       mapping: await mappingOf(req.c2.sp, e.id), status: await eng().status(req.c2.sp, e.id),
-      can: { map: !!(r.master || r.admin) && AC.canWrite(req.c2.actor), fetch: !!(r.prepare || r.file || r.master) && AC.canWrite(req.c2.actor), remark: !!(r.prepare || r.file || r.review || r.approve) && AC.canWrite(req.c2.actor) },
+      can: { map: !!(r.master || r.admin) && AC.canWrite(req.c2.actor), fetch: !!(r.prepare || r.file || r.master) && AC.canWrite(req.c2.actor), remark: !!(r.prepare || r.file || r.review || r.approve) && AC.canWrite(req.c2.actor),
+        challan: !!(r.prepare || r.file) && AC.canWrite(req.c2.actor), cancel: !!(r.file || r.approve) && AC.canWrite(req.c2.actor) },
       pace: { per_minute: TW.RATE_PER_MIN, daily: TW.DAILY_BUDGET },
     });
   }));
@@ -98,15 +102,80 @@ function mount(router, h) {
     res.json(await eng().cancel(req.c2.sp, e.id));
   }));
 
+  /** The working with each row's challan (when paid); paid rows that are no longer in Zoho's documents are listed apart */
+  async function workingWithChallans(sp, e, months, map) {
+    const w = await eng().working(sp, e, months, map.accounts);
+    const doc = await store.read(TC.KEY(sp, e.id), TC.EMPTY());
+    const idx = TC.index(doc);
+    const keys = new Set();
+    for (const r of w.rows) {
+      keys.add(r.key);
+      const p = idx.get(r.key);
+      if (p) { r.challan = TC.view(p.challan); r.paid_tds = p.paid.tds; r.paid_changed = Math.abs(p.paid.tds - r.tds) > 0.005; }
+    }
+    const inPeriod = d => months.includes(String(d).slice(0, 7));
+    const orphans = [...idx.values()].filter(p => inPeriod(p.paid.date) && !keys.has(p.paid.key)).map(p => ({ ...p.paid, challan: TC.view(p.challan) }));
+    return { ...w, orphans, has_challans: doc.challans.some(c => c.status === 'active') };
+  }
+
   router.get('/tdsw/working', gate(), wrap(async (req, res) => {
     const { sp } = req.c2;
     const e = await entityOf(req, String(req.query.entity_id || ''));
     const months = period(req.query);
     const map = await mappingOf(sp, e.id);
     const status = await eng().status(sp, e.id);
-    if (sp !== 'live') return res.json({ demo: true, rows: [], months, mapping: map, status, coverage: [], missing: months, totals: { count: 0, tds: 0, basic: 0, basic_missing: 0, by_section: [] }, excluded: null });
-    if (!map.accounts.length) return res.json({ no_mapping: true, rows: [], months, mapping: map, status, coverage: [], missing: months, totals: { count: 0, tds: 0, basic: 0, basic_missing: 0, by_section: [] }, excluded: null });
-    res.json({ ...(await eng().working(sp, e, months, map.accounts)), months, mapping: map, status });
+    if (sp !== 'live') return res.json({ demo: true, rows: [], months, mapping: map, status, coverage: [], missing: months, totals: { count: 0, tds: 0, basic: 0, basic_missing: 0, by_section: [] }, excluded: null, orphans: [], has_challans: false });
+    if (!map.accounts.length) return res.json({ no_mapping: true, rows: [], months, mapping: map, status, coverage: [], missing: months, totals: { count: 0, tds: 0, basic: 0, basic_missing: 0, by_section: [] }, excluded: null, orphans: [], has_challans: false });
+    res.json({ ...(await workingWithChallans(sp, e, months, map)), months, mapping: map, status });
+  }));
+
+  // ── Returns and Challans: challans paid against transactions of the working ──
+  router.get('/tdsw/challans', gate(), wrap(async (req, res) => {
+    const { sp } = req.c2;
+    const e = await entityOf(req, String(req.query.entity_id || ''));
+    const fy = String(req.query.fy || '');
+    const doc = await store.read(TC.KEY(sp, e.id), TC.EMPTY());
+    const { files } = await S.load(store, sp, ['files']);
+    const list = doc.challans.filter(c => !fy || c.fy === fy).sort((a, b) => (a.deposit_date < b.deposit_date ? 1 : a.deposit_date > b.deposit_date ? -1 : String(b.created_at).localeCompare(String(a.created_at))))
+      .map(c => ({ ...c, rows: undefined, transactions: c.rows.length, months: [...new Set(c.rows.map(r => String(r.date).slice(0, 7)))].sort(), file: AT.summary(files.files.find(f => f.id === c.file_id)) }));
+    res.json({ challans: list });
+  }));
+
+  router.post('/tdsw/challans', gate(['prepare', 'file']), wrap(async (req, res) => {
+    writer(req); liveOnly(req);
+    const { sp, actor } = req.c2;
+    const b = req.body || {};
+    const e = await entityOf(req, String(b.entity_id || ''));
+    const months = period(b);
+    const map = await mappingOf(sp, e.id);
+    if (!map.accounts.length) throw U.httpError(400, 'Map the TDS accounts first (Workings → Account mapping)');
+    const { rows } = await eng().working(sp, e, months, map.accounts);
+    const c = await store.transaction(async t => {
+      const doc = await t.get(TC.KEY(sp, e.id), TC.EMPTY());
+      const x = TC.create(doc, { ...b, period: { kind: b.period, from: b.from, to: b.to } }, { rows, entityId: e.id, actor, today: U.todayIST() });
+      const { files } = await S.load(t, sp, ['files']);
+      AT.linkAll(files, [x.file_id], e.id, { module: 'tdsw_challan', id: x.id });
+      S.set(t, sp, 'files', files);
+      t.set(TC.KEY(sp, e.id), doc);
+      await audit(t, req, { action: 'tds_challan_submitted', object_type: 'tdsw_challan', object_id: x.id, entity_id: e.id, after: { ...x, rows: x.rows.length },
+        summary: `${e.short_code}: challan ${x.challan_no} (BSR ${x.bsr_code}, ${x.deposit_date}) ₹${x.amount} for ${x.rows.length} transaction(s), TDS ₹${x.selected_total} — ${x.sections.map(s => `${s.section} ₹${s.tds}`).join(', ')}`.slice(0, 600) });
+      return x;
+    });
+    res.json({ challan: { ...c, rows: undefined, transactions: c.rows.length } });
+  }));
+
+  router.post('/tdsw/challans/:id/cancel', gate(['file', 'approve']), wrap(async (req, res) => {
+    writer(req);
+    const { sp, actor } = req.c2;
+    const e = await entityOf(req, String(req.body?.entity_id || ''));
+    const c = await store.transaction(async t => {
+      const doc = await t.get(TC.KEY(sp, e.id), TC.EMPTY());
+      const x = TC.cancel(doc, req.params.id, req.body?.reason, actor);
+      t.set(TC.KEY(sp, e.id), doc);
+      await audit(t, req, { action: 'tds_challan_cancelled', object_type: 'tdsw_challan', object_id: x.id, entity_id: e.id, reason: x.cancel_reason, summary: `${e.short_code}: challan ${x.challan_no} (BSR ${x.bsr_code}, ${x.deposit_date}) cancelled — its ${x.rows.length} transaction(s) are payable again` });
+      return x;
+    });
+    res.json({ challan: { ...c, rows: undefined, transactions: c.rows.length } });
   }));
 
   router.put('/tdsw/remark', gate(['prepare', 'file', 'review', 'approve']), wrap(async (req, res) => {

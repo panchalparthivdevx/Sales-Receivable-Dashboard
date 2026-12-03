@@ -266,3 +266,129 @@ test('routes: map the TDS accounts, fetch a period from Zoho, the working, remar
   assert.equal(ok(await call('1', 'GET', `/tdsw/working?entity_id=${demoEnt.id}&fy=2026-27&period=month&from=2026-04&to=2026-04`, undefined, { space: 'demo' })).demo, true);
   assert.match((await call('1', 'POST', '/tdsw/sync', { entity_id: demoEnt.id, fy: '2026-27', period: 'month', from: '2026-04', to: '2026-04' }, { space: 'demo' })).body.error, /Live space only/);
 });
+
+// ── Returns and Challans ──────────────────────────────────────────────────────
+const TC = require('../lib/tdsChallans');
+
+test('challans: compulsory fields, amounts from the working, no transaction paid twice, rounding only, cancel makes them payable again', () => {
+  const rows = [
+    { key: 'bill:B1:T1', date: '2026-04-05', section: '194C', type: 'Bill', number: 'INV-1', vendor_name: 'Alpha', pan: 'ABCDE1234F', tds: 227 },
+    { key: 'vendor_credit:C1:T1', date: '2026-04-20', section: '194C', type: 'Vendor credit', number: 'DN-1', vendor_name: 'Beta', pan: '', tds: -50 },
+    { key: 'journal:J1:A194J:0', date: '2026-04-30', section: '194J', type: 'Journal', number: 'JR-1', vendor_name: 'Alpha', pan: 'ABCDE1234F', tds: 10000.4 },
+  ];
+  const ctx = { rows, entityId: 'E-1', actor: { id: 'u', name: 'Maker' }, today: '2026-05-20' };
+  const good = { keys: ['bill:B1:T1', 'vendor_credit:C1:T1'], amount: 177, deposit_date: '2026-05-07', bsr_code: '0510308', challan_no: '12345', file_id: 'F-1', fy: '2026-27', period: { kind: 'month', from: '2026-04', to: '2026-04' } };
+  const d = TC.EMPTY();
+  const err = (input, re) => assert.throws(() => TC.create(d, input, ctx), e => { assert.match(e.message, re); return true; });
+  err({ ...good, keys: [] }, /Select at least one/);
+  err({ ...good, amount: '', deposit_date: '', bsr_code: '', challan_no: '', file_id: '' }, /Challan Amount is compulsory.*Date of Deposit is compulsory.*BSR Code is compulsory.*Challan No\. is compulsory.*Attach the challan/);
+  err({ ...good, bsr_code: '05103' }, /BSR Code must be 7 digits/);
+  err({ ...good, challan_no: '123456' }, /up to 5 digits/);
+  err({ ...good, deposit_date: '2026-05-21' }, /future/);
+  err({ ...good, deposit_date: '2026-03-31' }, /before FY 2026-27/);
+  err({ ...good, amount: 175.5 }, /less than the TDS selected/);
+  err({ ...good, keys: ['bill:B9:T1'] }, /no longer in the working/);
+  err({ ...good, keys: ['vendor_credit:C1:T1'] }, /add up to no TDS/);
+  const c = TC.create(d, { ...good, amount: 176.5 }, ctx);                         // ₹0.50 short on one section: rounding, accepted
+  assert.equal(c.selected_total, 177); assert.equal(c.difference, -0.5);
+  assert.deepEqual(c.sections, [{ section: '194C', count: 2, tds: 177 }]);
+  assert.equal(c.rows[0].tds, 227, 'the amounts are the working\'s, kept as paid');
+  err({ ...good, keys: ['bill:B1:T1', 'journal:J1:A194J:0'], challan_no: '2' }, /already paid by challan 12345/);
+  err({ ...good, keys: ['journal:J1:A194J:0'], amount: 10001 }, /already recorded/);
+  const j = TC.create(d, { ...good, keys: ['journal:J1:A194J:0'], amount: 10100, challan_no: '6' }, ctx);
+  assert.equal(j.difference, 99.6, 'paid more: interest / fee shown as the difference');
+  assert.equal(TC.index(d).size, 3);
+  assert.ok(TC.coversMonth(d, '2026-04')); assert.ok(!TC.coversMonth(d, '2026-05'));
+  assert.ok(!TC.coversMonth({ challans: [{ status: 'active', file_id: '', rows: [{ date: '2026-04-05' }] }] }, '2026-04'), 'no challan copy → the monthly task does not close');
+  assert.ok(!TC.coversMonth({ challans: [{ status: 'cancelled', file_id: 'F-1', rows: [{ date: '2026-04-05' }] }] }, '2026-04'), 'a cancelled challan does not count');
+  assert.throws(() => TC.cancel(d, c.id, 'no', { name: 'F' }), /at least 5 characters/);
+  TC.cancel(d, c.id, 'Wrong BSR code typed', { id: 'f', name: 'Filer' });
+  assert.equal(d.challans.length, 2, 'a cancelled challan is kept');
+  assert.equal(TC.index(d).has('bill:B1:T1'), false, 'its transactions are payable again');
+  assert.ok(TC.create(d, { ...good, challan_no: '7' }, ctx));
+  assert.throws(() => TC.cancel(d, c.id, 'again please', { name: 'F' }), /already cancelled/);
+});
+
+test('routes: Returns and Challans — select sections / transactions, submit with the challan copy, columns in the working, cancel, changes after payment', async () => {
+  const Z = fakeZoho();
+  require('..').init({ zr: Z.zr, tdsWorking: { ratePerMin: 600000, concurrency: 3 } });
+  const ent = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Challan Pvt Ltd', short_code: 'SYNC', type: 'PRIVATE', pan: 'ZZZCC8303K', cin: 'U74999GJ2019PTC830003', zoho_org_id: '90000000003' })).record;
+  ok(await call('m', 'GET', `/tdsw/accounts?entity_id=${ent.id}`));
+  ok(await call('m', 'PUT', '/tdsw/mapping', { entity_id: ent.id, accounts: [{ account_id: 'A194C' }, { account_id: 'A194J' }] }));
+  const per = { entity_id: ent.id, fy: '2026-27', period: 'month', from: '2026-04', to: '2026-05' };
+  await fetchAll('m', per);
+  const q = `entity_id=${ent.id}&fy=2026-27&period=month&from=2026-04&to=2026-05`;
+  let w = ok(await call('c', 'GET', `/tdsw/working?${q}`));
+  assert.equal(w.has_challans, false);
+  const key = n => w.rows.find(r => r.number === n).key;
+  const pdf = Buffer.from('%PDF-1.4\n% synthetic challan copy\n%%EOF\n');
+  const file = ok(await call('m', 'POST', '/files', undefined, { form: H.fileForm(pdf, 'challan-194C.pdf', { entity_id: ent.id, kind: 'challan' }) })).file;
+
+  const body = { ...per, keys: [key('INV-1'), key('DN-1')], amount: 177, deposit_date: '2026-05-07', bsr_code: '0510308', challan_no: '40001', file_id: file.id };
+  assert.equal((await call('c', 'POST', '/tdsw/challans', body)).status, 403, 'a reviewer does not record challans');
+  assert.equal((await call('aud', 'POST', '/tdsw/challans', body)).status, 403);
+  assert.match((await call('m', 'POST', '/tdsw/challans', { ...body, bsr_code: '', file_id: '' })).body.error, /BSR Code is compulsory.*Attach the challan/);
+  assert.match((await call('m', 'POST', '/tdsw/challans', { ...body, amount: 100000, keys: [key('INV-1'), 'bill:FAKE:T1'] })).body.error, /no longer in the working/);
+  const c1 = ok(await call('m', 'POST', '/tdsw/challans', body)).challan;
+  assert.equal(c1.selected_total, 177); assert.equal(c1.transactions, 2);
+  assert.equal((await call('f', 'POST', '/tdsw/challans', { ...body, challan_no: '40002' })).status, 409, 'paid transactions cannot be paid again');
+  // partial payment: one transaction of 194J, with interest
+  const c2 = ok(await call('f', 'POST', '/tdsw/challans', { ...body, keys: [key('JR-1')], amount: 10120, challan_no: '40003' })).challan;
+  assert.equal(c2.difference, 120);
+
+  // the working now carries the four challan columns' values on the paid rows only
+  w = ok(await call('c', 'GET', `/tdsw/working?${q}`));
+  assert.equal(w.has_challans, true);
+  const inv1 = w.rows.find(r => r.number === 'INV-1');
+  assert.deepEqual(inv1.challan, { id: c1.id, amount: 177, deposit_date: '2026-05-07', bsr_code: '0510308', challan_no: '40001' });
+  assert.equal(w.rows.find(r => r.number === 'JR-1').challan.challan_no, '40003');
+  assert.ok(!w.rows.find(r => r.number === 'MAY-1').challan, 'unpaid rows stay open');
+  const list = ok(await call('c', 'GET', `/tdsw/challans?entity_id=${ent.id}&fy=2026-27`)).challans;
+  assert.deepEqual(list.map(c => c.challan_no).sort(), ['40001', '40003']);
+  assert.equal(list.find(c => c.challan_no === '40001').file.name, 'challan-194C.pdf');
+  const files = ok(await call('1', 'GET', `/files?entity_id=${ent.id}`));
+  assert.ok(JSON.stringify(files).includes('tdsw_challan'), 'the copy is linked to the challan');
+
+  // Zoho changes after payment: an edited bill shows the difference; a deleted vendor credit is listed apart, still paid
+  Z.state.bills.find(b => b.bill_id === 'B1').last_modified_time = 't2';
+  Z.state.details.B1.last_modified_time = 't2'; Z.state.details.B1.tds_summary[0].tds_amount = 230;
+  Z.state.vcs = [];
+  await fetchAll('m', per);
+  w = ok(await call('c', 'GET', `/tdsw/working?${q}`));
+  const changed = w.rows.find(r => r.number === 'INV-1');
+  assert.equal(changed.tds, 230); assert.equal(changed.paid_tds, 227); assert.equal(changed.paid_changed, true);
+  assert.deepEqual(w.orphans.map(o => [o.number, o.tds, o.challan.challan_no]), [['DN-1', -50, '40001']]);
+
+  // cancel: file / approve only, with a reason; the transactions are payable again
+  assert.equal((await call('m', 'POST', `/tdsw/challans/${c2.id}/cancel`, { entity_id: ent.id, reason: 'Wrong challan number' })).status, 403);
+  assert.equal((await call('f', 'POST', `/tdsw/challans/${c2.id}/cancel`, { entity_id: ent.id, reason: 'x' })).status, 400);
+  ok(await call('f', 'POST', `/tdsw/challans/${c2.id}/cancel`, { entity_id: ent.id, reason: 'Wrong challan number typed' }));
+  w = ok(await call('c', 'GET', `/tdsw/working?${q}`));
+  assert.ok(!w.rows.find(r => r.number === 'JR-1').challan);
+  ok(await call('f', 'POST', '/tdsw/challans', { ...body, keys: [key('JR-1')], amount: 10000, challan_no: '40004' }));
+  const audit = ok(await call('1', 'GET', '/audit?limit=300'));
+  const actions = (audit.entries || audit.rows || audit.items || []).map(x => x.action);
+  assert.ok(actions.includes('tds_challan_submitted') && actions.includes('tds_challan_cancelled'));
+  const meta = ok(await call('m', 'GET', `/tdsw/meta?entity_id=${ent.id}`));
+  assert.deepEqual([meta.can.challan, meta.can.cancel], [true, false]);
+
+  // a TDS rate Zoho told no account for is asked again by the next fetch (documents already read are not read again)
+  const Z2 = fakeZoho();
+  Z2.state.taxes.T9 = { tax_name: '194H', tax_percentage: 2 };                  // no payable account yet
+  require('..').init({ zr: Z2.zr });
+  const ent2 = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Rates Pvt Ltd', short_code: 'SYNR', type: 'PRIVATE', pan: 'ZZZCR8304K', cin: 'U74999GJ2019PTC830004', zoho_org_id: '90000000004' })).record;
+  ok(await call('m', 'GET', `/tdsw/accounts?entity_id=${ent2.id}`));
+  ok(await call('m', 'PUT', '/tdsw/mapping', { entity_id: ent2.id, accounts: [{ account_id: 'A194C' }] }));
+  const p2 = { entity_id: ent2.id, fy: '2026-27', period: 'month', from: '2026-04', to: '2026-04' };
+  await fetchAll('m', p2);
+  const q2 = `entity_id=${ent2.id}&fy=2026-27&period=month&from=2026-04&to=2026-04`;
+  assert.equal(ok(await call('c', 'GET', `/tdsw/working?${q2}`)).excluded.unknown_tax.count, 1);
+  Z2.state.taxes.T9.tds_payable_account_id = 'A194H';
+  const n = Z2.calls.length;
+  await fetchAll('m', p2);
+  assert.ok(Z2.calls.slice(n).some(c => c.path === '/settings/taxes/T9'), 'asked again');
+  assert.ok(!Z2.calls.slice(n).some(c => c.path === '/bills/B4'), 'the bill itself is not read again');
+  const w2 = ok(await call('c', 'GET', `/tdsw/working?${q2}`));
+  assert.equal(w2.excluded.unknown_tax.count, 0);
+  assert.deepEqual(w2.excluded.unmapped.map(u => u.account), ['TDS 194H']);
+});

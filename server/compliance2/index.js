@@ -43,6 +43,7 @@ const MS = require('./lib/msauth');
 const DEMO2 = require('./lib/demo2');
 const AT = require('./lib/attachments');
 const TDS = require('./lib/tds');
+const TC = require('./lib/tdsChallans');
 const UP = require('./lib/updates');
 const { background } = require('../background');
 
@@ -662,7 +663,11 @@ router.post('/tasks/:id/action', gate(), wrap(async (req, res) => {
     const before = U.clone(task);
     if (action === 'verify_close' && task.rule_id === 'TDS-DEP') {         // V3: the section-wise allocation and the paid challan come first
       const chk = TDS.closeCheck(await tx.get(S.keys(req.c2.sp).tds, S.DEF.tds()), task);
-      if (!chk.ok) throw U.httpError(400, chk.reason);
+      if (!chk.ok) {
+        // or: a challan submitted in TDS → Returns and Challans (with its copy) paying transactions of this company and month
+        const month = String(task.period_key || '').replace(/^M:/, '');
+        if (!TC.coversMonth(await tx.get(TC.KEY(req.c2.sp, task.entity_id), TC.EMPTY()), month)) throw U.httpError(400, `Submit the challan for ${month} (with the challan copy) in TDS → Returns and Challans before closing this task`);
+      }
     }
     const r = W.act(task, action, req.body || {}, { actor: req.c2.actor, docs: docs.documents.filter(d => d.task_ids.includes(task.id)), nowMs: U.clock.now() });
     if (r.revision) doc.tasks.push(r.revision);
