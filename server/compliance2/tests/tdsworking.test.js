@@ -28,6 +28,11 @@ test('periods: month / quarter / half year inside the FY; compulsory and ordered
   assert.equal(TW.sectionFromName('194Q - TDS ON PURCHASSING GOODS'), '194Q');
   assert.equal(TW.sectionFromName('TDS 193'), '193');
   assert.equal(TW.sectionFromName('Intermediate TDS Payable'), '');
+  // a rate's section (real DevX rate names, 3 Dec 2026): its name, else Zoho's specific type
+  assert.equal(TW.taxSection({ name: '194C_TDS Receivable [1%]', specific_type: 'contract_payments_individual_or_huf' }), '194C');
+  assert.equal(TW.taxSection({ name: 'Professional Fees [10%]', specific_type: 'professional_fees' }), '194J');
+  assert.equal(TW.taxSection({ name: 'Payment of contractors for Others [2%]', specific_type: '194C' }), '194C');
+  assert.equal(TW.taxSection({ name: 'NA_Professional Fees [10%]', specific_type: 'professional_fees' }), '194J');
 });
 
 test('TDS per rate on a document: line-level basic, the posted (rounded) amount, sub-total only for a single rate', () => {
@@ -88,6 +93,12 @@ test('working: mapped accounts only; vendor credits negative; journal deposits l
   assert.equal(w.excluded.unknown_tax.count, 1); assert.deepEqual(w.excluded.unknown_tax.names, ['old rate']);
   assert.deepEqual(w.excluded.deposits, { count: 1, tds: -5000, numbers: ['JR-2'] });
   assert.equal(w.excluded.pending.bill, 1, 'a document not read yet is counted, not shown with made-up figures');
+  assert.deepEqual(w.excluded.pending_months, { '2026-04': { bill: 1, vendor_credit: 0, journal: 0 } }, 'and the month it belongs to is named');
+  assert.deepEqual(w.excluded.journals, { read: 4, on_mapped: 3 });
+  // an account mapped without a section (e.g. the parent "TDS Payable"): the section comes from the rate
+  const parent = TW.buildWorking({ monthDocs: [{ ym: '2026-04', doc: { bills: { P1: { id: 'P1', no: 'PF-1', date: '2026-04-03', vendor_id: 'V1', detail: true, groups: [{ tax_id: 'T5', name: 'Professional Fees', tds: 1000, base: 10000 }] } } } }],
+    mapping: [{ account_id: 'APARENT', section: '', name: 'TDS Payable' }], taxes: { T5: { account_id: 'APARENT', section: '194J' } } });
+  assert.equal(parent.rows[0].section, '194J');
   // without account types the deposit cannot be told apart → kept (and no basic for journals)
   const noTypes = TW.buildWorking({ monthDocs: [{ ym: '2026-04', doc }], mapping: [{ account_id: 'A194C', section: '194C', name: 'TDS 194C' }], taxes: { T1: { account_id: 'A194C' } } });
   assert.ok(noTypes.rows.some(r => r.number === 'JR-2' && r.tds === -5000));
@@ -152,7 +163,8 @@ function fakeZoho() {
       if (opts.before) await opts.before();
       calls.push({ org, path, params });
       if (path === '/chartofaccounts') return { chartofaccounts: state.coa, page_context: { has_more_page: false } };
-      if (path === '/settings/taxes') return { taxes: state.listedTaxes.map(id => ({ tax_id: id, tax_type: 'tds_tax' })) };
+      // like Zoho: only the active rates by default, every rate (inactive / expired too) with filter_by=Taxes.All
+      if (path === '/settings/taxes') return { taxes: (params.filter_by === 'Taxes.All' ? Object.keys(state.taxes) : state.listedTaxes).map(id => ({ tax_id: id, tax_type: 'tds_tax', last_modified_time: state.taxes[id].last_modified_time || 'x' })) };
       if (path.startsWith('/settings/taxes/')) { const id = path.split('/').pop(); return { tax: { tax_id: id, ...state.taxes[id] } }; }
       if (path === '/contacts') return { contacts: state.vendors, page_context: { has_more_page: false } };
       if (path === '/bills') return listOf(inMonth(state.bills, 'date', params), 'bills', params);
@@ -211,7 +223,20 @@ test('routes: map the TDS accounts, fetch a period from Zoho, the working, remar
   assert.ok(Z.calls.every(c => !/chartofaccounts\/transactions/.test(c.path)), 'the account-transactions report is not used');
   const detailIds = Z.calls.filter(c => /^\/(bills|vendorcredits|journals)\/./.test(c.path)).map(c => c.path.split('/').pop()).sort();
   assert.deepEqual(detailIds, ['B1', 'B4', 'J1', 'J2', 'M1', 'M2', 'M3', 'VC1'], 'details only for bills with TDS (no drafts), every vendor credit and published journal');
-  assert.ok(Z.calls.some(c => c.path === '/settings/taxes/T9'), 'a TDS rate first seen on a bill is read then');
+  assert.ok(Z.calls.some(c => c.path === '/settings/taxes' && c.params.filter_by === 'Taxes.All'), 'every rate is listed, inactive and expired ones too');
+  assert.ok(Z.calls.some(c => c.path === '/settings/taxes/T9'), 'the inactive rate on a bill is known before the documents are read');
+  assert.equal(Z.calls.filter(c => c.path === '/settings/taxes/T1').length, 1, 'a known, unchanged rate is not read again');
+  {
+    const U = require('../lib/util');
+    const base = U.clock.now();
+    U.clock.set(() => base + 13 * 3600e3);                                  // the rate list is older than 12 hours
+    const n0 = Z.calls.length;
+    ok(await call('m', 'GET', `/tdsw/accounts?entity_id=${ent.id}`));
+    const again = Z.calls.slice(n0);
+    U.clock.set(() => base);
+    assert.ok(again.some(c => c.path === '/settings/taxes'), 'the rate list is read again after 12 hours');
+    assert.ok(!again.some(c => c.path.startsWith('/settings/taxes/')), 'unchanged rates are not read in detail again');
+  }
 
   const w = ok(await call('c', 'GET', `/tdsw/working?${q}`));
   assert.deepEqual(w.rows.map(r => [r.date, r.type, r.number, r.section, r.vendor_name, r.pan, r.basic, r.tds]), [
@@ -225,6 +250,8 @@ test('routes: map the TDS accounts, fetch a period from Zoho, the working, remar
   assert.equal(w.totals.tds, 10477);
   assert.deepEqual(w.excluded.unmapped.map(u => [u.account, u.count, u.tds]), [['TDS 194H', 1, 40]], 'TDS on an account not in the mapping is counted, not hidden');
   assert.equal(w.excluded.deposits.count, 1, 'the TDS deposit journal (bank) is not a deduction');
+  assert.deepEqual(w.excluded.journals, { read: 2, on_mapped: 2 }, 'every published journal is read; those on the mapped accounts are counted');
+  assert.deepEqual(w.excluded.pending_months, {});
   assert.deepEqual(w.missing, []);
 
   // remarks: typed by a reviewer, kept, shown; auditors cannot

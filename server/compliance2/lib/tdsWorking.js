@@ -11,6 +11,9 @@
  *                           journal's expense / cost / fixed-asset lines (debit − credit), only when the journal has one TDS line.
  *                           A journal whose TDS lines are debits and whose other lines are all bank / cash is a TDS deposit
  *                           (challan), not a deduction: it is left out and counted.
+ * TDS rates: the FULL list (GET /settings/taxes?is_tds_request=true&filter_by=Taxes.All — 51 rates on DevX, 3 Dec 2026, against 9 without
+ * the filter): inactive and expired rates still sit on this year's documents and still name their payable account (e.g. an inactive
+ * "194I [10%]" → TDS 194I). Only rates not seen before, or changed (last_modified_time), are read in detail again.
  * Why not the account-transactions report (GET /chartofaccounts/transactions, used by the 26AS module): on 3 Dec 2026 it answered
  * every request with an empty body (HTTP 200, content-length 0) — so the documents are read through the ordinary list / detail APIs.
  *
@@ -101,6 +104,10 @@ function sectionFromName(name) {
   const m = /(?:^|[^0-9A-Za-z])(19[2-6][A-Za-z]{0,3}|206[A-Za-z]{1,3})(?![0-9A-Za-z])/.exec(String(name || ''));
   return m ? m[1].toUpperCase() : '';
 }
+/** Zoho's tax_specific_type → section, for a rate whose name does not carry one ("Professional Fees") */
+const SPECIFIC_SECTION = { contract_payments_individual_or_huf: '194C', contract_payments_other_individual_or_huf: '194C', commission_or_brokerage: '194H', rent_land_furniture: '194I',
+  rent_plant_machinery: '194I', professional_fees: '194J', technical_services: '194J', purchase_of_goods: '194Q', income_other_interest_on_securities_specified_person: '194A' };
+const taxSection = t => sectionFromName(t.name) || sectionFromName(t.specific_type) || SPECIFIC_SECTION[t.specific_type] || '';
 const looksLikeTds = a => /tds|tax deducted|withh/i.test(`${a.name} ${a.parent}`) || !!sectionFromName(a.name);
 const LIABILITY = /liabilit|payable/i;
 
@@ -188,7 +195,8 @@ const keepRow = (kind, r) => !SKIP[kind].has(String(r.status || '').toLowerCase(
 function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = {}, notes = {} }) {
   const mapped = new Map((mapping || []).map(m => [m.account_id, m]));
   const rows = [];
-  const ex = { unmapped: new Map(), unknown_tax: { count: 0, tds: 0, names: new Set() }, deposits: { count: 0, tds: 0, numbers: [] }, pending: { bill: 0, vendor_credit: 0, journal: 0 } };
+  const ex = { unmapped: new Map(), unknown_tax: { count: 0, tds: 0, names: new Set() }, deposits: { count: 0, tds: 0, numbers: [] }, pending: { bill: 0, vendor_credit: 0, journal: 0 }, pending_months: {}, journals: { read: 0, on_mapped: 0 } };
+  const pend = (ym, kind) => { ex.pending[kind]++; const p = ex.pending_months[ym] || (ex.pending_months[ym] = { bill: 0, vendor_credit: 0, journal: 0 }); p[kind]++; };
   const panOf = (vendorId, gst) => {
     const v = vendors[vendorId];
     const p = v && String(v[0] || '').toUpperCase().trim();
@@ -197,11 +205,11 @@ function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = 
     if (g.length >= 12 && PAN_RE.test(g.slice(2, 12))) return { pan: g.slice(2, 12), pan_source: 'gstin' };
     return { pan: '', pan_source: '' };
   };
-  for (const { doc } of monthDocs) {
+  for (const { ym, doc } of monthDocs) {
     for (const kind of ['bill', 'vendor_credit']) {
       const sign = kind === 'vendor_credit' ? -1 : 1;
       for (const d of Object.values(doc[FIELD[kind]] || {})) {
-        if (!d.detail) { ex.pending[kind]++; continue; }
+        if (!d.detail) { pend(ym, kind); continue; }
         for (const g of d.groups || []) {
           const tax = taxes[g.tax_id];
           if (!tax || !tax.account_id) { ex.unknown_tax.count++; ex.unknown_tax.tds = r2(ex.unknown_tax.tds + sign * g.tds); if (g.name) ex.unknown_tax.names.add(g.name); continue; }
@@ -211,15 +219,17 @@ function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = 
             u.count++; u.tds = r2(u.tds + sign * g.tds); ex.unmapped.set(tax.account_id, u); continue;
           }
           const key = `${kind}:${d.id}:${g.tax_id}`;
-          rows.push({ key, date: d.date, section: m.section || sectionFromName(g.name), rate: g.pct, vendor_id: d.vendor_id, vendor_name: d.vendor_name, ...panOf(d.vendor_id, d.gst_no),
+          rows.push({ key, date: d.date, section: m.section || tax.section || sectionFromName(g.name), rate: g.pct, vendor_id: d.vendor_id, vendor_name: d.vendor_name, ...panOf(d.vendor_id, d.gst_no),
             type: TYPE_LABEL[kind], kind, number: d.no, ref: d.ref, basic: g.base === null ? null : r2(sign * g.base), tds: r2(sign * g.tds), account: m.name, doc_id: d.id, remark: notes[key]?.text || '' });
         }
       }
     }
     for (const j of Object.values(doc.journals || {})) {
-      if (!j.detail) { ex.pending.journal++; continue; }
+      if (!j.detail) { pend(ym, 'journal'); continue; }
+      ex.journals.read++;
       const tdsLines = j.lines.filter(l => mapped.has(l.acc));
       if (!tdsLines.length) continue;
+      ex.journals.on_mapped++;
       const others = j.lines.filter(l => !mapped.has(l.acc));
       const signed = l => (l.dc === 'credit' ? l.amount : -l.amount);
       if (types && tdsLines.every(l => l.dc === 'debit') && others.length && others.every(l => MONEY_TYPES.has(types[l.acc]))) {
@@ -236,7 +246,7 @@ function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = 
         const m = mapped.get(l.acc);
         const [vid, vname] = l.cust ? [l.cust, l.cust_name] : (contacts.length === 1 ? contacts[0] : ['', '']);
         const key = `journal:${j.id}:${l.acc}:${i}`;
-        rows.push({ key, date: j.date, section: m.section, rate: null, vendor_id: vid, vendor_name: vname, ...panOf(vid, ''), type: TYPE_LABEL.journal, kind: 'journal', number: j.no, ref: j.ref,
+        rows.push({ key, date: j.date, section: m.section, rate: null, vendor_id: vid, vendor_name: vname, ...panOf(vid, ''), type: TYPE_LABEL.journal, kind: 'journal', number: j.no, ref: j.ref, note: str(j.notes, 120),
           basic: tdsLines.length === 1 ? basic : null, tds: r2(signed(l)), account: m.name, doc_id: j.id, remark: notes[key]?.text || '', several_tds_lines: tdsLines.length > 1 });
       });
     }
@@ -252,7 +262,7 @@ function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = 
     rows,
     totals: { count: rows.length, tds: r2(rows.reduce((s, r) => s + r.tds, 0)), basic: r2(rows.reduce((s, r) => s + (r.basic || 0), 0)), basic_missing: rows.filter(r => r.basic === null).length,
       by_section: [...bySection.values()].sort((a, b) => String(a.section).localeCompare(String(b.section))) },
-    excluded: { unmapped: [...ex.unmapped.values()].sort((a, b) => b.count - a.count), unknown_tax: { ...ex.unknown_tax, names: [...ex.unknown_tax.names] }, deposits: ex.deposits, pending: ex.pending },
+    excluded: { unmapped: [...ex.unmapped.values()].sort((a, b) => b.count - a.count), unknown_tax: { ...ex.unknown_tax, names: [...ex.unknown_tax.names] }, deposits: ex.deposits, pending: ex.pending, pending_months: ex.pending_months, journals: ex.journals },
   };
 }
 
@@ -287,18 +297,32 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
     return { at: U.nowIso(), types, liab, scanned: all.length };
   }
 
-  async function loadTaxes(get, ids) {
+  /** TDS rates → { id: { name, pct, section, account_id (payable), … } }. Without ids: every rate of the organisation, active or not
+   *  (details only for rates not known yet or changed since); with ids: those rates' details. */
+  async function loadTaxes(get, ids, known = {}) {
     const out = {};
+    const listLmt = {};                                        // the rate's last change — only the LIST carries it, the detail does not (3 Dec 2026)
     let list = ids;
     if (!list) {
-      const d = await get('/settings/taxes', { is_tds_request: true });
-      list = ((d && d.taxes) || []).filter(t => String(t.tax_type || '').includes('tds')).map(t => String(t.tax_id));
+      let d;
+      try { d = await get('/settings/taxes', { is_tds_request: true, filter_by: 'Taxes.All' }); }
+      catch (e) { if (e.stopped || e.limit || (e && e.name === 'ZohoLimit')) throw e; d = await get('/settings/taxes', { is_tds_request: true }); }
+      const rows = ((d && d.taxes) || []).filter(t => String(t.tax_type || '').includes('tds'));
+      list = [];
+      for (const t of rows) {
+        const id = String(t.tax_id), have = known[id];
+        listLmt[id] = str(t.last_modified_time, 40);
+        if (have && have.account_id && have.lmt && have.lmt === listLmt[id]) out[id] = have;
+        else list.push(id);
+      }
     }
     for (const id of list) {
       try {
         const t = (await get(`/settings/taxes/${id}`, {})).tax || {};
-        out[id] = { name: str(t.tax_name_formatted || t.tax_name, 80), pct: t.tax_percentage === undefined ? null : num(t.tax_percentage), specific: str(t.tax_specific_type_desc || t.tax_specific_type, 120),
-          account_id: str(t.tds_payable_account_id, 40), receivable_account_id: str(t.tax_account_id, 40), status: str(t.status, 20) };
+        const x = { name: str(t.tax_name_formatted || t.tax_name, 80), pct: t.tax_percentage === undefined ? null : num(t.tax_percentage), specific: str(t.tax_specific_type_desc || t.tax_specific_type, 120),
+          specific_type: str(t.tax_specific_type, 80), account_id: str(t.tds_payable_account_id, 40), receivable_account_id: str(t.tax_account_id, 40), status: str(t.status, 20), lmt: listLmt[id] || str(t.last_modified_time, 40) };
+        x.section = taxSection(x);
+        out[id] = x;
       } catch (e) { if (e.stopped || e.limit || (e && e.name === 'ZohoLimit')) throw e; out[id] = { name: '', account_id: '', error: reader().errText ? reader().errText(e) : e.message }; }
     }
     return out;
@@ -340,8 +364,8 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
     const get = (path, params) => zrr.get(entity.zoho_org_id, path, params, { paceMs: 700 });
     let coa = z.coa, taxes = z.taxes, taxesAt = z.taxes_at;
     if (refresh || !coa || U.clock.now() - Date.parse(coa.at) > COA_TTL_MS) coa = await loadCoa(get);
-    if (refresh || !taxesAt || U.clock.now() - Date.parse(taxesAt) > TAX_TTL_MS) { taxes = { ...taxes, ...(await loadTaxes(get)) }; taxesAt = U.nowIso(); }
-    await update(K.zoho(sp, entity.id), EMPTY_ZOHO(), d => { d.coa = coa; d.taxes = taxes; d.taxes_at = taxesAt; d.coa_by = by; });
+    if (refresh || !taxesAt || U.clock.now() - Date.parse(taxesAt) > TAX_TTL_MS || !z.taxes_all) { taxes = { ...taxes, ...(await loadTaxes(get, null, refresh ? {} : taxes)) }; taxesAt = U.nowIso(); }
+    await update(K.zoho(sp, entity.id), EMPTY_ZOHO(), d => { d.coa = coa; d.taxes = taxes; d.taxes_at = taxesAt; d.taxes_all = true; d.coa_by = by; });
     const rates = new Map();
     for (const t of Object.values(taxes)) if (t.account_id) (rates.get(t.account_id) || rates.set(t.account_id, []).get(t.account_id)).push(t.name);
     const list = coa.liab.map(a => ({ ...a, rates: rates.get(a.account_id) || [], section: sectionFromName(a.name), suggested: a.active && (rates.has(a.account_id) || (looksLikeTds(a) && /payable|other_current_liability/i.test(`${a.name} ${a.parent} ${a.type}`) && !/receivable/i.test(`${a.name} ${a.parent}`))) }));
@@ -395,7 +419,7 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
       if (run.phase === 'setup') {
         const z = await store.read(K.zoho(sp, entity.id), EMPTY_ZOHO());
         const stale = (at, ttl) => full || !at || U.clock.now() - Date.parse(at) > ttl;
-        if (stale(z.taxes_at, TAX_TTL_MS)) { const t = await loadTaxes(get); await update(K.zoho(sp, entity.id), EMPTY_ZOHO(), d => { d.taxes = { ...d.taxes, ...t }; d.taxes_at = U.nowIso(); }); }
+        if (stale(z.taxes_at, TAX_TTL_MS) || !z.taxes_all) { const t = await loadTaxes(get, null, full ? {} : (z.taxes || {})); await update(K.zoho(sp, entity.id), EMPTY_ZOHO(), d => { d.taxes = { ...d.taxes, ...t }; d.taxes_at = U.nowIso(); d.taxes_all = true; }); }
         if (stale(z.coa && z.coa.at, COA_TTL_MS)) { const c = await loadCoa(get); await update(K.zoho(sp, entity.id), EMPTY_ZOHO(), d => { d.coa = c; }); }
         if (!(await centralVendors(entity.zoho_org_id)) && stale(z.vendors && z.vendors.at, VENDOR_TTL_MS)) { const v = await loadVendors(get); await update(K.zoho(sp, entity.id), EMPTY_ZOHO(), d => { d.vendors = v; }); }
         run.phase = 'lists';
@@ -605,4 +629,4 @@ async function saveRemark(store, sp, entityId, key, text, actor) {
   });
 }
 
-module.exports = { create, buildWorking, tdsGroups, trimDoc, trimJournal, stubOf, keepRow, periodMonths, fyMonths, sectionFromName, cleanMapping, saveRemark, K, KINDS, TYPE_LABEL, RATE_PER_MIN, DAILY_BUDGET };
+module.exports = { create, buildWorking, taxSection, tdsGroups, trimDoc, trimJournal, stubOf, keepRow, periodMonths, fyMonths, sectionFromName, cleanMapping, saveRemark, K, KINDS, TYPE_LABEL, RATE_PER_MIN, DAILY_BUDGET };

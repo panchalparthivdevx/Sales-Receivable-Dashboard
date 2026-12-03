@@ -156,7 +156,7 @@ Datasets: in the demo space `?dataset=illustrative` (default) or `recorded`; the
 
 "TDS Transaction Wise Detailed Working" read from Zoho Books (GET only). Live space only; one company (its `zoho_org_id`) at a time.
 Bills, vendor credits and manual journals whose TDS posts to a mapped account: a bill's / vendor credit's TDS rate → `GET /settings/taxes/{id}` →
-`tds_payable_account_id`; a journal's lines on a mapped account. The account-transactions report is not used (empty answers on 3 Dec 2026).
+`tds_payable_account_id` — every rate is listed with `filter_by=Taxes.All` (inactive and expired rates still sit on this year's bills); a journal's lines on a mapped account. A mapped account without a section (e.g. the parent TDS Payable) takes the rate's section. The account-transactions report is not used (empty answers on 3 Dec 2026).
 Period = `fy` + `period` (`month` from/to `YYYY-MM`, `quarter` Q1–Q4, `half` H1/H2), all compulsory.
 
 | Method and path | Right | Purpose |
@@ -166,7 +166,7 @@ Period = `fy` + `period` (`month` from/to `YYYY-MM`, `quarter` Q1–Q4, `half` H
 | PUT `/tdsw/mapping` | master or admin | `{ entity_id, accounts: [{ account_id, section }] }` — audited. |
 | POST `/tdsw/sync` | prepare, file or master | Starts a fetch (`{ entity_id, fy, period, from, to, mode: changes | full }`) or continues it (`{ entity_id }`); repeat while `more`. Audited. |
 | POST `/tdsw/sync/stop` | prepare, file or master | Stops the running fetch. |
-| GET `/tdsw/working?entity_id&fy&period&from&to` | view | `{ rows, totals, excluded (unmapped, unknown_tax, deposits, pending), coverage, missing, mapping, status }`. |
+| GET `/tdsw/working?entity_id&fy&period&from&to` | view | `{ rows, totals, excluded (unmapped, unknown_tax, deposits, pending, pending_months {YYYY-MM: {bill, vendor_credit, journal}}, journals {read, on_mapped}), coverage, missing, orphans, has_challans, mapping, status }`. |
 | PUT `/tdsw/remark` | prepare, file, review or approve | `{ entity_id, key, text }` — the row's "Remarks (if any)"; last 5 versions kept. |
 | GET `/tdsw/challans?entity_id&fy` | view | Challans of the year (newest deposit first; cancelled kept) with sections, months, transaction count and the copy. |
 | POST `/tdsw/challans` | prepare or file | Returns and Challans (lib/tdsChallans.js): `{ entity_id, fy, period, from, to, keys, amount, deposit_date, bsr_code, challan_no, file_id }` — all compulsory; `file_id` from POST `/files` (kind `challan`). Amounts are re-read from the working; a transaction is on one active challan only (409); the amount may exceed the TDS (interest / fee) and fall short only by ₹1 per section. The working then carries `challan` on the paid rows. Audited. |

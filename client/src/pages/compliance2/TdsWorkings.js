@@ -12,6 +12,8 @@ import { amt, periodText, oneCompany, usePeriod, PeriodFilters } from './TdsShar
 const HEADERS = ['Date', 'Section', 'Vendor Name', 'PAN of Vendor', 'Transaction Type', 'Bill Number', 'Basic Amount', 'TDS Amount', 'Remarks (If any)'];
 const PAGE = 200;
 const CHALLAN_HEADERS = ['Challan Amount', 'Date of Deposit', 'BSR Code', 'Challan No.'];
+const TYPE_NAMES = { bill: 'Bills', vendor_credit: 'Vendor credits', journal: 'Journals' };
+const sum = a => Math.round(a.reduce((s, x) => s + (Number(x) || 0), 0) * 100) / 100;
 
 export default function TdsWorkings({ org, params }) {
   const fy = params.fy || '';
@@ -26,6 +28,7 @@ export default function TdsWorkings({ org, params }) {
   const [busy, setBusy] = useState(null);
   const [mapOpen, setMapOpen] = useState(false);
   const [page, setPage] = useState(1);
+  const [view, setView] = useState({ type: '', section: '' });          // what the table shows (the working itself is the whole period)
   const stop = useRef(false);
   const ready = !!(entityId && P.complete);
   const q = useMemo(() => ({ entity_id: entityId, fy, period: per.period, from: per.from, to: per.to }), [entityId, fy, per]);
@@ -56,10 +59,11 @@ export default function TdsWorkings({ org, params }) {
 
   const csv = () => downloadCsv(`TDS_working_${entity?.short_code || ''}_${fy}_${per.from}_${per.to}.csv`, {
     Report: 'TDS Transaction Wise Detailed Working', Company: entity ? `${entity.short_code} — ${entity.legal_name}` : '', 'Financial year': fy, Period: periodText(per),
+    Showing: `${view.type ? TYPE_NAMES[view.type] : 'All transaction types'}${view.section ? ` · section ${view.section}` : ''} (${rows.length} rows)`,
     Considered: 'Bills, Journals and Vendor credits whose TDS posts to the mapped TDS accounts (read from Zoho Books)', 'Mapped accounts': (w?.mapping?.accounts || []).map(a => `${a.name}${a.section ? ` (${a.section})` : ''}`).join('; '),
     'Vendor credits': 'shown negative (TDS reversed)', Exported: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
   }, [...HEADERS.slice(0, 8), ...CHALLAN_HEADERS, HEADERS[8], 'TDS rate %', 'Reference', 'Zoho TDS account', 'PAN source', 'TDS paid on the challan'],
-  (w?.rows || []).map(r => [r.date, r.section, r.vendor_name, r.pan, r.type, r.number, r.basic ?? '', r.tds, r.challan?.amount ?? '', r.challan?.deposit_date || '', r.challan?.bsr_code || '', r.challan?.challan_no || '', r.remark, r.rate ?? '', r.ref, r.account, r.pan_source === 'gstin' ? 'From GSTIN' : r.pan ? 'Zoho vendor' : '', r.challan ? r.paid_tds : '']));
+  rows.map(r => [r.date, r.section, r.vendor_name, r.pan, r.type, r.number, r.basic ?? '', r.tds, r.challan?.amount ?? '', r.challan?.deposit_date || '', r.challan?.bsr_code || '', r.challan?.challan_no || '', r.remark, r.rate ?? '', r.ref, r.account, r.pan_source === 'gstin' ? 'From GSTIN' : r.pan ? 'Zoho vendor' : '', r.challan ? r.paid_tds : '']));
 
   // ── what cannot be shown yet ────────────────────────────────────────────────
   const periodPanel = <PeriodFilters fy={fy} entity={entity} p={P} note="Owner, Approver, Status and Flags in the filter bar apply to the TDS tasks (Returns and Challans); this working is read from Zoho Books." />;
@@ -70,11 +74,15 @@ export default function TdsWorkings({ org, params }) {
 
   const mapped = m.mapping.accounts || [];
   const st = m.status;
-  const rows = w?.rows || [];
+  const all = w?.rows || [];
+  const rows = all.filter(r => (!view.type || r.kind === view.type) && (!view.section || (r.section || '—') === view.section));
+  const byType = Object.fromEntries(Object.keys(TYPE_NAMES).map(k => [k, all.filter(r => r.kind === k).length]));
+  const setV = v => { setView(x => ({ ...x, ...v })); setPage(1); };
   const shown = rows.slice((page - 1) * PAGE, page * PAGE);
   const pages = Math.max(1, Math.ceil(rows.length / PAGE));
   const ex = w?.excluded;
   const pendingDocs = ex ? ex.pending.bill + ex.pending.vendor_credit + ex.pending.journal : 0;
+  const kindWords = p => [['journal', 'journal'], ['bill', 'bill'], ['vendor_credit', 'vendor credit']].filter(([k]) => p[k]).map(([k, l]) => `${p[k]} ${l}${p[k] === 1 ? '' : 's'}`).join(', ');
   const paidCols = !!(w && w.has_challans);                      // the four challan columns, once a challan exists for the company
   const heads = paidCols ? [...HEADERS.slice(0, 8), ...CHALLAN_HEADERS, HEADERS[8]] : HEADERS;
   return (
@@ -98,27 +106,35 @@ export default function TdsWorkings({ org, params }) {
       {!mapped.length && <Notice tone="red"><b>No TDS accounts are mapped for {m.entity.short_code}.</b> {m.can.map ? <>Open <b>Account mapping</b>, tick the TDS payable accounts (e.g. TDS 194C, TDS 194J) and save — only transactions posting to those accounts are fetched.</> : 'Ask someone with the Master data right to map the TDS payable accounts.'}</Notice>}
       {mapped.length > 0 && <Notice tone="lav"><b>Considered:</b> all Bills, Journals and Vendor credits whose TDS posts to the mapped account{mapped.length === 1 ? '' : 's'} — {mapped.map(a => `${a.name}${a.section ? ` (${a.section})` : ''}`).join(', ')}. Vendor credits reduce TDS and show as negative amounts; TDS deposit journals (paid from bank) are not deductions and are left out.</Notice>}
       {w && w.missing?.length > 0 && mapped.length > 0 && <Notice>Not fetched yet for this period: <b>{w.missing.map(monthName).join(', ')}</b> — click <b>Fetch from Zoho Books</b>.</Notice>}
-      {pendingDocs > 0 && <Notice>{pendingDocs} document(s) were listed but not read in detail yet — click <b>Fetch from Zoho Books</b> to finish; they are not in the table until then.</Notice>}
+      {pendingDocs > 0 && <Notice>{pendingDocs} document(s) were listed but <b>not read in detail yet</b>, so they are not in the table: {Object.entries(ex.pending_months || {}).sort().map(([ym, p]) => `${monthName(ym)} — ${kindWords(p)}`).join('; ')}. Click <b>Fetch from Zoho Books</b> with a period that includes {Object.keys(ex.pending_months || {}).length === 1 ? 'this month' : 'these months'} and keep the page open until it finishes.</Notice>}
+      {ex && ex.journals && <p style={S.small}>Journals: {ex.journals.read.toLocaleString('en-IN')} read for this period{ex.pending.journal ? ` (${ex.pending.journal} not read yet)` : ''} — {ex.journals.on_mapped} post to the mapped accounts{ex.deposits.count ? ` (${ex.deposits.count} of them are TDS deposits, left out)` : ''}. Choose <b>Journals</b> above the table to see them.</p>}
       {ex && ex.unmapped.length > 0 && <Notice>TDS that posts to accounts <b>not in the mapping</b> is not in the table: {ex.unmapped.map(u => `${u.account || u.account_id} — ${u.count} document(s), ${amt(u.tds)}`).join('; ')}. Add the account in Account mapping if it belongs here.</Notice>}
       {ex && ex.unknown_tax.count > 0 && <Notice tone="red">{ex.unknown_tax.count} TDS amount(s) ({amt(ex.unknown_tax.tds)}) use a TDS rate whose account Zoho did not tell{ex.unknown_tax.names.length ? `: ${ex.unknown_tax.names.join(', ')}` : ''} — they are not in the table. Fetch everything again; if it stays, check the rate in Zoho Books → Settings → Taxes.</Notice>}
       {ex && ex.deposits.count > 0 && <p style={S.small}>Left out as TDS deposits (journal with only bank / cash on the other side): {ex.deposits.count} journal(s), {amt(Math.abs(ex.deposits.tds))}{ex.deposits.numbers.length ? ` — ${ex.deposits.numbers.join(', ')}` : ''}.</p>}
       {w && (w.orphans || []).length > 0 && <Notice tone="red">{w.orphans.length} transaction(s) paid by a challan are no longer in Zoho's documents for this period (deleted, re-dated or TDS removed): {w.orphans.slice(0, 8).map(o => `${o.type} ${o.number} ${amt(o.tds)} — challan ${o.challan.challan_no}`).join('; ')}. Check them; cancel the challan in Returns and Challans if it was recorded wrongly.</Notice>}
       {(st.warnings || []).length > 0 && <Notice>{st.warnings.slice(0, 5).join(' · ')}</Notice>}
       {st.last_error && !busy && <Note tone="error">Last fetch: {st.last_error}</Note>}
-      {w && rows.length > 0 && <Stats items={[
+      {w && all.length > 0 && <Stats items={[
         { label: 'TDS amount', value: amt(w.totals.tds), sub: `${periodText(per)} · FY ${fy}` },
         { label: 'Basic amount', value: amt(w.totals.basic), sub: w.totals.basic_missing ? `${w.totals.basic_missing} row(s) without a basic amount (not split by Zoho)` : 'Every row has a basic amount' },
-        { label: 'Transactions', value: w.totals.count, sub: 'One row per document and TDS rate' },
+        { label: 'Transactions', value: w.totals.count, sub: `Bills ${byType.bill} · Vendor credits ${byType.vendor_credit} · Journals ${byType.journal}` },
         { label: 'Sections', value: w.totals.by_section.length, sub: w.totals.by_section.map(s => `${s.section || '—'}: ${amt(s.tds)}`).join(' · ') },
       ]} />}
       <Panel title="TDS Transaction Wise Detailed Working" right={rows.length > PAGE ? <span style={S.muted}>Rows {(page - 1) * PAGE + 1}–{Math.min(page * PAGE, rows.length)} of {rows.length} <Btn small kind="ghost" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>‹ Previous</Btn><Btn small kind="ghost" disabled={page >= pages} onClick={() => setPage(p => p + 1)}>Next ›</Btn></span> : null}>
+        {all.length > 0 && <div className="c2-noprint" style={{ ...S.row, gap: 6, marginBottom: 12 }} role="group" aria-label="Show transactions">
+          <span style={{ ...S.muted, marginRight: 4 }}>Transaction Type:</span>
+          {[['', `All (${all.length})`], ...Object.entries(TYPE_NAMES).map(([k, l]) => [k, `${l} (${byType[k]})`])].map(([k, l]) => <Btn key={k || 'all'} small kind={view.type === k ? 'primary' : 'ghost'} aria-pressed={view.type === k} onClick={() => setV({ type: k })}>{l}</Btn>)}
+          <span style={{ ...S.muted, margin: '0 4px 0 12px' }}>Section:</span>
+          <select aria-label="Show section" value={view.section} onChange={e => setV({ section: e.target.value })} style={{ ...S.input, width: 130 }}><option value="">All</option>{w.totals.by_section.map(s => <option key={s.section} value={s.section || '—'}>{s.section || '—'}</option>)}</select>
+        </div>}
         <div className="c2-scroll" style={{ overflow: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', color: '#485570', lineHeight: 1.45, fontSize: 13 }}>
             <thead><tr>{heads.map(h => <th key={h} scope="col" style={{ ...S.th, background: '#F8F9FD', color: '#7C87A0', fontSize: 10, letterSpacing: 0.7, padding: '11px 10px', textAlign: ['Basic Amount', 'TDS Amount', 'Challan Amount'].includes(h) ? 'right' : 'left', whiteSpace: 'nowrap' }}>{h}</th>)}</tr></thead>
             <tbody>
               {!ready && <tr><td colSpan={heads.length} style={{ ...S.td, textAlign: 'center', color: C.muted, padding: '1.4rem' }}>Select the financial year and the period above.</td></tr>}
               {ready && !w && !err && <tr><td colSpan={heads.length} style={{ ...S.td, textAlign: 'center', color: C.muted, padding: '1.4rem' }}>Loading…</td></tr>}
-              {ready && w && !rows.length && <tr><td colSpan={heads.length} style={{ ...S.td, textAlign: 'center', color: C.muted, padding: '1.4rem' }}>{!mapped.length ? 'Map the TDS accounts first.' : w.missing?.length === w.months?.length ? 'Nothing fetched for this period yet — click "Fetch from Zoho Books".' : 'No TDS transactions on the mapped accounts in this period.'}</td></tr>}
+              {ready && w && all.length > 0 && !rows.length && <tr><td colSpan={heads.length} style={{ ...S.td, textAlign: 'center', color: C.muted, padding: '1.4rem' }}>No {view.type ? TYPE_NAMES[view.type].toLowerCase() : 'transactions'}{view.section ? ` in section ${view.section}` : ''} on the mapped accounts in this period.</td></tr>}
+              {ready && w && !all.length && <tr><td colSpan={heads.length} style={{ ...S.td, textAlign: 'center', color: C.muted, padding: '1.4rem' }}>{!mapped.length ? 'Map the TDS accounts first.' : w.missing?.length === w.months?.length ? 'Nothing fetched for this period yet — click "Fetch from Zoho Books".' : 'No TDS transactions on the mapped accounts in this period.'}</td></tr>}
               {shown.map(r => (
                 <tr key={r.key}>
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>{dt(r.date)}</td>
@@ -126,7 +142,7 @@ export default function TdsWorkings({ org, params }) {
                   <td style={td}>{r.vendor_name || <span style={{ color: C.muted }}>—</span>}</td>
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>{r.pan || <Badge tone="red">PAN missing</Badge>}{r.pan_source === 'gstin' && <small style={{ display: 'block', color: C.muted }} title="The vendor has no PAN in Zoho Books; read from characters 3–12 of the GSTIN">from GSTIN</small>}</td>
                   <td style={td}>{r.type}</td>
-                  <td style={td}>{r.number}{r.ref && <small style={{ display: 'block', color: C.muted }}>{r.ref}</small>}</td>
+                  <td style={td}>{r.number}{r.ref && <small style={{ display: 'block', color: C.muted }}>{r.ref}</small>}{r.note && <small style={{ display: 'block', color: C.muted }} title={r.note}>{r.note.length > 60 ? `${r.note.slice(0, 60)}…` : r.note}</small>}</td>
                   <td style={{ ...td, ...S.num }} title={r.basic === null ? (r.several_tds_lines ? 'The journal has several TDS lines — the basic amount is not split' : 'Zoho does not tell the basic amount for this TDS rate separately') : ''}>{r.basic === null ? '—' : amt(r.basic)}</td>
                   <td style={{ ...td, ...S.num, color: r.tds < 0 ? C.red : undefined }}>{amt(r.tds)}{r.paid_changed && <small style={{ display: 'block', color: C.red }} title="The TDS on this document changed in Zoho after the challan was submitted">paid {amt(r.paid_tds)}</small>}</td>
                   {paidCols && (r.challan ? <>
@@ -137,8 +153,8 @@ export default function TdsWorkings({ org, params }) {
                 </tr>
               ))}
               {rows.length > 0 && <tr style={{ background: '#F8F9FD', fontWeight: 700 }}>
-                <td style={td} colSpan={6}>Total ({rows.length} transaction{rows.length === 1 ? '' : 's'})</td>
-                <td style={{ ...td, ...S.num }}>{amt(w.totals.basic)}</td><td style={{ ...td, ...S.num }}>{amt(w.totals.tds)}</td>{paidCols && <td style={{ ...td, fontWeight: 600 }} colSpan={4}>Paid: {amt(rows.filter(r => r.challan).reduce((s, r) => s + r.paid_tds, 0))} TDS on {rows.filter(r => r.challan).length} transaction(s)</td>}<td style={td} />
+                <td style={td} colSpan={6}>Total ({rows.length} transaction{rows.length === 1 ? '' : 's'}{rows.length !== all.length ? ' shown' : ''})</td>
+                <td style={{ ...td, ...S.num }}>{amt(sum(rows.map(r => r.basic)))}</td><td style={{ ...td, ...S.num }}>{amt(sum(rows.map(r => r.tds)))}</td>{paidCols && <td style={{ ...td, fontWeight: 600 }} colSpan={4}>Paid: {amt(rows.filter(r => r.challan).reduce((s, r) => s + r.paid_tds, 0))} TDS on {rows.filter(r => r.challan).length} transaction(s)</td>}<td style={td} />
               </tr>}
             </tbody>
           </table>
