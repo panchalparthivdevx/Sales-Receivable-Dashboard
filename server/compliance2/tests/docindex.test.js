@@ -167,3 +167,47 @@ test.describe('routes', () => {
     assert.ok(audit.includes('documents_copied_to_onedrive'));
   });
 });
+
+// ── OneDrive problems never sign the person out of the dashboard (4 Dec 2026) ─
+const MS = require('../lib/msauth');
+const GR = require('../lib/graph');
+
+test('a stored Microsoft sign-in that cannot be read (key changed) is marked "connect again", not a silent failure', async () => {
+  const envA = { C2_MS_TENANT_ID: 't', C2_MS_CLIENT_ID: 'c', C2_MS_CLIENT_SECRET: 's', JWT_SECRET: 'old-secret' };
+  const sealed = MS.create({ env: envA }).seal('synthetic-refresh-token');
+  const saved = [];
+  const later = MS.create({ env: { ...envA, C2_FILE_KEY: 'ab'.repeat(32) } });        // the key added after the sign-in
+  const get = later.tokenGetter({ read: async () => ({ status: 'connected', sealed }), save: async p => { saved.push(p); } });
+  await assert.rejects(get(), e => e.revoked === true && e.graph === true && /Connect OneDrive again/.test(e.message));
+  assert.equal(saved[0].status, 'revoked');
+});
+
+test('a sharing link Microsoft will not open for the app gets a plain instruction (the folder address works)', async () => {
+  const calls = [];
+  const http = async req => {
+    calls.push(req.url);
+    if (req.url.includes('/shares/')) throw { response: { status: 403, data: { error: { code: 'accessDenied', message: 'Access denied' } } } };
+    if (req.url.includes('/me/drive/root:/')) return { data: { id: 'ITEM1', name: 'DevSyn Group Documents', folder: {}, parentReference: { driveId: 'D1' } } };
+    return { data: {} };
+  };
+  const g = GR.create({ getToken: async () => 'token', http, wait: async () => {} });
+  const me = { userPrincipalName: 'synthetic.user@example.invalid' };
+  await assert.rejects(g.resolveBase('https://example-my.sharepoint.com/:f:/g/personal/synthetic_user_example_invalid/IgBsyntheticToken?e=abc', me), e => e.status === 400 && /copy the address from the address bar/.test(e.message));
+  const ok = await g.resolveBase('https://example-my.sharepoint.com/my?id=%2Fpersonal%2Fsynthetic_user_example_invalid%2FDocuments%2FDevSyn%20Group%20Documents', me);
+  assert.equal(ok.item.id, 'ITEM1');
+  assert.ok(calls.some(u => u.includes('/me/drive/root:/DevSyn%20Group%20Documents')));
+});
+
+test.describe('routes: Microsoft refusals', () => {
+  const sim = GS.create();
+  test.before(async () => { await H.start(); });
+  test.after(() => H.stop());
+  test('Microsoft saying 401 while choosing the folder answers 502 with a message — never 401 (that would sign the person out)', async () => {
+    const refusing = { ...sim, me: async () => ({ id: 'x', userPrincipalName: 'synthetic@example.invalid' }), resolveBase: async () => { throw Object.assign(new Error('InvalidAuthenticationToken'), { status: 401, revoked: true, graph: true }); } };
+    require('..').init({ graph: refusing });
+    const r = await H.call('1', 'POST', '/onedrive/base', { url: 'https://example-my.sharepoint.com/:f:/g/personal/synthetic/IgBtoken' });
+    assert.equal(r.status, 502);
+    assert.match(r.body.error, /click Connect OneDrive again/);
+    require('..').init({ graph: sim });
+  });
+});

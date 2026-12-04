@@ -48,7 +48,8 @@ function mount(router, h) {
       entity: { id: e.id, short_code: e.short_code, legal_name: e.legal_name, zoho_org_id: e.zoho_org_id || '' }, live: req.c2.sp === 'live',
       mapping: await mappingOf(req.c2.sp, e.id), status: await eng().status(req.c2.sp, e.id),
       can: { map: !!(r.master || r.admin) && AC.canWrite(req.c2.actor), fetch: !!(r.prepare || r.file || r.master) && AC.canWrite(req.c2.actor), remark: !!(r.prepare || r.file || r.review || r.approve) && AC.canWrite(req.c2.actor),
-        challan: !!(r.prepare || r.file) && AC.canWrite(req.c2.actor), cancel: !!(r.file || r.approve) && AC.canWrite(req.c2.actor) },
+        challan: !!(r.prepare || r.file) && AC.canWrite(req.c2.actor), cancel: !!(r.file || r.approve) && AC.canWrite(req.c2.actor),
+        pan: !!(r.prepare || r.file || r.master) && AC.canWrite(req.c2.actor) },
       pace: { per_minute: TW.RATE_PER_MIN, daily: TW.DAILY_BUDGET },
     });
   }));
@@ -177,6 +178,16 @@ function mount(router, h) {
       return x;
     });
     res.json({ challan: { ...c, rows: undefined, transactions: c.rows.length } });
+  }));
+
+  // A PAN typed for a party whose PAN Zoho does not have — applied to all its transactions, later months included
+  router.put('/tdsw/pan', gate(['prepare', 'file', 'master']), wrap(async (req, res) => {
+    writer(req);
+    const e = await entityOf(req, String(req.body?.entity_id || ''));
+    const b = req.body || {};
+    const saved = await TW.savePan(store, req.c2.sp, e.id, b.party_key, b.pan, b.label, req.c2.actor);
+    await store.transaction(async t => { await audit(t, req, { action: 'tds_working_pan_saved', object_type: 'tds_working_pan', object_id: String(b.party_key).slice(0, 80), entity_id: e.id, after: { pan: saved.pan, label: saved.label }, summary: `${e.short_code}: PAN ${saved.pan} typed for ${saved.label || b.party_key} (used for its transactions, later months too)` }); });
+    res.json({ pan: saved });
   }));
 
   router.put('/tdsw/remark', gate(['prepare', 'file', 'review', 'approve']), wrap(async (req, res) => {

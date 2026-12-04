@@ -63,7 +63,7 @@ export default function TdsWorkings({ org, params }) {
     Considered: 'Bills, Journals and Vendor credits whose TDS posts to the mapped TDS accounts (read from Zoho Books)', 'Mapped accounts': (w?.mapping?.accounts || []).map(a => `${a.name}${a.section ? ` (${a.section})` : ''}`).join('; '),
     'Vendor credits': 'shown negative (TDS reversed)', Exported: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
   }, [...HEADERS.slice(0, 8), ...CHALLAN_HEADERS, HEADERS[8], 'TDS rate %', 'Reference', 'Zoho TDS account', 'PAN source', 'TDS paid on the challan'],
-  rows.map(r => [r.date, r.section, r.vendor_name, r.pan, r.type, r.number, r.basic ?? '', r.tds, r.challan?.amount ?? '', r.challan?.deposit_date || '', r.challan?.bsr_code || '', r.challan?.challan_no || '', r.remark, r.rate ?? '', r.ref, r.account, r.pan_source === 'gstin' ? 'From GSTIN' : r.pan ? 'Zoho vendor' : '', r.challan ? r.paid_tds : '']));
+  rows.map(r => [r.date, r.section, r.vendor_name || r.party_label || '', r.pan, r.type, r.number, r.basic ?? '', r.tds, r.challan?.amount ?? '', r.challan?.deposit_date || '', r.challan?.bsr_code || '', r.challan?.challan_no || '', r.remark, r.rate ?? '', r.ref, r.account, r.pan_source === 'gstin' ? 'From GSTIN' : r.pan_source === 'manual' ? 'Typed in the dashboard' : r.pan ? 'Zoho vendor' : '', r.challan ? r.paid_tds : '']));
 
   // ── what cannot be shown yet ────────────────────────────────────────────────
   const periodPanel = <PeriodFilters fy={fy} entity={entity} p={P} note="Owner, Approver, Status and Flags in the filter bar apply to the TDS tasks (Returns and Challans); this working is read from Zoho Books." />;
@@ -139,8 +139,8 @@ export default function TdsWorkings({ org, params }) {
                 <tr key={r.key}>
                   <td style={{ ...td, whiteSpace: 'nowrap' }}>{dt(r.date)}</td>
                   <td style={td}><b>{r.section || '—'}</b>{r.rate !== null && r.rate !== undefined && <small style={{ display: 'block', color: C.muted }}>{r.rate}%</small>}</td>
-                  <td style={td}>{r.vendor_name || <span style={{ color: C.muted }}>—</span>}</td>
-                  <td style={{ ...td, whiteSpace: 'nowrap' }}>{r.pan || <Badge tone="red">PAN missing</Badge>}{r.pan_source === 'gstin' && <small style={{ display: 'block', color: C.muted }} title="The vendor has no PAN in Zoho Books; read from characters 3–12 of the GSTIN">from GSTIN</small>}</td>
+                  <td style={td}>{r.vendor_name || (r.party_label ? <span style={{ color: C.muted }} title="The journal names no contact — the party is read from its account">{r.party_label}</span> : <span style={{ color: C.muted }}>—</span>)}</td>
+                  <td style={{ ...td, whiteSpace: 'nowrap' }}><PanCell key={`${r.key}:${r.pan}`} row={r} entityId={entityId} can={m.can.pan} onErr={setErr} onSaved={t => { setMsg(t); loadWorking(); }} /></td>
                   <td style={td}>{r.type}</td>
                   <td style={td}>{r.number}{r.ref && <small style={{ display: 'block', color: C.muted }}>{r.ref}</small>}{r.note && <small style={{ display: 'block', color: C.muted }} title={r.note}>{r.note.length > 60 ? `${r.note.slice(0, 60)}…` : r.note}</small>}</td>
                   <td style={{ ...td, ...S.num }} title={r.basic === null ? (r.several_tds_lines ? 'The journal has several TDS lines — the basic amount is not split' : 'Zoho does not tell the basic amount for this TDS rate separately') : ''}>{r.basic === null ? '—' : amt(r.basic)}</td>
@@ -171,6 +171,49 @@ function progressText(b) {
   if (b.phase === 'lists') return `Listing bills, vendor credits and journals — ${b.months_done || 0} of ${(b.months_done || 0) + (b.months_left || 0)} month(s) done.`;
   if (b.phase === 'details') return `Reading document details — ${b.details_left ?? '…'} left.`;
   return '';
+}
+
+/**
+ * PAN of a row: Zoho's (vendor master), one typed here for the party (kept and used for its later transactions too), or read from
+ * the GSTIN. A missing PAN can be typed when the row has a party to remember it by (the vendor, or the journal's account).
+ */
+const PAN_OK = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+function PanCell({ row, entityId, can, onErr, onSaved }) {
+  const [edit, setEdit] = useState(false);
+  const [v, setV] = useState(row.pan_source === 'manual' ? row.pan : '');
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    const pan = v.trim().toUpperCase();
+    if (!PAN_OK.test(pan)) { onErr('A PAN is 10 characters: 5 letters, 4 digits, 1 letter (e.g. AAACT1234C)'); return; }
+    setBusy(true);
+    try {
+      await api.tdswPan({ entity_id: entityId, party_key: row.party_key, pan, label: row.vendor_name || row.party_label });
+      onSaved(`PAN ${pan} saved for ${row.vendor_name || row.party_label || 'this party'} — used for all its transactions, later months too.`);
+    } catch (e) { onErr(errMsg(e)); setBusy(false); }
+  };
+  if (edit) {
+    return (
+      <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+        <input autoFocus value={v} maxLength={10} onChange={e => setV(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} onKeyDown={e => { if (e.key === 'Enter') save(); if (e.key === 'Escape') setEdit(false); }}
+          aria-label={`PAN for ${row.vendor_name || row.party_label || row.number}`} placeholder="AAAAA9999A" style={{ ...S.input, width: 112, padding: '5px 7px', fontSize: 12, letterSpacing: 0.5 }} />
+        <Btn small kind="primary" disabled={busy} onClick={save}>Save</Btn>
+        <Btn small kind="ghost" disabled={busy} onClick={() => setEdit(false)}>✕</Btn>
+      </div>
+    );
+  }
+  const canType = can && !!row.party_key && row.pan_source !== 'zoho';
+  if (!row.pan) {
+    return (<>
+      <Badge tone="red">PAN missing</Badge>
+      {canType && <Btn small kind="ghost" onClick={() => { setV(''); setEdit(true); }}>Add PAN</Btn>}
+      {can && !row.party_key && <small style={{ display: 'block', color: C.muted }} title="A journal with several TDS lines does not say which party each line is for">no party to save it for</small>}
+    </>);
+  }
+  return (<>
+    {row.pan}
+    {row.pan_source === 'gstin' && <small style={{ display: 'block', color: C.muted }} title="The vendor has no PAN in Zoho Books; read from characters 3–12 of the GSTIN">from GSTIN</small>}
+    {row.pan_source === 'manual' && <small style={{ display: 'block', color: C.muted }} title="Typed in the dashboard for this party; used for its later transactions too">typed{canType && <> · <button type="button" onClick={() => { setV(row.pan); setEdit(true); }} style={{ border: 'none', background: 'none', color: C.lav, cursor: 'pointer', padding: 0, font: 'inherit' }}>change</button></>}</small>}
+  </>);
 }
 
 /** "Remarks (If any)": a text box saved when it loses focus (or on Enter) */

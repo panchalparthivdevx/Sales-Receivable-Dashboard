@@ -147,7 +147,8 @@ function fakeZoho() {
       { journal_id: 'J3', entry_number: 'JR-3', journal_date: '2026-04-09', status: 'draft', last_modified_time: 't1' }],
     ignoreDates: false,
   };
-  const inMonth = (rows, field, p) => (state.ignoreDates ? rows : rows.filter(r => r[field] >= p.date_start && r[field] <= p.date_end));
+  const inMonth = (rows, field, p) => (state.ignoreDates ? rows : rows.filter(r => r[field] >= p.date_start && r[field] <= p.date_end))
+    .filter(r => !(state.lostInRanges && r.journal_id === state.lostInRanges && p.date_start !== p.date_end && p.response_option !== 2));   // Zoho's count still has it
   const listOf = (rows, key, p) => {
     if (p.response_option === 2) return { page_context: { total: rows.length } };
     if (rows.length <= 2) return { [key]: rows, page_context: { has_more_page: false } };
@@ -418,4 +419,76 @@ test('routes: Returns and Challans — select sections / transactions, submit wi
   const w2 = ok(await call('c', 'GET', `/tdsw/working?${q2}`));
   assert.equal(w2.excluded.unknown_tax.count, 0);
   assert.deepEqual(w2.excluded.unmapped.map(u => u.account), ['TDS 194H']);
+});
+
+// ── PAN typed for a party; journals a month list keeps losing (4 Dec 2026) ─────
+test('PAN: Zoho first, then the one typed for the party (every month), then the GSTIN; a journal without a contact is the party of its expense account', () => {
+  const lender = (id, date, no, amount) => ({ id, no, date, detail: true, notes: 'Interest provision', lines: [
+    { acc: 'EXP-LENDER', acc_name: 'Interest_Unsecured Loan_Synthetic Lender', dc: 'debit', amount }, { acc: 'PROV', acc_name: 'Synthetic Lender Interest Provision', dc: 'credit', amount: amount * 0.9 },
+    { acc: 'A194A', acc_name: 'TDS 194A', dc: 'credit', amount: amount * 0.1 }] });
+  const docs = [
+    { ym: '2026-04', doc: { journals: { J1: lender('J1', '2026-04-30', 'JR-1', 100000) }, bills: { B1: { id: 'B1', no: 'INV-1', date: '2026-04-05', vendor_id: 'V9', vendor_name: 'No Pan Vendor', gst_no: '24AAACZ1234Q1Z5', detail: true, groups: [{ tax_id: 'T1', tds: 10, base: 1000 }] } } } },
+    { ym: '2026-05', doc: { journals: { J2: lender('J2', '2026-05-31', 'JR-2', 120000) } } },
+  ];
+  const base = { monthDocs: docs, mapping: [{ account_id: 'A194A', section: '194A', name: 'TDS 194A' }, { account_id: 'A194C', section: '194C', name: 'TDS 194C' }], taxes: { T1: { account_id: 'A194C' } },
+    types: { 'EXP-LENDER': 'expense', PROV: 'other_current_liability', A194A: 'other_current_liability' } };
+  let w = TW.buildWorking(base);
+  const j = w.rows.filter(r => r.kind === 'journal');
+  assert.deepEqual(j.map(r => [r.number, r.party_key, r.party_label, r.pan]), [['JR-1', 'A:EXP-LENDER', 'Interest_Unsecured Loan_Synthetic Lender', ''], ['JR-2', 'A:EXP-LENDER', 'Interest_Unsecured Loan_Synthetic Lender', '']]);
+  assert.equal(w.rows.find(r => r.number === 'INV-1').pan_source, 'gstin');
+  // one PAN typed for the lender: both months (and any later one) get it; typed beats the GSTIN; Zoho's own PAN beats everything
+  w = TW.buildWorking({ ...base, pans: { 'A:EXP-LENDER': { pan: 'AAACL1234L' }, 'V:V9': { pan: 'AAACV9999V' } } });
+  assert.deepEqual(w.rows.filter(r => r.kind === 'journal').map(r => [r.pan, r.pan_source]), [['AAACL1234L', 'manual'], ['AAACL1234L', 'manual']]);
+  assert.deepEqual([w.rows.find(r => r.number === 'INV-1').pan, w.rows.find(r => r.number === 'INV-1').pan_source], ['AAACV9999V', 'manual']);
+  w = TW.buildWorking({ ...base, vendors: { V9: ['AAACZ0000Z', ''] }, pans: { 'V:V9': { pan: 'AAACV9999V' } } });
+  assert.equal(w.rows.find(r => r.number === 'INV-1').pan, 'AAACZ0000Z', 'the vendor master in Zoho wins');
+  // a journal with two TDS lines: which party each line is for is not told → no party, no remembered PAN
+  const two = lender('J3', '2026-04-15', 'JR-3', 1000); two.lines.push({ acc: 'A194C', acc_name: 'TDS 194C', dc: 'credit', amount: 5 });
+  w = TW.buildWorking({ ...base, monthDocs: [{ ym: '2026-04', doc: { journals: { J3: two } } }] });
+  assert.ok(w.rows.every(r => r.party_key === ''));
+});
+
+test('routes: a PAN typed for a party is kept and used for its later transactions; rights; audit; a journal lost by month lists is found day by day', async () => {
+  const Z = fakeZoho();
+  // April has five journals; month (range) lists never return J1, only the day list does — Zoho's count says 5
+  for (const [id, no] of [['J4', 'JR-4'], ['J5', 'JR-5']]) {
+    Z.state.journals.push({ journal_id: id, entry_number: no, journal_date: '2026-04-12', status: 'published', last_modified_time: 't1' });
+    Z.state.details[id] = { journal_id: id, entry_number: no, journal_date: '2026-04-12', status: 'published', last_modified_time: 't1', line_items: [{ account_id: 'EXP', debit_or_credit: 'debit', amount: 10 }, { account_id: 'BANK', debit_or_credit: 'credit', amount: 10 }] };
+  }
+  Z.state.lostInRanges = 'J1';
+  require('..').init({ zr: Z.zr, tdsWorking: { ratePerMin: 600000, concurrency: 3 } });
+  const ent = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Pan Pvt Ltd', short_code: 'SYNP', type: 'PRIVATE', pan: 'ZZZCP8305K', cin: 'U74999GJ2019PTC830005', zoho_org_id: '90000000005' })).record;
+  ok(await call('m', 'GET', `/tdsw/accounts?entity_id=${ent.id}`));
+  ok(await call('m', 'PUT', '/tdsw/mapping', { entity_id: ent.id, accounts: [{ account_id: 'A194C' }, { account_id: 'A194J' }] }));
+  await fetchAll('m', { entity_id: ent.id, fy: '2026-27', period: 'month', from: '2026-04', to: '2026-04' });
+  const q = `entity_id=${ent.id}&fy=2026-27&period=month&from=2026-04&to=2026-04`;
+  let w = ok(await call('c', 'GET', `/tdsw/working?${q}`));
+  assert.ok(Z.calls.some(c => c.path === '/journals' && c.params.date_start === '2026-04-30' && c.params.date_end === '2026-04-30'), 'the short month list was read again day by day');
+  const jr1 = w.rows.find(r => r.number === 'JR-1');
+  assert.ok(jr1, 'the journal the month lists lost is in the working');
+  assert.deepEqual(w.excluded.journals, { read: 4, on_mapped: 2 });
+  // JR-1 names its contact (V1, PAN in Zoho); a bill vendor without PAN or GSTIN gets a typed PAN
+  Z.state.vendors.push({ contact_id: 'V3', pan_no: '', gst_no: '' });
+  Z.state.bills.find(b => b.bill_id === 'B1').vendor_id = 'V3';
+  Z.state.details.B1.vendor_id = 'V3'; Z.state.details.B1.vendor_name = 'Gamma No-PAN'; Z.state.details.B1.last_modified_time = 't2'; Z.state.bills.find(b => b.bill_id === 'B1').last_modified_time = 't2';
+  await fetchAll('m', { entity_id: ent.id, fy: '2026-27', period: 'month', from: '2026-04', to: '2026-04', mode: 'full' });
+  w = ok(await call('c', 'GET', `/tdsw/working?${q}`));
+  const inv = w.rows.find(r => r.number === 'INV-1');
+  assert.equal(inv.pan, ''); assert.equal(inv.party_key, 'V:V3');
+  const body = { entity_id: ent.id, party_key: inv.party_key, pan: 'aaacg 1234g', label: 'Gamma No-PAN' };
+  assert.equal((await call('c', 'PUT', '/tdsw/pan', body)).status, 403, 'a reviewer does not type PANs');
+  assert.equal((await call('aud', 'PUT', '/tdsw/pan', body)).status, 403);
+  assert.match((await call('m', 'PUT', '/tdsw/pan', { ...body, pan: 'ABC123' })).body.error, /10 characters/);
+  assert.equal((await call('m', 'PUT', '/tdsw/pan', { ...body, party_key: 'X:bad' })).status, 400);
+  assert.equal(ok(await call('m', 'PUT', '/tdsw/pan', body)).pan.pan, 'AAACG1234G');
+  w = ok(await call('c', 'GET', `/tdsw/working?${q}`));
+  assert.deepEqual([w.rows.find(r => r.number === 'INV-1').pan, w.rows.find(r => r.number === 'INV-1').pan_source], ['AAACG1234G', 'manual']);
+  // a later month: a new bill of the same vendor gets the PAN without anyone typing it
+  Z.state.bills.push({ bill_id: 'B9', bill_number: 'INV-9', date: '2026-06-03', status: 'open', vendor_id: 'V3', vendor_name: 'Gamma No-PAN', tds_total: 50, last_modified_time: 't1', created_time: '9' });
+  Z.state.details.B9 = { bill_id: 'B9', bill_number: 'INV-9', date: '2026-06-03', status: 'open', vendor_id: 'V3', vendor_name: 'Gamma No-PAN', sub_total: 5000, last_modified_time: 't1', tds_summary: [{ tds_tax_id: 'T1', tds_name: '194C', tds_amount: 50 }], line_items: [] };
+  await fetchAll('m', { entity_id: ent.id, fy: '2026-27', period: 'month', from: '2026-06', to: '2026-06' });
+  const june = ok(await call('c', 'GET', `/tdsw/working?entity_id=${ent.id}&fy=2026-27&period=month&from=2026-06&to=2026-06`));
+  assert.deepEqual([june.rows[0].number, june.rows[0].pan, june.rows[0].pan_source], ['INV-9', 'AAACG1234G', 'manual']);
+  const audit = ok(await call('1', 'GET', '/audit?limit=300'));
+  assert.ok((audit.entries || []).some(x => x.action === 'tds_working_pan_saved'));
 });

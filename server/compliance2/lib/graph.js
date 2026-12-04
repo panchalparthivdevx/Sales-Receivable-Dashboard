@@ -21,6 +21,7 @@ function graphError(e) {
   const err = new Error(d.message || e.message);
   err.status = e.response?.status || 0;
   err.code = d.code || e.code || '';
+  err.graph = true;                                   // an answer from Microsoft — never the dashboard's own sign-in (index.js error handler)
   if (e.revoked) err.revoked = true;
   return err;
 }
@@ -102,7 +103,15 @@ function create({ getToken, http = require('axios'), wait = sleep } = {}) {
         return { item, path: path || '/' };
       }
       const share = `u!${Buffer.from(String(url).trim()).toString('base64').replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-')}`;
-      const item = await call('GET', `/shares/${share}/driveItem?${sel}`);
+      let item;
+      try { item = await call('GET', `/shares/${share}/driveItem?${sel}`); }
+      catch (e) {
+        // the sign-in itself works (me() answered just before): Microsoft did not open this kind of link for the app
+        if ([400, 401, 403, 404].includes(e.status)) {
+          throw Object.assign(new Error('Microsoft did not open this sharing link for the dashboard. Open the folder in OneDrive in your browser, copy the address from the address bar (it looks like https://devxwork-my.sharepoint.com/my?id=…/personal/…/Documents/…) and paste that here instead.'), { status: 400 });
+        }
+        throw e;
+      }
       if (!item.folder) throw Object.assign(new Error('The link points to a file, not a folder'), { status: 400 });
       return { item, path: item.name };
     },

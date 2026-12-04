@@ -93,7 +93,12 @@ function create({ env = process.env, http = require('axios') } = {}) {
       const doc = await io.read();
       if (!doc?.sealed || doc.status === 'revoked') throw Object.assign(new Error('OneDrive is not connected (sign in again in Document Folders)'), { revoked: true, status: 401 });
       const rt = open(doc.sealed);
-      if (!rt) throw Object.assign(new Error('The stored Microsoft sign-in cannot be read (the key changed?) — sign in again'), { revoked: true, status: 401 });
+      if (!rt) {
+        // e.g. C2_FILE_KEY was added after the sign-in: the screen then shows "connect again" instead of a working connection
+        const msg = 'The stored Microsoft sign-in cannot be read (the encryption key changed after it was made) — click Connect OneDrive again';
+        await io.save({ status: 'revoked', revoked_at: new Date().toISOString(), last_error: msg });
+        throw Object.assign(new Error(msg), { revoked: true, status: 401, graph: true });
+      }
       try {
         const t = await refresh(rt);
         cached = { token: t.access_token, exp: Date.now() + (Number(t.expires_in) || 3600) * 1000 };

@@ -112,7 +112,7 @@ export default function TdsChallans({ meta, org, params, stamp, onOpenTask, onGo
                         <tbody>{s.rows.map(r => (
                           <tr key={r.key} style={{ background: sel.has(r.key) ? '#F1EEFD' : undefined, color: r.challan ? C.muted : undefined }}>
                             <td style={{ ...td, width: 30 }}><input type="checkbox" aria-label={`Pay ${r.type} ${r.number}`} disabled={!!r.challan} checked={sel.has(r.key)} onChange={() => toggle([r.key])} /></td>
-                            <td style={{ ...td, whiteSpace: 'nowrap' }}>{dt(r.date)}</td><td style={td}>{r.vendor_name || '—'}</td><td style={td}>{r.pan || '—'}</td><td style={td}>{r.type}</td><td style={td}>{r.number}</td>
+                            <td style={{ ...td, whiteSpace: 'nowrap' }}>{dt(r.date)}</td><td style={td}>{r.vendor_name || (r.party_label ? <span style={{ color: C.muted }}>{r.party_label}</span> : '—')}</td><td style={td}>{r.pan || '—'}</td><td style={td}>{r.type}</td><td style={td}>{r.number}</td>
                             <td style={{ ...td, ...S.num }}>{r.basic === null ? '—' : amt(r.basic)}</td>
                             <td style={{ ...td, ...S.num, color: r.tds < 0 ? C.red : undefined }}>{amt(r.tds)}{r.paid_changed && <small style={{ display: 'block', color: C.red }}>paid {amt(r.paid_tds)}</small>}</td>
                             <td style={{ ...td, whiteSpace: 'nowrap' }}>{r.challan ? <>No. {r.challan.challan_no} · {dt(r.challan.deposit_date)}</> : <span style={{ color: C.muted }}>Not paid</span>}</td>

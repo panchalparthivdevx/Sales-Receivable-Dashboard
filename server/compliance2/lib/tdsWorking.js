@@ -72,6 +72,7 @@ const K = {
   month: (sp, e, ym) => `${sp}_tdsw_${e}_${ym.replace('-', '_')}`,
   sync: (sp, e) => `${sp}_tdsw_sync_${e}`,
   notes: (sp, e) => `${sp}_tdsw_notes_${e}`,
+  pans: (sp, e) => `${sp}_tdsw_pan_${e}`,
 };
 const EMPTY_MONTH = () => ({ bills: {}, vendor_credits: {}, journals: {}, listed_at: null, complete: true, counts: {} });
 const EMPTY_ZOHO = () => ({ taxes: {}, taxes_at: null, coa: null, vendors: null });
@@ -192,18 +193,29 @@ const keepRow = (kind, r) => !SKIP[kind].has(String(r.status || '').toLowerCase(
  * Rows of the working for some months. monthDocs: [{ ym, doc }]; mapping: [{ account_id, section, name }]; taxes: { id → { account_id } };
  * types: { account id → Zoho account type }; vendors: { contact id → [pan, gstin] }; notes: { row key → { text } }.
  */
-function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = {}, notes = {} }) {
+function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = {}, notes = {}, pans = {} }) {
   const mapped = new Map((mapping || []).map(m => [m.account_id, m]));
   const rows = [];
   const ex = { unmapped: new Map(), unknown_tax: { count: 0, tds: 0, names: new Set() }, deposits: { count: 0, tds: 0, numbers: [] }, pending: { bill: 0, vendor_credit: 0, journal: 0 }, pending_months: {}, journals: { read: 0, on_mapped: 0 } };
   const pend = (ym, kind) => { ex.pending[kind]++; const p = ex.pending_months[ym] || (ex.pending_months[ym] = { bill: 0, vendor_credit: 0, journal: 0 }); p[kind]++; };
-  const panOf = (vendorId, gst) => {
+  // PAN: the vendor's PAN in Zoho; else the one a person typed for this party (kept for its later transactions too); else from the GSTIN
+  const panOf = (vendorId, gst, partyKey) => {
     const v = vendors[vendorId];
     const p = v && String(v[0] || '').toUpperCase().trim();
     if (p && PAN_RE.test(p)) return { pan: p, pan_source: 'zoho' };
+    const manual = partyKey && pans[partyKey];
+    if (manual && PAN_RE.test(manual.pan || '')) return { pan: manual.pan, pan_source: 'manual' };
     const g = String(gst || (v && v[1]) || '').toUpperCase();
     if (g.length >= 12 && PAN_RE.test(g.slice(2, 12))) return { pan: g.slice(2, 12), pan_source: 'gstin' };
     return { pan: '', pan_source: '' };
+  };
+  /** The party of a journal TDS line that names no contact: its expense / cost line (the same account month after month, e.g.
+   *  "Interest_Unsecured Loan_<lender>"), else its largest other line that is not bank / cash */
+  const journalParty = (others) => {
+    const notMoney = others.filter(l => !(types ? MONEY_TYPES.has(types[l.acc]) : /\b(bank|cash)\b/i.test(l.acc_name || '')));
+    const pool = types && notMoney.some(l => BASIC_TYPES.has(types[l.acc])) ? notMoney.filter(l => BASIC_TYPES.has(types[l.acc])) : notMoney;
+    const top = pool.slice().sort((a, b) => b.amount - a.amount)[0];
+    return top ? { key: `A:${top.acc}`, label: top.acc_name || '' } : null;
   };
   for (const { ym, doc } of monthDocs) {
     for (const kind of ['bill', 'vendor_credit']) {
@@ -219,7 +231,9 @@ function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = 
             u.count++; u.tds = r2(u.tds + sign * g.tds); ex.unmapped.set(tax.account_id, u); continue;
           }
           const key = `${kind}:${d.id}:${g.tax_id}`;
-          rows.push({ key, date: d.date, section: m.section || tax.section || sectionFromName(g.name), rate: g.pct, vendor_id: d.vendor_id, vendor_name: d.vendor_name, ...panOf(d.vendor_id, d.gst_no),
+          const party = d.vendor_id ? `V:${d.vendor_id}` : '';
+          rows.push({ key, date: d.date, section: m.section || tax.section || sectionFromName(g.name), rate: g.pct, vendor_id: d.vendor_id, vendor_name: d.vendor_name, ...panOf(d.vendor_id, d.gst_no, party),
+            party_key: party, party_label: d.vendor_name || '',
             type: TYPE_LABEL[kind], kind, number: d.no, ref: d.ref, basic: g.base === null ? null : r2(sign * g.base), tds: r2(sign * g.tds), account: m.name, doc_id: d.id, remark: notes[key]?.text || '' });
         }
       }
@@ -242,11 +256,14 @@ function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = 
         if (b.length) basic = r2(b.reduce((s, l) => s + (l.dc === 'debit' ? l.amount : -l.amount), 0));
       }
       const contacts = [...new Map(j.lines.filter(l => l.cust).map(l => [l.cust, l.cust_name])).entries()];
+      const acctParty = tdsLines.length === 1 ? journalParty(others) : null;   // several TDS lines: which account belongs to which is not told
       tdsLines.forEach((l, i) => {
         const m = mapped.get(l.acc);
         const [vid, vname] = l.cust ? [l.cust, l.cust_name] : (contacts.length === 1 ? contacts[0] : ['', '']);
         const key = `journal:${j.id}:${l.acc}:${i}`;
-        rows.push({ key, date: j.date, section: m.section, rate: null, vendor_id: vid, vendor_name: vname, ...panOf(vid, ''), type: TYPE_LABEL.journal, kind: 'journal', number: j.no, ref: j.ref, note: str(j.notes, 120),
+        const party = vid ? { key: `V:${vid}`, label: vname } : acctParty;
+        rows.push({ key, date: j.date, section: m.section, rate: null, vendor_id: vid, vendor_name: vname, ...panOf(vid, '', party?.key), party_key: party?.key || '', party_label: party?.label || '',
+          type: TYPE_LABEL.journal, kind: 'journal', number: j.no, ref: j.ref, note: str(j.notes, 120),
           basic: tdsLines.length === 1 ? basic : null, tds: r2(signed(l)), account: m.name, doc_id: j.id, remark: notes[key]?.text || '', several_tds_lines: tdsLines.length > 1 });
       });
     }
@@ -582,6 +599,30 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
       count = Number.isFinite(n) ? n : null;
       if (count === null || seen.size >= count) break;
     }
+    // Still short (seen live on 4 Dec 2026: July 2026 journals, Zoho counts 503, three readings gave 462 — many journals share one
+    // date, so pages sorted by date overlap): read the month again DAY BY DAY. A day's list is short, so there is no boundary to lose
+    // a document at; a day with more than one page is read in both orders.
+    if (count !== null && seen.size < count) {
+      const [y, m] = ym.split('-').map(Number);
+      for (let day = 1; day <= U.daysInMonth(y, m); day++) {
+        const date = U.ymd(y, m, day);
+        for (const order of ['A', 'D']) {
+          let more = false;
+          for (let page = 1; page <= 30; page++) {
+            const d = await get(L.path, { date_start: date, date_end: date, sort_column: L.sort, sort_order: order, page, per_page: 200 });
+            const rows = (d && d[L.key]) || [];
+            for (const r of rows) {
+              const dt = String(r[L.date] || '').slice(0, 10);
+              if (dt !== date) throw new Error(`Zoho returned ${L.key.replace('_', ' ')} dated outside ${date} (the date filter was not applied) — the fetch stopped instead of reading everything`);
+              seen.set(String(r[L.id]), r);
+            }
+            more = page > 1 || !!(d && d.page_context && d.page_context.has_more_page);
+            if (!(d && d.page_context && d.page_context.has_more_page) || !rows.length) break;
+          }
+          if (!more) break;                                         // one page that day: nothing to read again
+        }
+      }
+    }
     return { rows: [...seen.values()], complete: count === null || seen.size >= count, count };
   }
 
@@ -603,13 +644,34 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
     }
     const z = await store.read(K.zoho(sp, entity.id), EMPTY_ZOHO());
     const notes = await store.read(K.notes(sp, entity.id), {});
+    const pans = await store.read(K.pans(sp, entity.id), {});
     const vendors = await vendorsOf(sp, entity);
     const taxes = Object.fromEntries(Object.entries(z.taxes || {}).map(([id, t]) => [id, { ...t, account_name: ((z.coa && z.coa.liab) || []).find(a => a.account_id === t.account_id)?.name || '' }]));
-    const w = buildWorking({ monthDocs, mapping, taxes, types: z.coa ? z.coa.types : null, vendors, notes });
+    const w = buildWorking({ monthDocs, mapping, taxes, types: z.coa ? z.coa.types : null, vendors, notes, pans });
     return { ...w, coverage, missing: coverage.filter(c => !c.fetched_at).map(c => c.month), types_known: !!z.coa };
   }
 
   return { step, status, cancel, accounts, working, listMonth };
+}
+
+/**
+ * A PAN typed for a party whose PAN Zoho does not have (vendor without PAN, or a journal whose only party is an account, e.g. a
+ * lender's interest account). Kept per party, so every transaction of that party — later months included — gets it. Corrected, not
+ * removed; the last 5 values are kept.
+ */
+async function savePan(store, sp, entityId, partyKey, pan, label, actor) {
+  const k = str(partyKey, 80);
+  if (!/^(V|A):[0-9A-Za-z_.-]+$/.test(k)) throw U.httpError(400, 'Unknown party');
+  const p = String(pan || '').toUpperCase().replace(/\s+/g, '');
+  if (!PAN_RE.test(p)) throw U.httpError(400, 'A PAN is 10 characters: 5 letters, 4 digits, 1 letter (e.g. AAACT1234C)');
+  return store.transaction(async tx => {
+    const d = await tx.get(K.pans(sp, entityId), {});
+    const old = d[k];
+    if (old?.pan === p) return old;
+    d[k] = { pan: p, label: str(label, 200) || old?.label || '', by: actor.name, by_id: actor.id, at: U.nowIso(), history: [...(old?.history || []), ...(old ? [{ pan: old.pan, by: old.by, at: old.at }] : [])].slice(-5) };
+    tx.set(K.pans(sp, entityId), d);
+    return d[k];
+  });
 }
 
 /** Save the "Remarks (if any)" of one row (blank removes it); the last 5 versions are kept */
@@ -629,4 +691,4 @@ async function saveRemark(store, sp, entityId, key, text, actor) {
   });
 }
 
-module.exports = { create, buildWorking, taxSection, tdsGroups, trimDoc, trimJournal, stubOf, keepRow, periodMonths, fyMonths, sectionFromName, cleanMapping, saveRemark, K, KINDS, TYPE_LABEL, RATE_PER_MIN, DAILY_BUDGET };
+module.exports = { create, buildWorking, taxSection, savePan, PAN_RE, tdsGroups, trimDoc, trimJournal, stubOf, keepRow, periodMonths, fyMonths, sectionFromName, cleanMapping, saveRemark, K, KINDS, TYPE_LABEL, RATE_PER_MIN, DAILY_BUDGET };

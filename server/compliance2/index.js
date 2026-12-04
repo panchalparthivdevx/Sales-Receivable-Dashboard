@@ -1552,6 +1552,11 @@ router.delete('*', gate(), wrap(async (req, res) => {
 // ── Errors ────────────────────────────────────────────────────────────────────
 router.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   if (err.code === 'LIMIT_FILE_SIZE') return bad(res, 413, `The file is larger than ${MAX_MB()} MB`);
+  // Microsoft's 401 / 403 (OneDrive sign-in or access) must never reach the browser as 401: the dashboard would take it for its own
+  // expired session and sign the person out. It becomes 502 with a plain message.
+  if ((err.graph || err.revoked) && [401, 403].includes(err.status)) {
+    return bad(res, 502, err.revoked ? `OneDrive: the Microsoft sign-in no longer works — click Connect OneDrive again in Document Folders. (${String(err.message).slice(0, 300)})` : `OneDrive: Microsoft refused this (${String(err.message).slice(0, 300)})`);
+  }
   const status = err.status || 500;
   if (status >= 500 && !err.status) console.error('[compliance2]', err.stack || err.message);   // unexpected errors only
   res.status(status).json({ error: status >= 500 && !err.status ? `Server error: ${err.message}` : err.message, ...(err.errors ? { errors: err.errors } : {}), ...(err.warnings ? { warnings: err.warnings } : {}),
