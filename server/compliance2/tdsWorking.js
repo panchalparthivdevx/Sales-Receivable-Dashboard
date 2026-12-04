@@ -4,7 +4,8 @@
  *
  * Rights: everyone with the module sees the working of the companies they may see; mapping the TDS accounts = master (or admin);
  * fetching from Zoho = prepare, file or master; typing a remark = prepare, file, review or approve; recording a challan (Returns and
- * Challans, lib/tdsChallans.js) = prepare or file; cancelling one = file or approve. Auditors read only.
+ * Challans, lib/tdsChallans.js) or adjusting transactions against its excess = prepare or file; cancelling one or undoing an
+ * adjustment = file or approve. Auditors read only.
  * Live space only: the demo space has no Zoho organisation behind it.
  */
 
@@ -116,7 +117,7 @@ function mount(router, h) {
     for (const r of w.rows) {
       keys.add(r.key);
       const p = idx.get(r.key);
-      if (p) { r.challan = TC.view(p.challan); r.paid_tds = p.paid.tds; r.paid_changed = Math.abs(p.paid.tds - r.tds) > 0.005; }
+      if (p) { r.challan = TC.view(p.challan); r.paid_tds = p.paid.tds; r.paid_changed = Math.abs(p.paid.tds - r.tds) > 0.005; if (p.paid.adjustment_id) r.challan_adjusted = true; }
       r.interest = TC.rowInterest(r, idx, iidx, today);
     }
     const inPeriod = d => months.includes(String(d).slice(0, 7));
@@ -143,7 +144,7 @@ function mount(router, h) {
     const doc = await store.read(TC.KEY(sp, e.id), TC.EMPTY());
     const { files } = await S.load(store, sp, ['files']);
     const list = doc.challans.filter(c => !fy || c.fy === fy).sort((a, b) => (a.deposit_date < b.deposit_date ? 1 : a.deposit_date > b.deposit_date ? -1 : String(b.created_at).localeCompare(String(a.created_at))))
-      .map(c => ({ ...c, rows: undefined, transactions: c.rows.length, months: [...new Set(c.rows.map(r => String(r.date).slice(0, 7)))].sort(), file: AT.summary(files.files.find(f => f.id === c.file_id)) }));
+      .map(c => ({ ...c, rows: undefined, ...TC.summary(c), file: AT.summary(files.files.find(f => f.id === c.file_id)) }));
     res.json({ challans: list });
   }));
 
@@ -183,6 +184,43 @@ function mount(router, h) {
       return x;
     });
     res.json({ challan: { ...c, rows: undefined, transactions: c.rows.length } });
+  }));
+
+  // Excess on a TDS challan: adjust transactions not paid yet against it (instead of a new challan), or undo an adjustment
+  router.post('/tdsw/challans/:id/adjust', gate(['prepare', 'file']), wrap(async (req, res) => {
+    writer(req); liveOnly(req);
+    const { sp, actor } = req.c2;
+    const b = req.body || {};
+    const e = await entityOf(req, String(b.entity_id || ''));
+    const months = period(b);
+    const map = await mappingOf(sp, e.id);
+    if (!map.accounts.length) throw U.httpError(400, 'Map the TDS accounts first (Workings → Account mapping)');
+    const { rows } = await eng().working(sp, e, months, map.accounts);
+    const out = await store.transaction(async t => {
+      const doc = await t.get(TC.KEY(sp, e.id), TC.EMPTY());
+      const x = TC.adjust(doc, req.params.id, b, { rows, actor });
+      t.set(TC.KEY(sp, e.id), doc);
+      const c = x.challan, a = x.adjustment;
+      await audit(t, req, { action: 'tds_challan_adjusted', object_type: 'tdsw_challan', object_id: c.id, entity_id: e.id, after: { adjustment: a.id, tds: a.tds, transactions: a.rows.length, excess_before: a.excess_before, excess_after: TC.excessOf(c) },
+        summary: `${e.short_code}: ${a.rows.length} transaction(s), TDS ₹${a.tds} adjusted against the excess of challan ${c.challan_no} (BSR ${c.bsr_code}, ${c.deposit_date}) — excess ₹${a.excess_before} → ₹${TC.excessOf(c)}; ${a.sections.map(s => `${s.section} ₹${s.tds}`).join(', ')}`.slice(0, 600) });
+      return x;
+    });
+    res.json({ challan: { ...out.challan, rows: undefined, adjustments: undefined, ...TC.summary(out.challan) }, adjustment: { ...out.adjustment, rows: undefined, count: out.adjustment.rows.length } });
+  }));
+
+  router.post('/tdsw/challans/:id/adjustments/:aid/cancel', gate(['file', 'approve']), wrap(async (req, res) => {
+    writer(req);
+    const { sp, actor } = req.c2;
+    const e = await entityOf(req, String(req.body?.entity_id || ''));
+    const out = await store.transaction(async t => {
+      const doc = await t.get(TC.KEY(sp, e.id), TC.EMPTY());
+      const x = TC.cancelAdjustment(doc, req.params.id, req.params.aid, req.body?.reason, actor);
+      t.set(TC.KEY(sp, e.id), doc);
+      await audit(t, req, { action: 'tds_challan_adjustment_undone', object_type: 'tdsw_challan', object_id: x.challan.id, entity_id: e.id, reason: x.adjustment.cancel_reason,
+        summary: `${e.short_code}: adjustment of ${x.adjustment.rows.length} transaction(s), TDS ₹${x.adjustment.tds} against challan ${x.challan.challan_no} undone — they are payable again; excess left ₹${TC.excessOf(x.challan)}` });
+      return x;
+    });
+    res.json({ challan: { ...out.challan, rows: undefined, adjustments: undefined, ...TC.summary(out.challan) } });
   }));
 
   // A PAN typed for a party whose PAN Zoho does not have — applied to all its transactions, later months included

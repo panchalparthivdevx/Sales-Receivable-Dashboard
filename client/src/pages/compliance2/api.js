@@ -27,6 +27,7 @@ export const api = {
   tdswMapping: body => put('/tdsw/mapping', body), tdswSync: body => post('/tdsw/sync', body, { timeout: 300000 }), tdswStop: entity_id => post('/tdsw/sync/stop', { entity_id }),
   tdswWorking: params => get('/tdsw/working', params), tdswRemark: body => put('/tdsw/remark', body), tdswPan: body => put('/tdsw/pan', body),
   tdswChallans: params => get('/tdsw/challans', params), tdswChallan: body => post('/tdsw/challans', body), tdswCancel: (id, body) => post(`/tdsw/challans/${id}/cancel`, body),
+  tdswAdjust: (id, body) => post(`/tdsw/challans/${id}/adjust`, body), tdswAdjustCancel: (id, aid, body) => post(`/tdsw/challans/${id}/adjustments/${aid}/cancel`, body),
   rules: () => get('/rules'),
   newDraft: (id, body) => post(`/rules/${id}/versions`, body),
   editDraft: (id, v, patch) => put(`/rules/${id}/versions/${v}`, { patch }),

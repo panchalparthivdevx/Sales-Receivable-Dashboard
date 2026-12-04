@@ -57,17 +57,96 @@ function interest(date, tds, upto) {
 }
 
 // ── Indexes over the active challans ─────────────────────────────────────────
+/** The rows a challan paid: those submitted with it and those adjusted later against its excess (active adjustments only) */
+const paidRows = c => [...c.rows, ...(c.adjustments || []).filter(a => a.status === 'active').flatMap(a => a.rows)];
 /** row key → { challan, paid } — the challan that paid the transaction's TDS */
 function index(doc) {
   const m = new Map();
-  for (const c of (doc && doc.challans) || []) if (c.status === 'active') for (const r of c.rows) if (!r.interest_only) m.set(r.key, { challan: c, paid: r });
+  for (const c of (doc && doc.challans) || []) if (c.status === 'active') for (const r of paidRows(c)) if (!r.interest_only) m.set(r.key, { challan: c, paid: r });
   return m;
 }
 /** row key → { challan, paid } — the challan that settled the transaction's interest (with its TDS, or interest only) */
 function interestIndex(doc) {
   const m = new Map();
-  for (const c of (doc && doc.challans) || []) if (c.status === 'active') for (const r of c.rows) if (r.interest_paid) m.set(r.key, { challan: c, paid: r });
+  for (const c of (doc && doc.challans) || []) if (c.status === 'active') for (const r of paidRows(c)) if (r.interest_paid) m.set(r.key, { challan: c, paid: r });
   return m;
+}
+
+// ── Excess on a TDS challan, adjusted against later transactions ─────────────
+// A TDS challan paid for more than its transactions' TDS (Challan Amount − TDS − interest) has an excess. Transactions not paid yet can
+// be adjusted against it instead of a new challan: they become paid by that challan (its Date of Deposit, BSR Code, Challan No.), so
+// interest — if any — is worked out to its Date of Deposit and paid on an interest challan. Only within the challan's financial year;
+// an interest challan's excess never pays TDS. Each adjustment is kept (who, when, which transactions); undoing one needs a reason.
+const isTdsChallan = c => c.kind !== 'interest' && !c.interest_only;
+const activeAdj = c => (c.adjustments || []).filter(a => a.status === 'active');
+function excessOf(c) {
+  if (!c || c.status !== 'active' || !isTdsChallan(c)) return 0;
+  return r2(c.amount - (c.selected_total || 0) - (c.interest_total || 0) - activeAdj(c).reduce((s, a) => s + a.tds, 0));
+}
+
+/** Adjust transactions (input.keys, from the working's rows now) against the excess of challan `id`. Throws 400 / 404 / 409. */
+function adjust(doc, id, input, { rows, actor }) {
+  const c = doc.challans.find(x => x.id === id);
+  if (!c) throw U.httpError(404, 'Challan not found');
+  if (c.status !== 'active') throw U.httpError(400, `Challan ${c.challan_no} is cancelled — its excess cannot be used`);
+  if (!isTdsChallan(c)) throw U.httpError(400, `Challan ${c.challan_no} is an interest challan — its excess cannot pay TDS`);
+  if (input.fy && c.fy && String(input.fy) !== c.fy) throw U.httpError(400, `Challan ${c.challan_no} is of FY ${c.fy} — its excess can pay only that year's TDS`);
+  const keys = Array.isArray(input.keys) ? [...new Set(input.keys.map(String))] : [];
+  if (!keys.length) throw U.httpError(400, 'Select at least one transaction to adjust');
+  if (keys.length > MAX_ROWS) throw U.httpError(400, `At most ${MAX_ROWS} transactions at once`);
+  const byKey = new Map(rows.map(r => [r.key, r]));
+  const missing = keys.filter(k => !byKey.has(k));
+  if (missing.length) throw U.httpError(400, `${missing.length} selected transaction(s) are no longer in the working for this period — reload the page and select again`);
+  const paid = index(doc);
+  const taken = keys.filter(k => paid.has(k));
+  if (taken.length) { const p = paid.get(taken[0]).challan; throw U.httpError(409, `${taken.length} selected transaction(s) are already paid by challan ${p.challan_no} (${p.deposit_date}) — they cannot be paid twice`); }
+  const sel = keys.map(k => byKey.get(k));
+  const total = r2(sel.reduce((s, r) => s + r.tds, 0));
+  if (total <= 0) throw U.httpError(400, 'The selected transactions add up to no TDS (vendor credits cancel the bills) — select the bills to adjust');
+  const excess = excessOf(c);
+  if (excess <= 0) throw U.httpError(400, `Challan ${c.challan_no} has no excess left`);
+  if (r2(total - excess) > 1) throw U.httpError(400, `The selected TDS ${inr(total)} is more than the excess ${inr(excess)} left on challan ${c.challan_no} — adjust fewer transactions and put the rest on a new challan`);
+  const a = {
+    id: U.uid('TA-'), status: 'active', tds: total, excess_before: excess,
+    sections: [...U.groupBy(sel, r => r.section || '—')].map(([section, list]) => ({ section, count: list.length, tds: r2(list.reduce((s, r) => s + r.tds, 0)) })).sort((x, y) => x.section.localeCompare(y.section)),
+    by: actor.name, by_id: actor.id, at: U.nowIso(), rows: [],
+  };
+  a.rows = sel.map(r => {
+    const i = interest(r.date, r.tds, c.deposit_date);
+    return { key: r.key, date: r.date, section: r.section, type: r.type, number: r.number, vendor_name: r.vendor_name, pan: r.pan, tds: r.tds, adjustment_id: a.id,
+      interest_calc: i.amount, interest_months: i.months, interest_rate: i.rate, interest: 0, interest_paid: !i.months };
+  });
+  c.adjustments = c.adjustments || [];
+  c.adjustments.push(a);
+  return { challan: c, adjustment: a };
+}
+
+function cancelAdjustment(doc, id, adjId, reason, actor) {
+  const c = doc.challans.find(x => x.id === id);
+  if (!c) throw U.httpError(404, 'Challan not found');
+  if (c.status !== 'active') throw U.httpError(400, `Challan ${c.challan_no} is cancelled — its adjustments no longer count`);
+  const a = (c.adjustments || []).find(x => x.id === adjId);
+  if (!a) throw U.httpError(404, 'Adjustment not found');
+  if (a.status !== 'active') throw U.httpError(400, 'This adjustment is already undone');
+  const why = String(reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 500);
+  if (why.length < 5) throw U.httpError(400, 'Say why the adjustment is undone (at least 5 characters)');
+  const mine = new Set(a.rows.map(r => r.key));
+  const dep = doc.challans.find(x => x.status === 'active' && x.rows.some(r => r.interest_only && mine.has(r.key)));
+  if (dep) throw U.httpError(409, `Challan ${dep.challan_no} (${dep.deposit_date}) paid the interest of transactions in this adjustment — cancel that one first`);
+  Object.assign(a, { status: 'cancelled', cancelled_by: actor.name, cancelled_by_id: actor.id, cancelled_at: U.nowIso(), cancel_reason: why });
+  return { challan: c, adjustment: a };
+}
+
+/** The challan list's figures: TDS paid (with adjustments), excess left, adjustments (without their rows), transactions, months */
+function summary(c) {
+  const all = paidRows(c);
+  const adjusted = r2(activeAdj(c).reduce((s, a) => s + a.tds, 0));
+  return {
+    tds_paid: r2((c.selected_total || 0) + adjusted), adjusted_total: adjusted, excess: excessOf(c), excess_usable: isTdsChallan(c),
+    adjustments: (c.adjustments || []).map(a => ({ id: a.id, status: a.status, tds: a.tds, count: a.rows.length, sections: a.sections, excess_before: a.excess_before, by: a.by, at: a.at,
+      months: [...new Set(a.rows.map(r => String(r.date).slice(0, 7)))].sort(), cancelled_by: a.cancelled_by, cancelled_at: a.cancelled_at, cancel_reason: a.cancel_reason })),
+    transactions: (c.status === 'active' ? all : c.rows).length, months: [...new Set((c.status === 'active' ? all : c.rows).map(r => String(r.date).slice(0, 7)))].sort(),
+  };
 }
 const view = c => ({ id: c.id, amount: c.amount, deposit_date: c.deposit_date, bsr_code: c.bsr_code, challan_no: c.challan_no });
 
@@ -220,7 +299,7 @@ function cancel(doc, id, reason, actor) {
   if (c.status !== 'active') throw U.httpError(400, 'This challan is already cancelled');
   const why = String(reason || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 500);
   if (why.length < 5) throw U.httpError(400, 'Say why the challan is cancelled (at least 5 characters)');
-  const mine = new Set(c.rows.filter(r => !r.interest_only).map(r => r.key));
+  const mine = new Set(paidRows(c).filter(r => !r.interest_only).map(r => r.key));
   const dep = doc.challans.find(x => x.status === 'active' && x.id !== c.id && x.rows.some(r => r.interest_only && mine.has(r.key)));
   if (dep) throw U.httpError(409, `Challan ${dep.challan_no} (${dep.deposit_date}) paid the interest of transactions on this challan — cancel that one first`);
   Object.assign(c, { status: 'cancelled', cancelled_by: actor.name, cancelled_by_id: actor.id, cancelled_at: U.nowIso(), cancel_reason: why });
@@ -228,8 +307,8 @@ function cancel(doc, id, reason, actor) {
 }
 
 /** Does an active challan with its copy pay the TDS of a transaction dated in this month (YYYY-MM)? — for closing the monthly TDS deposit task */
-const coversMonth = (doc, month) => ((doc && doc.challans) || []).some(c => c.status === 'active' && c.file_id && c.rows.some(r => !r.interest_only && String(r.date).startsWith(month)));
+const coversMonth = (doc, month) => ((doc && doc.challans) || []).some(c => c.status === 'active' && c.file_id && paidRows(c).some(r => !r.interest_only && String(r.date).startsWith(month)));
 
 const inr = n => `₹${Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
-module.exports = { KEY, EMPTY, RATE, index, interestIndex, view, dueDate, interest, rowInterest, spread, create, cancel, coversMonth };
+module.exports = { KEY, EMPTY, RATE, index, interestIndex, paidRows, view, dueDate, interest, rowInterest, spread, create, cancel, coversMonth, excessOf, adjust, cancelAdjustment, summary };

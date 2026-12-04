@@ -30,7 +30,9 @@ export default function TdsChallans({ meta, org, params, stamp, onOpenTask, onGo
   const [list, setList] = useState(null);
   const [sel, setSel] = useState(() => new Set());
   const [open, setOpen] = useState({});
-  const [form, setForm] = useState(false);
+  const [form, setForm] = useState(false);                     // false | 'adjust' | 'tds' | 'interest'
+  const [flowRows, setFlowRows] = useState([]);                 // the TDS rows of the running "Submit TDS challan" (after adjustments)
+  const [flowNote, setFlowNote] = useState('');                 // adjustments made in it so far
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
 
@@ -54,6 +56,9 @@ export default function TdsChallans({ meta, org, params, stamp, onOpenTask, onGo
       payRows: list.filter(payable), interest: sum(list.map(r => interestValue(r.interest))), rates: list.filter(r => isLate(r.interest)).map(r => r.interest.rate),
     }));
   }, [rows]);
+  // TDS challans of the year with excess left (Challan Amount − TDS − interest − earlier adjustments): offered before a new TDS challan
+  const excessList = useMemo(() => (list || []).filter(c => c.status === 'active' && c.excess_usable && c.excess > 0.005), [list]);
+  useEffect(() => { if (form === 'adjust' && list && !excessList.length) setForm(flowRows.length ? 'tds' : false); }, [form, list, excessList, flowRows]);
   const chosen = rows.filter(r => sel.has(r.key));
   const chosenTds = chosen.filter(r => !r.challan);
   const chosenInt = chosen.filter(r => r.challan);
@@ -98,7 +103,7 @@ export default function TdsChallans({ meta, org, params, stamp, onOpenTask, onGo
         <Btn kind="ghost" disabled={!rows.some(r => r.interest && r.interest.status === 'due')} onClick={() => setSel(new Set(rows.filter(r => r.interest && r.interest.status === 'due').map(r => r.key)))}>Select all interest due</Btn>
         <Btn kind="ghost" disabled={!sel.size} onClick={() => setSel(new Set())}>Clear selection</Btn>
         {can ? <>
-          <Btn kind="primary" disabled={!chosenTds.length || chosenTotal <= 0} title={chosenTds.length && chosenTotal <= 0 ? 'The selection adds up to no TDS' : chosenTds.length ? '' : 'Tick transactions whose TDS is not paid'} onClick={() => { setErr(''); setMsg(''); setForm('tds'); }}>Submit TDS challan{chosenTds.length ? ` — ${amt(chosenTotal)}` : ''}</Btn>
+          <Btn kind="primary" disabled={!chosenTds.length || chosenTotal <= 0} title={chosenTds.length && chosenTotal <= 0 ? 'The selection adds up to no TDS' : chosenTds.length ? '' : 'Tick transactions whose TDS is not paid'} onClick={() => { setErr(''); setMsg(''); setFlowRows(chosenTds); setFlowNote(''); setForm(excessList.length ? 'adjust' : 'tds'); }}>Submit TDS challan{chosenTds.length ? ` — ${amt(chosenTotal)}` : ''}</Btn>
           <Btn kind="primary" disabled={!chosenInt.length} title={chosenInt.length ? '' : 'Tick transactions marked "interest not paid" (their TDS is paid)'} onClick={() => { setErr(''); setMsg(''); setForm('interest'); }} style={chosenInt.length ? { background: '#C58C2B', borderColor: '#C58C2B' } : undefined}>Submit Interest challan{chosenInt.length ? ` — ${amt(chosenIntTotal)}` : ''}</Btn>
         </> : <span style={S.muted}>Recording a challan needs the Prepare or File right.</span>}
       </Toolbar>
@@ -148,7 +153,7 @@ export default function TdsChallans({ meta, org, params, stamp, onOpenTask, onGo
                                 {it && it.status === 'due' && <small style={{ display: 'block', color: C.red }}>not paid</small>}
                                 {it && it.status === 'paid' && <small style={{ display: 'block', color: '#27846B' }}>paid{Math.abs(it.paid - it.amount) > 0.004 ? ` · calc. ${amt(it.amount)}` : ''}</small>}
                               </td>
-                              <td style={{ ...td, whiteSpace: 'nowrap' }}>{r.challan ? <>No. {r.challan.challan_no} · {dt(r.challan.deposit_date)}</> : <span style={{ color: C.muted }}>Not paid</span>}
+                              <td style={{ ...td, whiteSpace: 'nowrap' }}>{r.challan ? <>No. {r.challan.challan_no} · {dt(r.challan.deposit_date)}{r.challan_adjusted && <small style={{ display: 'block', color: '#6554C5' }}>adjusted from its excess</small>}</> : <span style={{ color: C.muted }}>Not paid</span>}
                                 {it && it.status === 'paid' && it.paid_on && it.paid_on.id !== (r.challan && r.challan.id) && <small style={{ display: 'block', color: C.muted }}>interest: No. {it.paid_on.challan_no} · {dt(it.paid_on.deposit_date)}</small>}</td>
                             </tr>
                           );
@@ -170,18 +175,31 @@ export default function TdsChallans({ meta, org, params, stamp, onOpenTask, onGo
       </Panel>
       <ChallanList list={list} fy={fy} entity={m.entity} canCancel={m.can.cancel} onErr={setErr} onChanged={t => { setMsg(t); loadWorking(); loadList(); }} />
       {tasks()}
-      {form && <SubmitModal kind={form} meta={meta} fy={fy} per={per} q={q} entity={m.entity} rows={form === 'interest' ? chosenInt : chosenTds} onClose={() => setForm(false)}
+      {form === 'adjust' && <AdjustModal fy={fy} per={per} q={q} entity={m.entity} rows={flowRows} challans={excessList} note={flowNote}
+        onClose={closeFlow} onSkip={() => setForm('tds')}
+        onAdjusted={async (rest, text) => {
+          const note = `${flowNote ? `${flowNote} ` : ''}${text}`;
+          setFlowNote(note); setFlowRows(rest);
+          await Promise.all([loadList(), loadWorking()]);
+          if (!rest.length) { setForm(false); setFlowNote(''); setMsg(`${note} No new challan is needed.`); }
+        }} />}
+      {(form === 'tds' || form === 'interest') && <SubmitModal kind={form} meta={meta} fy={fy} per={per} q={q} entity={m.entity} rows={form === 'interest' ? chosenInt : flowRows} note={form === 'tds' ? flowNote : ''} onClose={closeFlow}
         onDone={c => {
           setForm(false);
           const later = (c.sections || []).filter(s => s.interest_mode === 'later');
           setMsg(c.kind === 'interest'
             ? `Interest challan ${c.challan_no} submitted: interest ${amt(c.interest_total)} (as per the Income Tax portal; calculated ${amt(c.interest_calc_total)}) for ${c.transactions} transaction(s).`
-            : `TDS challan ${c.challan_no} submitted for ${c.transactions} transaction(s), TDS ${amt(c.selected_total)}. The Workings tab now shows its Challan Amount, Date of Deposit, BSR Code and Challan No. on those transactions.${later.length ? ` Paid late: interest ${amt(sum(later.map(s => s.interest_calc)))} (calculated) is now "interest not paid" — tick those transactions (or Select all interest due) and use Submit Interest challan.` : ''}`);
+            : `${flowNote ? `${flowNote} ` : ''}TDS challan ${c.challan_no} submitted for ${c.transactions} transaction(s), TDS ${amt(c.selected_total)}. The Workings tab now shows its Challan Amount, Date of Deposit, BSR Code and Challan No. on those transactions.${later.length ? ` Paid late: interest ${amt(sum(later.map(s => s.interest_calc)))} (calculated) is now "interest not paid" — tick those transactions (or Select all interest due) and use Submit Interest challan.` : ''}`);
+          setFlowNote('');
           loadWorking(); loadList();
         }} />}
     </div>
   );
 
+  function closeFlow() {
+    setForm(false);
+    if (flowNote) { setMsg(`${flowNote} The other selected transactions are not paid yet.`); setFlowNote(''); }
+  }
   function tasks() {
     return <TaskBlock title="Monthly TDS deposit and statement tasks" params={params} categories={['TDS/TCS']} stamp={stamp} onOpenTask={onOpenTask} note="A monthly TDS deposit task can be closed once a challan with its copy is submitted here for transactions of that month. Owner, Approver, Status and Flags in the filter bar apply to this list." />;
   }
@@ -199,7 +217,7 @@ const twoDp = v => Math.abs(Number(v) * 100 - Math.round(Number(v) * 100)) < 1e-
  *   kind 'tds'      — the TDS of transactions not paid yet; the interest of late ones is shown for information and stays "not paid"
  *   kind 'interest' — the interest of transactions whose TDS is paid, as the Income Tax portal shows it (default: calculated)
  */
-function SubmitModal({ kind, meta, fy, per, q, entity, rows, onClose, onDone }) {
+function SubmitModal({ kind, meta, fy, per, q, entity, rows, note, onClose, onDone }) {
   const isInt = kind === 'interest';
   const [f, setF] = useState({ amount: '', deposit_date: '', bsr_code: '', challan_no: '' });
   const [amountTyped, setAmountTyped] = useState(false);
@@ -273,6 +291,7 @@ function SubmitModal({ kind, meta, fy, per, q, entity, rows, onClose, onDone }) 
   const heads = isInt ? ['Section', 'Transactions', 'TDS paid on', 'Interest calculated', 'Interest as per Income Tax portal'] : ['Section', 'Transactions', 'TDS Amount', 'Interest at this Date of Deposit (separate challan)'];
   return (
     <Modal title={`${isInt ? 'Interest challan' : 'TDS challan'} · ${entity.short_code} · FY ${fy}`} onClose={busy ? () => {} : onClose} width={isInt ? 900 : 780}>
+      {note && <Note tone="ok" style={{ marginTop: 0 }}>{note} A new challan is needed for the rest:</Note>}
       <p style={{ ...S.muted, marginTop: 0 }}>{periodText(per)} — {isInt ? `interest of ${rows.length} transaction(s) whose TDS is paid` : `TDS of ${rows.length} transaction(s)`}:</p>
       <div className="c2-scroll" style={{ overflow: 'auto', marginBottom: 10 }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
@@ -321,6 +340,113 @@ function SubmitModal({ kind, meta, fy, per, q, entity, rows, onClose, onDone }) 
   );
 }
 
+/**
+ * Before a new TDS challan: TDS challans of the year that were paid for more than their TDS. The selected transactions (or some of them)
+ * can be adjusted against that excess — they become paid by that challan — and only the rest needs a new challan.
+ */
+function AdjustModal({ fy, per, q, entity, rows, challans, note, onClose, onSkip, onAdjusted }) {
+  const [cid, setCid] = useState(challans[0] ? challans[0].id : '');
+  const c = challans.find(x => x.id === cid) || challans[0];
+  const order = useMemo(() => [...rows].sort((a, b) => (b.tds < 0) - (a.tds < 0) || String(a.date).localeCompare(String(b.date)) || a.tds - b.tds), [rows]);
+  const fit = ch => { const s = new Set(); let tot = 0; if (!ch) return s; for (const r of order) { if (sum([tot, r.tds]) <= ch.excess + 0.001) { s.add(r.key); tot = sum([tot, r.tds]); } } return s; };
+  const [tick, setTick] = useState(() => fit(c));
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (!challans.some(x => x.id === cid) && challans[0]) setCid(challans[0].id); }, [challans, cid]);
+  const choose = id => { setCid(id); setTick(fit(challans.find(x => x.id === id))); setErr(''); };
+  // when the rows change (after an adjustment), tick again what fits
+  const rowKeys = rows.map(r => r.key).join('|');
+  useEffect(() => { setTick(fit(c)); }, [rowKeys, c && c.id, c && c.excess]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!c) return null;
+  const picked = order.filter(r => tick.has(r.key));
+  const total = sum(picked.map(r => r.tds));
+  const left = sum([c.excess, -total]);
+  const over = sum([total, -c.excess]) > 1;
+  const rest = rows.filter(r => !tick.has(r.key));
+  const toggle = k => setTick(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  const go = async () => {
+    setErr(''); setBusy(true);
+    try {
+      await api.tdswAdjust(c.id, { ...q, keys: picked.map(r => r.key) });
+      onAdjusted(rest, `${amt(total)} TDS of ${picked.length} transaction(s) adjusted against the excess of challan ${c.challan_no} (${dt(c.deposit_date)}) — ${amt(Math.max(0, left))} excess left on it.`);
+    } catch (e) { setErr(errMsg(e)); }
+    setBusy(false);
+  };
+  return (
+    <Modal title={`Excess on earlier TDS challans · ${entity.short_code} · FY ${fy}`} onClose={busy ? () => {} : onClose} width={980}>
+      {note && <Note tone="ok" style={{ marginTop: 0 }}>{note}</Note>}
+      <p style={{ marginTop: 0, fontSize: 13 }}>These TDS challans were paid for <b>more than their TDS</b>. You can adjust the selected transactions against that excess — they are then paid by that challan (its Date of Deposit, BSR Code and Challan No.) — and prepare a new challan only for the rest.</p>
+      <div className="c2-scroll" style={{ overflow: 'auto', marginBottom: 12 }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+          <thead><tr>{['', 'Challan No.', 'BSR Code', 'Date of Deposit', 'Challan Amount', 'TDS paid', 'Interest paid', 'Adjusted earlier', 'Excess available'].map((h, i) => <th key={i} style={{ ...th, textAlign: i >= 4 ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
+          <tbody>{challans.map(x => (
+            <tr key={x.id} style={{ background: x.id === c.id ? '#F7F5FE' : undefined, cursor: 'pointer' }} onClick={() => choose(x.id)}>
+              <td style={{ ...td, width: 30 }}><input type="radio" name="excess-challan" aria-label={`Use the excess of challan ${x.challan_no}`} checked={x.id === c.id} onChange={() => choose(x.id)} /></td>
+              <td style={td}><b>{x.challan_no}</b></td><td style={td}>{x.bsr_code}</td><td style={{ ...td, whiteSpace: 'nowrap' }}>{dt(x.deposit_date)}</td>
+              <td style={{ ...td, ...S.num }}>{amt(x.amount)}</td><td style={{ ...td, ...S.num }}>{amt(sum([x.tds_paid, -x.adjusted_total]))}</td><td style={{ ...td, ...S.num }}>{x.interest_total ? amt(x.interest_total) : '—'}</td>
+              <td style={{ ...td, ...S.num }}>{x.adjusted_total ? amt(x.adjusted_total) : '—'}</td><td style={{ ...td, ...S.num, fontWeight: 700, color: '#249D98' }}>{amt(x.excess)}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+      <b style={{ fontSize: 13 }}>Selected transactions — tick the ones to adjust against challan {c.challan_no}</b>
+      <div className="c2-scroll" style={{ overflow: 'auto', maxHeight: 300, margin: '6px 0 10px', border: '1px solid #EDF0F6', borderRadius: 10 }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+          <thead><tr>{['', 'Date', 'Vendor Name', 'Section', 'Transaction Type', 'Bill Number', 'TDS Amount', `Interest at ${dt(c.deposit_date)}`].map((h, i) => <th key={i} style={{ ...th, position: 'sticky', top: 0, textAlign: i >= 6 ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
+          <tbody>{order.map(r => {
+            const i = interestCalc(r.date, r.tds, c.deposit_date);
+            return (
+              <tr key={r.key} style={{ background: tick.has(r.key) ? '#F1EEFD' : undefined }}>
+                <td style={{ ...td, width: 30 }}><input type="checkbox" aria-label={`Adjust ${r.type} ${r.number}`} checked={tick.has(r.key)} onChange={() => toggle(r.key)} /></td>
+                <td style={{ ...td, whiteSpace: 'nowrap' }}>{dt(r.date)}{r.date > c.deposit_date && <small style={{ display: 'block', color: '#947029' }} title="Deducted after this challan was deposited — the TDS is paid in advance">after the deposit date</small>}</td><td style={td}>{r.vendor_name || r.party_label || '—'}</td><td style={td}>{r.section}</td><td style={td}>{r.type}</td><td style={td}>{r.number}</td>
+                <td style={{ ...td, ...S.num, color: r.tds < 0 ? C.red : undefined }}>{amt(r.tds)}</td>
+                <td style={{ ...td, ...S.num }}>{i.months ? <>{pct(i.rate)} = {amt(i.amount)}</> : '—'}</td>
+              </tr>
+            );
+          })}</tbody>
+        </table>
+      </div>
+      <p style={{ fontSize: 13, margin: '0 0 6px' }}>
+        Adjust <b>{amt(total)}</b> ({picked.length} transaction(s)) against challan <b>{c.challan_no}</b> — excess {amt(c.excess)} → <b style={{ color: over ? C.red : '#249D98' }}>{amt(left)}</b> left.
+        {rest.length > 0 && <> The other {rest.length} transaction(s) ({amt(sum(rest.map(r => r.tds)))}) go on a new challan.</>}
+      </p>
+      {over && <Note tone="error">The ticked TDS is {amt(sum([total, -c.excess]))} more than the excess — untick some transactions.</Note>}
+      <p style={{ ...S.small, marginTop: 0 }}>Interest: a transaction adjusted here counts as paid on {dt(c.deposit_date)}. If that is after the 7th of the next month (30 April for March), its interest stays <b>not paid</b> — pay it with <b>Submit Interest challan</b>. An adjustment can be undone from the challan list (Adjustments).</p>
+      {err && <Note tone="error">{err}</Note>}
+      <div style={{ ...S.row, marginTop: 10 }}>
+        <Btn kind="primary" disabled={busy || !picked.length || total <= 0 || over} onClick={go}>{busy ? 'Adjusting…' : `Adjust against challan ${c.challan_no}`}</Btn>
+        <Btn kind="ghost" disabled={busy} onClick={onSkip}>{note ? 'Prepare a new challan for the rest' : 'Skip — prepare a new challan'}</Btn>
+        <Btn kind="ghost" disabled={busy} onClick={onClose}>Back</Btn>
+      </div>
+    </Modal>
+  );
+}
+
+/** Adjustments made against a challan's excess — undo one (file or approve, with a reason): its transactions are payable again */
+function AdjustmentsModal({ c, entity, canUndo, onClose, onErr, onChanged }) {
+  const undo = async a => {
+    const why = window.prompt(`Why is this adjustment undone? Its ${a.count} transaction(s) (${amt(a.tds)}) become not paid again and the excess of challan ${c.challan_no} goes back up.`);
+    if (!why) return;
+    try { await api.tdswAdjustCancel(c.id, a.id, { entity_id: entity.id, reason: why }); onChanged(`Adjustment of ${amt(a.tds)} against challan ${c.challan_no} undone — its ${a.count} transaction(s) are payable again.`); }
+    catch (e) { onErr(errMsg(e)); }
+  };
+  return (
+    <Modal title={`Adjustments against challan ${c.challan_no} · ${dt(c.deposit_date)}`} onClose={onClose} width={820}>
+      <p style={{ marginTop: 0, fontSize: 13 }}>Challan {amt(c.amount)} · TDS paid with it {amt(sum([c.tds_paid, -c.adjusted_total]))} · interest {amt(c.interest_total || 0)} · adjusted {amt(c.adjusted_total)} · <b>excess left {amt(c.excess)}</b></p>
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+        <thead><tr>{['Adjusted on', 'By', 'Transactions', 'Months', 'Sections', 'TDS', ''].map((h, i) => <th key={i} style={{ ...th, textAlign: i === 5 ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
+        <tbody>{c.adjustments.map(a => (
+          <tr key={a.id} style={{ color: a.status === 'cancelled' ? C.muted : undefined, textDecoration: a.status === 'cancelled' ? 'line-through' : undefined }}>
+            <td style={{ ...td, whiteSpace: 'nowrap' }}>{dtm(a.at)}</td><td style={td}>{a.by}</td><td style={td}>{a.count}</td><td style={td}>{a.months.map(monthName).join(', ')}</td>
+            <td style={td}>{a.sections.map(s => `${s.section} ${amt(s.tds)}`).join(', ')}</td><td style={{ ...td, ...S.num }}>{amt(a.tds)}</td>
+            <td style={{ ...td, textDecoration: 'none' }}>{a.status === 'cancelled' ? <span title={`${a.cancel_reason} — ${a.cancelled_by}, ${dtm(a.cancelled_at)}`}><Badge tone="grey">Undone</Badge></span> : canUndo && c.status === 'active' ? <Btn small kind="danger" onClick={() => undo(a)}>Undo</Btn> : null}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+    </Modal>
+  );
+}
+
 /** Challans submitted in the financial year (newest deposit first); cancelled ones stay listed */
 function ChallanList({ list, fy, entity, canCancel, onErr, onChanged }) {
   const cancel = async c => {
@@ -329,6 +455,7 @@ function ChallanList({ list, fy, entity, canCancel, onErr, onChanged }) {
     try { await api.tdswCancel(c.id, { entity_id: entity.id, reason: why }); onChanged(`Challan ${c.challan_no} cancelled — its transactions can be paid again.`); }
     catch (e) { onErr(errMsg(e)); }
   };
+  const [adjOf, setAdjOf] = useState(null);
   const intTip = c => (
     <span style={{ display: 'grid', gap: 4 }}>
       <b>Interest on challan {c.challan_no}</b>
@@ -340,13 +467,14 @@ function ChallanList({ list, fy, entity, canCancel, onErr, onChanged }) {
       {!list ? <Empty>Loading…</Empty> : !list.length ? <span style={S.muted}>No challan submitted for {entity.short_code} in FY {fy} yet.</span> : (
         <div className="c2-scroll" style={{ overflow: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, color: '#485570' }}>
-            <thead><tr>{['Date of Deposit', 'Challan No.', 'BSR Code', 'Challan Amount', 'TDS paid', 'Interest paid', 'Difference', 'Sections', 'Transactions', 'Months', 'Challan', 'Submitted by', ''].map((h, i) => <th key={h || i} style={{ ...th, textAlign: i >= 3 && i <= 6 ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
+            <thead><tr>{['Date of Deposit', 'Challan No.', 'BSR Code', 'Challan Amount', 'TDS paid', 'Interest paid', 'Excess left', 'Sections', 'Transactions', 'Months', 'Challan', 'Submitted by', ''].map((h, i) => <th key={h || i} style={{ ...th, textAlign: i >= 3 && i <= 6 ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
             <tbody>{list.map(c => (
               <tr key={c.id} style={{ color: c.status === 'cancelled' ? C.muted : undefined, textDecoration: c.status === 'cancelled' ? 'line-through' : undefined }}>
                 <td style={{ ...td, whiteSpace: 'nowrap' }}>{dt(c.deposit_date)}</td><td style={td}><b>{c.challan_no}</b>{" "}{(c.kind || (c.interest_only ? 'interest' : 'tds')) === 'interest' ? <Badge tone="amber">Interest</Badge> : c.kind === 'tds_and_interest' ? <Badge>TDS + interest</Badge> : <Badge>TDS</Badge>}</td><td style={td}>{c.bsr_code}</td>
-                <td style={{ ...td, ...S.num }}>{amt(c.amount)}</td><td style={{ ...td, ...S.num }}>{amt(c.selected_total)}</td>
+                <td style={{ ...td, ...S.num }}>{amt(c.amount)}</td><td style={{ ...td, ...S.num }}>{amt(c.tds_paid ?? c.selected_total)}{c.adjusted_total > 0 && <small style={{ display: 'block', color: '#6554C5' }}>incl. {amt(c.adjusted_total)} adjusted</small>}</td>
                 <td style={{ ...td, ...S.num }}>{c.interest_total === undefined ? '—' : <HoverTip tip={intTip(c)} width={420}>{c.interest_total ? amt(c.interest_total) : '₹0'}</HoverTip>}</td>
-                <td style={{ ...td, ...S.num }}>{c.difference ? amt(c.difference) : '—'}</td>
+                <td style={{ ...td, ...S.num, textDecoration: 'none' }}>{c.excess_usable === false ? (c.difference ? <span title="An interest challan's excess cannot pay TDS">{amt(c.difference)} <small style={{ color: C.muted }}>(other)</small></span> : '—') : c.status === 'active' && c.excess ? <b style={{ color: c.excess > 0 ? '#249D98' : C.red }}>{amt(c.excess)}</b> : '—'}
+                  {(c.adjustments || []).length > 0 && <button type="button" onClick={() => setAdjOf(c.id)} style={{ display: 'block', marginLeft: 'auto', background: 'none', border: 0, padding: 0, color: C.lav, cursor: 'pointer', textDecoration: 'underline', fontSize: 11 }}>Adjustments ({c.adjustments.filter(a => a.status === 'active').length})</button>}</td>
                 <td style={td}>{c.sections.map(s => (s.count ? `${s.section} ${amt(s.tds)}${s.interest ? ` + int. ${amt(s.interest)}` : ''}` : `${s.section} interest ${amt(s.interest || 0)}`)).join(', ')}</td><td style={td}>{c.transactions}</td><td style={td}>{c.months.map(monthName).join(', ')}</td>
                 <td style={{ ...td, textDecoration: 'none' }}>{c.file ? <Btn small kind="ghost" onClick={() => openFile(c.file.id).catch(e => onErr(errMsg(e)))}>Open</Btn> : '—'}</td>
                 <td style={{ ...td, whiteSpace: 'nowrap' }}>{c.created_by}<small style={{ display: 'block', color: C.muted }}>{dtm(c.created_at)}</small></td>
@@ -356,6 +484,7 @@ function ChallanList({ list, fy, entity, canCancel, onErr, onChanged }) {
           </table>
         </div>
       )}
+      {adjOf && list && list.find(c => c.id === adjOf) && <AdjustmentsModal c={list.find(c => c.id === adjOf)} entity={entity} canUndo={canCancel} onClose={() => setAdjOf(null)} onErr={t => { setAdjOf(null); onErr(t); }} onChanged={t => { setAdjOf(null); onChanged(t); }} />}
     </Panel>
   );
 }

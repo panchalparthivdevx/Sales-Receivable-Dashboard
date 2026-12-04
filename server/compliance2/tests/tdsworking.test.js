@@ -673,3 +673,104 @@ test('challans: TDS and interest on separate challans — a TDS challan pays onl
   const old = TC.create(TC.EMPTY(), { ...base, keys: ['A1'], amount: 1030, deposit_date: '2026-05-08', challan_no: '9' }, ctx);
   assert.deepEqual([old.kind, old.interest_total], ['tds_and_interest', 30]);
 });
+
+test('challans: excess on a TDS challan — later transactions adjusted against it (paid by that challan), up to the excess; undo with a reason', () => {
+  const rows = [
+    { key: 'A1', date: '2026-04-10', section: '194C', type: 'Bill', number: 'A-1', vendor_name: 'Alpha', pan: 'ABCDE1234F', tds: 1000 },
+    { key: 'I1', date: '2026-04-01', section: '194I', type: 'Bill', number: 'R-1', vendor_name: 'Landlord', pan: 'AAAPL1234C', tds: 2974 },
+    { key: 'I2', date: '2026-04-01', section: '194I', type: 'Bill', number: 'R-2', vendor_name: 'Landlord 2', pan: 'AAAPL1234D', tds: 2974 },
+    { key: 'J7', date: '2026-07-03', section: '194J', type: 'Bill', number: 'J-7', vendor_name: 'Beta', pan: '', tds: 500 },
+  ];
+  const ctx = { rows, entityId: 'E-1', actor: { id: 'u', name: 'Maker' }, today: '2026-12-04' };
+  const base = { bsr_code: '6390009', file_id: 'F-1', fy: '2026-27', period: { kind: 'month', from: '2026-04', to: '2026-07' } };
+  const d = TC.EMPTY();
+  const c = TC.create(d, { ...base, kind: 'tds', keys: ['A1'], amount: 5066.14, deposit_date: '2026-06-30', challan_no: '24728' }, ctx);
+  assert.equal(TC.excessOf(c), 4066.14);
+  const adj = (keys, extra = {}) => TC.adjust(d, c.id, { fy: '2026-27', keys, ...extra }, { rows, actor: { id: 'u', name: 'Maker' } });
+  assert.throws(() => adj(['I1', 'I2']), /selected TDS ₹5,948 is more than the excess ₹4,066.14 left on challan 24728/);
+  assert.throws(() => adj(['A1']), /already paid by challan 24728/);
+  assert.throws(() => adj(['I1'], { fy: '2025-26' }), /of FY 2026-27 — its excess can pay only that year's TDS/);
+  assert.throws(() => adj([]), /Select at least one/);
+  assert.throws(() => adj(['ZZ']), /no longer in the working/);
+  const { adjustment: a1 } = adj(['I1']);
+  assert.deepEqual([a1.tds, a1.excess_before, TC.excessOf(c), a1.rows.length], [2974, 4066.14, 1092.14, 1]);
+  // paid by that challan now: its date, so interest Apr → Jun = 4.5%, left for the interest challan
+  const p = TC.index(d).get('I1');
+  assert.equal(p.challan.challan_no, '24728');
+  const st = k => TC.rowInterest(rows.find(r => r.key === k), TC.index(d), TC.interestIndex(d), '2026-12-04');
+  assert.deepEqual([st('I1').status, st('I1').rate, st('I1').amount, st('I1').upto], ['due', 4.5, 133.83, '2026-06-30']);
+  assert.ok(TC.coversMonth(d, '2026-04'));
+  assert.throws(() => adj(['I2']), /more than the excess ₹1,092.14/);
+  assert.throws(() => TC.create(d, { ...base, kind: 'tds', keys: ['I1'], amount: 2974, deposit_date: '2026-07-07', challan_no: '2' }, ctx), /is already paid — pay their interest/, 'an adjusted transaction cannot go on a new challan');
+  // a July transaction (after the deposit) adjusted: no interest
+  adj(['J7']);
+  assert.deepEqual([TC.excessOf(c), st('J7').status], [592.14, 'none']);
+  // the list's figures
+  const sm = TC.summary(c);
+  assert.deepEqual([sm.tds_paid, sm.adjusted_total, sm.excess, sm.transactions, sm.months, sm.adjustments.length], [4474, 3474, 592.14, 3, ['2026-04', '2026-07'], 2]);
+  // interest on the adjusted row paid on an interest challan → its adjustment cannot be undone first
+  const ic = TC.create(d, { ...base, kind: 'interest', keys: ['I1'], amount: 134, deposit_date: '2026-07-10', challan_no: '3', interest: { '194I': { amount: 134 } } }, ctx);
+  assert.throws(() => TC.cancelAdjustment(d, c.id, a1.id, 'Wrong transaction adjusted', { id: 'f', name: 'F' }), /Challan 3 .*paid the interest .* cancel that one first/);
+  assert.throws(() => TC.cancel(d, c.id, 'Wrong challan typed', { id: 'f', name: 'F' }), /Challan 3 .*paid the interest/);
+  TC.cancel(d, ic.id, 'Interest typed wrong', { id: 'f', name: 'F' });
+  assert.throws(() => TC.cancelAdjustment(d, c.id, a1.id, 'no', { id: 'f', name: 'F' }), /at least 5 characters/);
+  TC.cancelAdjustment(d, c.id, a1.id, 'Wrong transaction adjusted', { id: 'f', name: 'F' });
+  assert.deepEqual([TC.excessOf(c), TC.index(d).has('I1'), st('I1').status], [3566.14, false, 'accruing'], 'undone: payable again, the excess goes back up');
+  assert.throws(() => TC.cancelAdjustment(d, c.id, a1.id, 'Again please', { id: 'f', name: 'F' }), /already undone/);
+  assert.equal(TC.summary(c).adjustments.find(x => x.id === a1.id).status, 'cancelled', 'kept in the history');
+  // an interest challan's excess never pays TDS; a cancelled challan's neither
+  adj(['I1']);
+  const ic3 = TC.create(d, { ...base, kind: 'interest', keys: ['I1'], amount: 500, deposit_date: '2026-07-10', challan_no: '4', interest: { '194I': { amount: 134 } } }, ctx);
+  assert.equal(TC.excessOf(ic3), 0);
+  assert.throws(() => TC.adjust(d, ic3.id, { fy: '2026-27', keys: ['I2'] }, { rows, actor: { id: 'u', name: 'M' } }), /interest challan — its excess cannot pay TDS/);
+  TC.cancel(d, ic3.id, 'Not needed any more', { id: 'f', name: 'F' });
+  TC.cancel(d, c.id, 'Wrong challan typed', { id: 'f', name: 'F' });
+  assert.equal(TC.excessOf(c), 0);
+  assert.throws(() => adj(['I2']), /is cancelled — its excess cannot be used/);
+  assert.equal(TC.index(d).has('J7'), false, 'cancelling the challan un-pays its adjusted transactions too');
+});
+
+test('routes: adjust transactions against a TDS challan\'s excess — rights, the working shows them paid by that challan, the list shows the excess left, undo', async () => {
+  const Z = fakeZoho();
+  require('..').init({ zr: Z.zr, tdsWorking: { ratePerMin: 600000, concurrency: 3 } });
+  const ent = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Excess Pvt Ltd', short_code: 'SYNE', type: 'PRIVATE', pan: 'ZZZCE8309K', cin: 'U74999GJ2019PTC830009', zoho_org_id: '90000000009' })).record;
+  ok(await call('m', 'GET', `/tdsw/accounts?entity_id=${ent.id}`));
+  ok(await call('m', 'PUT', '/tdsw/mapping', { entity_id: ent.id, accounts: [{ account_id: 'A194C' }, { account_id: 'A194J' }] }));
+  const per = { entity_id: ent.id, fy: '2026-27', period: 'month', from: '2026-04', to: '2026-05' };
+  await fetchAll('m', per);
+  const q = `entity_id=${ent.id}&fy=2026-27&period=month&from=2026-04&to=2026-05`;
+  let w = ok(await call('c', 'GET', `/tdsw/working?${q}`));
+  const key = n => w.rows.find(r => r.number === n).key;
+  const pdf = Buffer.from('%PDF-1.4\n% synthetic challan copy\n%%EOF\n');
+  const file = ok(await call('m', 'POST', '/files', undefined, { form: H.fileForm(pdf, 'challan-excess.pdf', { entity_id: ent.id, kind: 'challan' }) })).file;
+  // JR-1 (₹10,000) paid with ₹10,250: ₹250 excess
+  const c = ok(await call('m', 'POST', '/tdsw/challans', { ...per, kind: 'tds', keys: [key('JR-1')], amount: 10250, deposit_date: '2026-06-08', bsr_code: '0510308', challan_no: '60001', file_id: file.id })).challan;
+  let list = ok(await call('c', 'GET', `/tdsw/challans?entity_id=${ent.id}&fy=2026-27`)).challans;
+  assert.deepEqual([list[0].excess, list[0].excess_usable, list[0].tds_paid, list[0].adjusted_total], [250, true, 10000, 0]);
+  const body = { ...per, keys: [key('MAY-1'), key('MAY-2')] };
+  assert.equal((await call('c', 'POST', `/tdsw/challans/${c.id}/adjust`, body)).status, 403, 'a reviewer does not adjust');
+  assert.equal((await call('aud', 'POST', `/tdsw/challans/${c.id}/adjust`, body)).status, 403);
+  assert.match((await call('m', 'POST', `/tdsw/challans/${c.id}/adjust`, { ...body, keys: [key('MAY-1'), key('MAY-2'), key('MAY-3')] })).body.error, /more than the excess ₹250/);
+  const r = ok(await call('m', 'POST', `/tdsw/challans/${c.id}/adjust`, body));
+  assert.deepEqual([r.challan.excess, r.challan.adjusted_total, r.challan.tds_paid, r.adjustment.count], [50, 200, 10200, 2]);
+  w = ok(await call('c', 'GET', `/tdsw/working?${q}`));
+  const may1 = w.rows.find(x => x.number === 'MAY-1');
+  assert.deepEqual([may1.challan.challan_no, may1.challan_adjusted, may1.interest.status, may1.interest.rate], ['60001', true, 'due', 3], 'May TDS paid 8 June via the excess: May + June = 3%, interest due');
+  assert.ok(!w.rows.find(x => x.number === 'MAY-3').challan);
+  list = ok(await call('c', 'GET', `/tdsw/challans?entity_id=${ent.id}&fy=2026-27`)).challans;
+  assert.deepEqual([list[0].excess, list[0].transactions, list[0].months, list[0].adjustments.map(a => [a.status, a.tds, a.count])], [50, 3, ['2026-04', '2026-05'], [['active', 200, 2]]]);
+  assert.equal(list[0].adjustments[0].rows, undefined, 'rows are not sent with the list');
+  // undo: file / approve only, with a reason
+  const aid = r.adjustment.id;
+  assert.equal((await call('m', 'POST', `/tdsw/challans/${c.id}/adjustments/${aid}/cancel`, { entity_id: ent.id, reason: 'Wrong transactions' })).status, 403);
+  assert.equal((await call('f', 'POST', `/tdsw/challans/${c.id}/adjustments/${aid}/cancel`, { entity_id: ent.id, reason: 'x' })).status, 400);
+  ok(await call('f', 'POST', `/tdsw/challans/${c.id}/adjustments/${aid}/cancel`, { entity_id: ent.id, reason: 'Wrong transactions adjusted' }));
+  w = ok(await call('c', 'GET', `/tdsw/working?${q}`));
+  assert.ok(!w.rows.find(x => x.number === 'MAY-1').challan, 'payable again');
+  list = ok(await call('c', 'GET', `/tdsw/challans?entity_id=${ent.id}&fy=2026-27`)).challans;
+  assert.deepEqual([list[0].excess, list[0].adjustments[0].status], [250, 'cancelled']);
+  const audit = ok(await call('1', 'GET', '/audit?limit=400'));
+  const acts = (audit.entries || audit.rows || audit.items || []);
+  assert.ok(acts.some(x => x.action === 'tds_challan_adjusted' && /excess ₹250 → ₹50/.test(x.summary || '')));
+  assert.ok(acts.some(x => x.action === 'tds_challan_adjustment_undone'));
+});
