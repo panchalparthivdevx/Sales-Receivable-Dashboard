@@ -164,6 +164,7 @@ Datasets: in the demo space `?dataset=illustrative` (default) or `recorded`; the
 Bills, vendor credits and manual journals whose TDS posts to a mapped account: a bill's / vendor credit's TDS rate → `GET /settings/taxes/{id}` →
 `tds_payable_account_id` — every rate is listed with `filter_by=Taxes.All` (inactive and expired rates still sit on this year's bills); a journal's lines on a mapped account. A mapped account without a section (e.g. the parent TDS Payable) takes the rate's section. The account-transactions report is not used (empty answers on 3 Dec 2026).
 Period = `fy` + `period` (`month` from/to `YYYY-MM`, `quarter` Q1–Q4, `half` H1/H2), all compulsory.
+Since 4 Dec 2026 a document belongs to the month of Zoho's POSTING date (`txn_value_date`), as Zoho's TDS ledger does: a bill entered after its month was closed is booked later than its bill date (rows carry `bill_date` when it differs). A fetch therefore also lists bills and vendor credits dated up to 6 months before the period (details only for those booked inside it). Verified on DevX October 2026: module = Zoho ledgers for every TDS account (597 postings, ₹1,29,74,262.10).
 
 | Method and path | Right | Purpose |
 |---|---|---|

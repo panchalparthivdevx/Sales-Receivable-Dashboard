@@ -48,6 +48,12 @@ const VENDOR_TTL_MS = 24 * 3600e3;
 const FLUSH_EVERY = 30;                                   // details written to the store in batches of this size
 
 const KINDS = ['bill', 'vendor_credit', 'journal'];
+// Zoho books a bill on its POSTING date (txn_value_date), which is later than the bill date when the bill is entered after its month
+// was closed (seen live on 4 Dec 2026: rent bills dated 1 Oct posted 1–2 Nov; bills dated Sep posted in Oct). The TDS ledger follows
+// the posting date, so the working does too. Lists are by bill date, so a fetch also lists bills (and vendor credits) dated up to
+// LOOKBACK months before the period and keeps those posted inside it.
+const LOOKBACK = 6;
+const postOf = d => String(d.post_date || d.date || '');
 const TYPE_LABEL = { bill: 'Bill', vendor_credit: 'Vendor credit', journal: 'Journal' };
 const FIELD = { bill: 'bills', vendor_credit: 'vendor_credits', journal: 'journals' };
 const LISTS = {
@@ -86,6 +92,12 @@ function fyMonths(fy) {
 }
 const monthEnd = ym => { const [y, m] = ym.split('-').map(Number); return U.ymd(y, m, U.daysInMonth(y, m)); };
 /** The months of a period inside one financial year: kind month (from/to 'YYYY-MM'), quarter ('Q1'…'Q4') or half (H1 / H2) */
+/** The LOOKBACK months before a period's first month (bills dated then may be posted inside the period) */
+function lookbackOf(months) {
+  if (!months || !months.length) return [];
+  const [y, m] = months[0].split('-').map(Number);
+  return Array.from({ length: LOOKBACK }, (_, i) => { const [yy, mm] = U.addMonths(y, m, i - LOOKBACK); return `${yy}-${String(mm).padStart(2, '0')}`; });
+}
 function periodMonths(fy, kind, from, to) {
   if (!U.validFy(fy)) throw U.httpError(400, 'Select the financial year (compulsory)');
   const all = fyMonths(fy);
@@ -171,18 +183,18 @@ function tdsGroups(d) {
 
 const trimDoc = (kind, d) => ({
   id: str(kind === 'bill' ? d.bill_id : d.vendor_credit_id, 40), no: str(kind === 'bill' ? d.bill_number : d.vendor_credit_number, 80), ref: str(d.reference_number, 80),
-  date: str(d.date, 10), status: str(d.status, 30), vendor_id: str(d.vendor_id, 40), vendor_name: str(d.vendor_name, 200), gst_no: str(d.gst_no, 20).toUpperCase(),
+  date: str(d.date, 10), post_date: str(d.txn_value_date || d.date, 10), status: str(d.status, 30), vendor_id: str(d.vendor_id, 40), vendor_name: str(d.vendor_name, 200), gst_no: str(d.gst_no, 20).toUpperCase(),
   sub_total: d.sub_total === undefined || d.sub_total === '' ? null : r2(d.sub_total), groups: tdsGroups(d), lmt: str(d.last_modified_time, 40), detail: true, read_at: U.nowIso(),
 });
 const trimJournal = j => ({
-  id: str(j.journal_id, 40), no: str(j.entry_number, 80), ref: str(j.reference_number, 120), date: str(j.journal_date, 10), status: str(j.status, 30), notes: str(j.notes, 300),
+  id: str(j.journal_id, 40), no: str(j.entry_number, 80), ref: str(j.reference_number, 120), date: str(j.journal_date, 10), post_date: str(j.journal_date, 10), status: str(j.status, 30), notes: str(j.notes, 300),
   lines: (Array.isArray(j.line_items) ? j.line_items : []).map(l => ({ acc: str(l.account_id, 40), acc_name: str(l.account_name, 150), dc: l.debit_or_credit === 'credit' ? 'credit' : 'debit',
     amount: r2(num(l.bcy_amount) || num(l.amount)), cust: str(l.customer_id, 40), cust_name: str(l.customer_name, 200) })),
   lmt: str(j.last_modified_time, 40), detail: true, read_at: U.nowIso(),
 });
 const stubOf = (kind, r) => {
   const L = LISTS[kind];
-  return { id: str(r[L.id], 40), no: str(kind === 'bill' ? r.bill_number : kind === 'vendor_credit' ? r.vendor_credit_number : r.entry_number, 80), date: str(r[L.date], 10), status: str(r.status, 30),
+  return { id: str(r[L.id], 40), no: str(kind === 'bill' ? r.bill_number : kind === 'vendor_credit' ? r.vendor_credit_number : r.entry_number, 80), date: str(r[L.date], 10), post_date: str(r.txn_value_date || r[L.date], 10), status: str(r.status, 30),
     vendor_id: str(r.vendor_id, 40), vendor_name: str(r.vendor_name, 200), lmt: str(r.last_modified_time, 40), detail: false };
 };
 /** Is a list row kept? Bills only when the list shows TDS on them (tds_total); drafts and void documents never */
@@ -193,7 +205,8 @@ const keepRow = (kind, r) => !SKIP[kind].has(String(r.status || '').toLowerCase(
  * Rows of the working for some months. monthDocs: [{ ym, doc }]; mapping: [{ account_id, section, name }]; taxes: { id → { account_id } };
  * types: { account id → Zoho account type }; vendors: { contact id → [pan, gstin] }; notes: { row key → { text } }.
  */
-function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = {}, notes = {}, pans = {} }) {
+function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = {}, notes = {}, pans = {}, months = null }) {
+  const inPeriod = d => !months || months.has(postOf(d).slice(0, 7));
   const mapped = new Map((mapping || []).map(m => [m.account_id, m]));
   const rows = [];
   const ex = { unmapped: new Map(), unknown_tax: { count: 0, tds: 0, names: new Set() }, deposits: { count: 0, tds: 0, numbers: [] }, pending: { bill: 0, vendor_credit: 0, journal: 0 }, pending_months: {}, journals: { read: 0, on_mapped: 0 } };
@@ -221,6 +234,7 @@ function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = 
     for (const kind of ['bill', 'vendor_credit']) {
       const sign = kind === 'vendor_credit' ? -1 : 1;
       for (const d of Object.values(doc[FIELD[kind]] || {})) {
+        if (!inPeriod(d)) continue;                                   // posted in another month (Zoho's ledger has it there)
         if (!d.detail) { pend(ym, kind); continue; }
         for (const g of d.groups || []) {
           const tax = taxes[g.tax_id];
@@ -232,13 +246,14 @@ function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = 
           }
           const key = `${kind}:${d.id}:${g.tax_id}`;
           const party = d.vendor_id ? `V:${d.vendor_id}` : '';
-          rows.push({ key, date: d.date, section: m.section || tax.section || sectionFromName(g.name), rate: g.pct, vendor_id: d.vendor_id, vendor_name: d.vendor_name, ...panOf(d.vendor_id, d.gst_no, party),
+          rows.push({ key, date: postOf(d), bill_date: postOf(d) !== d.date ? d.date : '', section: m.section || tax.section || sectionFromName(g.name), rate: g.pct, vendor_id: d.vendor_id, vendor_name: d.vendor_name, ...panOf(d.vendor_id, d.gst_no, party),
             party_key: party, party_label: d.vendor_name || '',
             type: TYPE_LABEL[kind], kind, number: d.no, ref: d.ref, basic: g.base === null ? null : r2(sign * g.base), tds: r2(sign * g.tds), account: m.name, doc_id: d.id, remark: notes[key]?.text || '' });
         }
       }
     }
     for (const j of Object.values(doc.journals || {})) {
+      if (!inPeriod(j)) continue;
       if (!j.detail) { pend(ym, 'journal'); continue; }
       ex.journals.read++;
       const tdsLines = j.lines.filter(l => mapped.has(l.acc));
@@ -411,7 +426,8 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
     try {
       if (months && months.length) {
         if (!mapping.length) throw U.httpError(400, 'Map the TDS accounts first (Account mapping)');
-        st.run = { id: U.uid('r'), by, mode: mode === 'full' ? 'full' : 'changes', from: months[0], to: months[months.length - 1], months_todo: months.slice(), months_done: [], phase: 'setup',
+        const back = lookbackOf(months);
+        st.run = { id: U.uid('r'), by, mode: mode === 'full' ? 'full' : 'changes', from: months[0], to: months[months.length - 1], months: months.slice(), lookback: back, months_todo: [...back, ...months], months_done: [], phase: 'setup',
           queue: null, new_taxes: [], calls: 0, errors: [], warnings: [], started_at: U.nowIso() };
       }
       if (!st.run) return { more: false, message: 'No fetch is in progress — choose a period and start one' };
@@ -447,22 +463,26 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
       while (run.phase === 'lists' && run.months_todo.length) {
         if (timeLeft() < 25000) { await save(); return result(true); }
         const ym = run.months_todo[0];
+        const back = (run.lookback || []).includes(ym);
+        const kinds = back ? ['bill', 'vendor_credit'] : KINDS;            // journals are booked on their own date
         const got = {};
-        for (const kind of KINDS) got[kind] = await listMonth(get, kind, ym);
+        for (const kind of kinds) got[kind] = await listMonth(get, kind, ym);
         await update(K.month(sp, entity.id, ym), EMPTY_MONTH(), d => {
-          for (const kind of KINDS) {
+          for (const kind of kinds) {
             const f = FIELD[kind], old = d[f] || {}, next = {};
             const { rows, complete, count } = got[kind];
             for (const r of rows) {
               if (!keepRow(kind, r)) continue;
               const s = stubOf(kind, r), have = old[s.id];
-              next[s.id] = have && have.detail && !full && have.lmt === s.lmt ? have : { ...s, ...(have && have.detail ? { was: { lmt: have.lmt } } : {}) };
+              // unchanged and already read: kept — with the posting date the list gives (documents read before 4 Dec 2026 lack it)
+              next[s.id] = have && have.detail && !full && have.lmt === s.lmt ? { ...have, post_date: s.post_date || have.post_date || have.date } : { ...s, ...(have && have.detail ? { was: { lmt: have.lmt } } : {}) };
             }
             if (!complete) for (const [id, x] of Object.entries(old)) if (!next[id]) next[id] = x;      // an incomplete list proves nothing about what is gone
             d[f] = next;
             d.counts[kind] = { listed: rows.length, kept: Object.keys(next).length, zoho_count: count };
             if (!complete) run.warnings.push(`${TYPE_LABEL[kind]}s of ${ym}: Zoho counts ${count} but its list returned only ${rows.length} different ones in three readings — fetch again later`);
           }
+          if (back) { d.lookback_listed_at = U.nowIso(); return; }        // a look-back month is not marked as fetched for its own view
           d.listed_at = U.nowIso();
           d.complete = KINDS.every(k => got[k].complete);
         });
@@ -473,9 +493,12 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
       // 3. details of new / changed documents
       if (run.phase === 'lists') {
         const queue = [];
+        const want = new Set(run.months || run.months_done);
         for (const ym of run.months_done) {
           const d = await store.read(K.month(sp, entity.id, ym), EMPTY_MONTH());
-          for (const kind of KINDS) for (const x of Object.values(d[FIELD[kind]] || {})) if (!x.detail) queue.push([kind, ym, x.id]);
+          const back = (run.lookback || []).includes(ym);
+          // a look-back month: only the documents posted inside the period are read in detail
+          for (const kind of KINDS) for (const x of Object.values(d[FIELD[kind]] || {})) if (!x.detail && (!back || want.has(postOf(x).slice(0, 7)))) queue.push([kind, ym, x.id]);
         }
         run.queue = queue; run.phase = 'details';
         await save();
@@ -637,6 +660,7 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
   async function working(sp, entity, months, mapping) {
     const monthDocs = [];
     const coverage = [];
+    for (const ym of lookbackOf(months)) { const doc = await store.read(K.month(sp, entity.id, ym), null); if (doc) monthDocs.push({ ym, doc }); }
     for (const ym of months) {
       const doc = await store.read(K.month(sp, entity.id, ym), null);
       coverage.push({ month: ym, fetched_at: doc ? doc.listed_at : null, complete: doc ? doc.complete !== false : null });
@@ -647,7 +671,7 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
     const pans = await store.read(K.pans(sp, entity.id), {});
     const vendors = await vendorsOf(sp, entity);
     const taxes = Object.fromEntries(Object.entries(z.taxes || {}).map(([id, t]) => [id, { ...t, account_name: ((z.coa && z.coa.liab) || []).find(a => a.account_id === t.account_id)?.name || '' }]));
-    const w = buildWorking({ monthDocs, mapping, taxes, types: z.coa ? z.coa.types : null, vendors, notes, pans });
+    const w = buildWorking({ monthDocs, mapping, taxes, types: z.coa ? z.coa.types : null, vendors, notes, pans, months: new Set(months) });
     return { ...w, coverage, missing: coverage.filter(c => !c.fetched_at).map(c => c.month), types_known: !!z.coa };
   }
 
@@ -691,4 +715,4 @@ async function saveRemark(store, sp, entityId, key, text, actor) {
   });
 }
 
-module.exports = { create, buildWorking, taxSection, savePan, PAN_RE, tdsGroups, trimDoc, trimJournal, stubOf, keepRow, periodMonths, fyMonths, sectionFromName, cleanMapping, saveRemark, K, KINDS, TYPE_LABEL, RATE_PER_MIN, DAILY_BUDGET };
+module.exports = { create, lookbackOf, buildWorking, taxSection, savePan, PAN_RE, tdsGroups, trimDoc, trimJournal, stubOf, keepRow, periodMonths, fyMonths, sectionFromName, cleanMapping, saveRemark, K, KINDS, TYPE_LABEL, RATE_PER_MIN, DAILY_BUDGET };

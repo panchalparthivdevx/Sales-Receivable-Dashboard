@@ -492,3 +492,44 @@ test('routes: a PAN typed for a party is kept and used for its later transaction
   const audit = ok(await call('1', 'GET', '/audit?limit=300'));
   assert.ok((audit.entries || []).some(x => x.action === 'tds_working_pan_saved'));
 });
+
+// ── Zoho's booking (posting) date decides the month (4 Dec 2026) ───────────────
+test('posting date: a bill dated October but booked in November is November\'s; one dated September but booked in October is October\'s', () => {
+  const bill = (id, date, post, tds) => ({ id, no: id, date, post_date: post, vendor_id: 'V1', vendor_name: 'Alpha', detail: true, groups: [{ tax_id: 'T1', tds, base: tds * 10 }] });
+  const docs = [
+    { ym: '2026-09', doc: { bills: { S1: bill('S1', '2026-09-05', '2026-10-25', 300), S2: bill('S2', '2026-09-10', '2026-09-10', 50) } } },
+    { ym: '2026-10', doc: { bills: { O1: bill('O1', '2026-10-01', '2026-11-01', 590), O2: bill('O2', '2026-10-12', '2026-10-12', 100) } } },
+  ];
+  const base = { monthDocs: docs, mapping: [{ account_id: 'A', section: '194I', name: 'TDS 194I' }], taxes: { T1: { account_id: 'A' } } };
+  const oct = TW.buildWorking({ ...base, months: new Set(['2026-10']) });
+  assert.deepEqual(oct.rows.map(r => [r.number, r.date, r.bill_date]), [['O2', '2026-10-12', ''], ['S1', '2026-10-25', '2026-09-05']]);
+  assert.equal(oct.totals.tds, 400);
+  const nov = TW.buildWorking({ ...base, months: new Set(['2026-11']) });
+  assert.deepEqual(nov.rows.map(r => [r.number, r.date, r.bill_date]), [['O1', '2026-11-01', '2026-10-01']]);
+  // documents read before the posting date was kept fall back to their date
+  const old = TW.buildWorking({ ...base, monthDocs: [{ ym: '2026-10', doc: { bills: { X: { ...bill('X', '2026-10-03', '', 7), post_date: undefined } } } }], months: new Set(['2026-10']) });
+  assert.equal(old.rows[0].date, '2026-10-03');
+  assert.deepEqual(TW.lookbackOf(['2026-04', '2026-05']), ['2025-10', '2025-11', '2025-12', '2026-01', '2026-02', '2026-03']);
+});
+
+test('routes: fetching May also lists the months before it and keeps a bill dated April but booked in May — read in detail alone; April no longer shows it', async () => {
+  const Z = fakeZoho();
+  Z.state.bills.push({ bill_id: 'L1', bill_number: 'LATE-1', date: '2026-04-28', txn_value_date: '2026-05-06', status: 'open', vendor_id: 'V1', vendor_name: 'Alpha Services', tds_total: 700, last_modified_time: 't1', created_time: '21' });
+  Z.state.details.L1 = { bill_id: 'L1', bill_number: 'LATE-1', date: '2026-04-28', txn_value_date: '2026-05-06', status: 'open', vendor_id: 'V1', vendor_name: 'Alpha Services', sub_total: 7000, last_modified_time: 't1', tds_summary: [{ tds_tax_id: 'T1', tds_name: '194C', tds_amount: 700 }], line_items: [] };
+  require('..').init({ zr: Z.zr, tdsWorking: { ratePerMin: 600000, concurrency: 3 } });
+  const ent = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Late Pvt Ltd', short_code: 'SYNL', type: 'PRIVATE', pan: 'ZZZCL8306K', cin: 'U74999GJ2019PTC830006', zoho_org_id: '90000000006' })).record;
+  ok(await call('m', 'GET', `/tdsw/accounts?entity_id=${ent.id}`));
+  ok(await call('m', 'PUT', '/tdsw/mapping', { entity_id: ent.id, accounts: [{ account_id: 'A194C' }, { account_id: 'A194J' }] }));
+  await fetchAll('m', { entity_id: ent.id, fy: '2026-27', period: 'month', from: '2026-05', to: '2026-05' });
+  assert.ok(Z.calls.some(c => c.path === '/bills' && c.params.date_start === '2026-04-01'), 'April (the month before) was listed');
+  assert.ok(!Z.calls.some(c => c.path === '/journals' && c.params.date_start === '2026-04-01'), 'journals are booked on their own date: not listed for earlier months');
+  const details = Z.calls.filter(c => /^\/bills\/./.test(c.path)).map(c => c.path.split('/').pop()).sort();
+  assert.deepEqual(details, ['L1', 'M1', 'M2', 'M3'], 'from April only the bill booked in May is read in detail');
+  const may = ok(await call('c', 'GET', `/tdsw/working?entity_id=${ent.id}&fy=2026-27&period=month&from=2026-05&to=2026-05`));
+  const late = may.rows.find(r => r.number === 'LATE-1');
+  assert.deepEqual([late.date, late.bill_date, late.tds], ['2026-05-06', '2026-04-28', 700]);
+  assert.deepEqual(may.missing, [], 'a month listed only as an earlier month is not taken as fetched — May is');
+  await fetchAll('m', { entity_id: ent.id, fy: '2026-27', period: 'month', from: '2026-04', to: '2026-04' });
+  const apr = ok(await call('c', 'GET', `/tdsw/working?entity_id=${ent.id}&fy=2026-27&period=month&from=2026-04&to=2026-04`));
+  assert.ok(!apr.rows.some(r => r.number === 'LATE-1'), 'not in April: Zoho booked it in May');
+});

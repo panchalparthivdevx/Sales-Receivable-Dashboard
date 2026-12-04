@@ -61,9 +61,10 @@ export default function TdsWorkings({ org, params }) {
     Report: 'TDS Transaction Wise Detailed Working', Company: entity ? `${entity.short_code} — ${entity.legal_name}` : '', 'Financial year': fy, Period: periodText(per),
     Showing: `${view.type ? TYPE_NAMES[view.type] : 'All transaction types'}${view.section ? ` · section ${view.section}` : ''} (${rows.length} rows)`,
     Considered: 'Bills, Journals and Vendor credits whose TDS posts to the mapped TDS accounts (read from Zoho Books)', 'Mapped accounts': (w?.mapping?.accounts || []).map(a => `${a.name}${a.section ? ` (${a.section})` : ''}`).join('; '),
-    'Vendor credits': 'shown negative (TDS reversed)', Exported: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
-  }, [...HEADERS.slice(0, 8), ...CHALLAN_HEADERS, HEADERS[8], 'TDS rate %', 'Reference', 'Zoho TDS account', 'PAN source', 'TDS paid on the challan'],
-  rows.map(r => [r.date, r.section, r.vendor_name || r.party_label || '', r.pan, r.type, r.number, r.basic ?? '', r.tds, r.challan?.amount ?? '', r.challan?.deposit_date || '', r.challan?.bsr_code || '', r.challan?.challan_no || '', r.remark, r.rate ?? '', r.ref, r.account, r.pan_source === 'gstin' ? 'From GSTIN' : r.pan_source === 'manual' ? 'Typed in the dashboard' : r.pan ? 'Zoho vendor' : '', r.challan ? r.paid_tds : '']));
+    'Vendor credits': 'shown negative (TDS reversed)', Date: 'the date Zoho booked the document (its TDS ledger date) — a bill entered after its month was closed is booked later than its bill date',
+    Exported: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
+  }, [...HEADERS.slice(0, 8), ...CHALLAN_HEADERS, HEADERS[8], 'TDS rate %', 'Reference', 'Zoho TDS account', 'PAN source', 'TDS paid on the challan', 'Bill date (when Zoho booked it later)'],
+  rows.map(r => [r.date, r.section, r.vendor_name || r.party_label || '', r.pan, r.type, r.number, r.basic ?? '', r.tds, r.challan?.amount ?? '', r.challan?.deposit_date || '', r.challan?.bsr_code || '', r.challan?.challan_no || '', r.remark, r.rate ?? '', r.ref, r.account, r.pan_source === 'gstin' ? 'From GSTIN' : r.pan_source === 'manual' ? 'Typed in the dashboard' : r.pan ? 'Zoho vendor' : '', r.challan ? r.paid_tds : '', r.bill_date || '']));
 
   // ── what cannot be shown yet ────────────────────────────────────────────────
   const periodPanel = <PeriodFilters fy={fy} entity={entity} p={P} note="Owner, Approver, Status and Flags in the filter bar apply to the TDS tasks (Returns and Challans); this working is read from Zoho Books." />;
@@ -137,7 +138,7 @@ export default function TdsWorkings({ org, params }) {
               {ready && w && !all.length && <tr><td colSpan={heads.length} style={{ ...S.td, textAlign: 'center', color: C.muted, padding: '1.4rem' }}>{!mapped.length ? 'Map the TDS accounts first.' : w.missing?.length === w.months?.length ? 'Nothing fetched for this period yet — click "Fetch from Zoho Books".' : 'No TDS transactions on the mapped accounts in this period.'}</td></tr>}
               {shown.map(r => (
                 <tr key={r.key}>
-                  <td style={{ ...td, whiteSpace: 'nowrap' }}>{dt(r.date)}</td>
+                  <td style={{ ...td, whiteSpace: 'nowrap' }} title={r.bill_date ? 'Zoho booked this document on a later date than its bill date (entered after that month was closed); the TDS ledger — and so this working — follows the booking date' : ''}>{dt(r.date)}{r.bill_date && <small style={{ display: 'block', color: C.muted }}>bill dated {dt(r.bill_date)}</small>}</td>
                   <td style={td}><b>{r.section || '—'}</b>{r.rate !== null && r.rate !== undefined && <small style={{ display: 'block', color: C.muted }}>{r.rate}%</small>}</td>
                   <td style={td}>{r.vendor_name || (r.party_label ? <span style={{ color: C.muted }} title="The journal names no contact — the party is read from its account">{r.party_label}</span> : <span style={{ color: C.muted }}>—</span>)}</td>
                   <td style={{ ...td, whiteSpace: 'nowrap' }}><PanCell key={`${r.key}:${r.pan}`} row={r} entityId={entityId} can={m.can.pan} onErr={setErr} onSaved={t => { setMsg(t); loadWorking(); }} /></td>
