@@ -641,3 +641,35 @@ test('routes: interest — each row carries its interest; a late challan records
   const audit = ok(await call('1', 'GET', '/audit?limit=300'));
   assert.ok((audit.entries || audit.rows || audit.items || []).some(x => x.action === 'tds_challan_submitted' && /interest ₹400 \(calculated ₹450\)/.test(x.summary || '')), 'the audit trail keeps both amounts');
 });
+
+test('challans: TDS and interest on separate challans — a TDS challan pays only TDS (interest left due), an interest challan only interest', () => {
+  const rows = [
+    { key: 'A1', date: '2026-04-15', section: '194C', type: 'Bill', number: 'A-1', vendor_name: 'Alpha', pan: 'ABCDE1234F', tds: 1000 },
+    { key: 'A2', date: '2026-04-28', section: '194C', type: 'Bill', number: 'A-2', vendor_name: 'Alpha', pan: 'ABCDE1234F', tds: 500 },
+    { key: 'J1', date: '2026-04-20', section: '194J', type: 'Journal', number: 'J-1', vendor_name: 'Beta', pan: '', tds: 2000 },
+  ];
+  const ctx = { rows, entityId: 'E-1', actor: { id: 'u', name: 'Maker' }, today: '2026-12-04' };
+  const base = { bsr_code: '0510308', file_id: 'F-1', fy: '2026-27', period: { kind: 'month', from: '2026-04', to: '2026-04' } };
+  const d = TC.EMPTY();
+  // TDS challan on 8 May (late): only the TDS, even if an interest is sent; the interest stays due
+  assert.throws(() => TC.create(d, { ...base, kind: 'tds', keys: ['A1', 'J1'], amount: 2990, deposit_date: '2026-05-08', challan_no: '1' }, ctx), /less than the TDS selected ₹3,000 —/);
+  const t1 = TC.create(d, { ...base, kind: 'tds', keys: ['A1', 'J1'], amount: 3000, deposit_date: '2026-05-08', challan_no: '1', interest: { '194C': { mode: 'now', amount: 30 } } }, ctx);
+  assert.deepEqual([t1.kind, t1.selected_total, t1.interest_total, t1.difference], ['tds', 3000, 0, 0]);
+  assert.deepEqual(t1.sections.map(s => [s.section, s.interest_mode, s.interest_calc, s.interest]), [['194C', 'later', 30, 0], ['194J', 'later', 60, 0]], 'Apr + May = 3%: 1000 → 30, 2000 → 60, left for the interest challan');
+  const st = k => TC.rowInterest(rows.find(r => r.key === k), TC.index(d), TC.interestIndex(d), '2026-12-04');
+  assert.deepEqual([st('A1').status, st('A1').amount, st('J1').status, st('J1').amount], ['due', 30, 'due', 60]);
+  // an interest challan cannot take a transaction whose TDS is not paid; a TDS challan cannot take one whose TDS is paid
+  assert.throws(() => TC.create(d, { ...base, kind: 'interest', keys: ['A1', 'A2'], amount: 30, deposit_date: '2026-05-08', challan_no: '2' }, ctx), /TDS of 1 selected transaction\(s\) is not paid yet — submit their TDS challan first/);
+  assert.throws(() => TC.create(d, { ...base, kind: 'tds', keys: ['A1', 'A2'], amount: 1500, deposit_date: '2026-05-08', challan_no: '2' }, ctx), /already paid — pay their interest with "Submit Interest challan"/);
+  // the interest challan: 194C as calculated, 194J as per the portal (₹55)
+  const i1 = TC.create(d, { ...base, kind: 'interest', keys: ['A1', 'J1'], amount: 85, deposit_date: '2026-05-08', challan_no: '2', interest: { '194J': { mode: 'later', amount: 55 } } }, ctx);
+  assert.deepEqual([i1.kind, i1.selected_total, i1.interest_total, i1.interest_calc_total, i1.difference], ['interest', 0, 85, 90, 0]);
+  assert.deepEqual(i1.sections.map(s => [s.section, s.interest_mode, s.interest]), [['194C', 'now', 30], ['194J', 'now', 55]], 'an interest challan always pays the interest');
+  assert.deepEqual([st('A1').status, st('A1').paid, st('J1').status, st('J1').paid, st('J1').paid_on.challan_no], ['paid', 30, 'paid', 55, '2']);
+  // TDS paid in time on a TDS challan: no interest, nothing left due
+  const t2 = TC.create(d, { ...base, kind: 'tds', keys: ['A2'], amount: 500, deposit_date: '2026-05-07', challan_no: '3' }, ctx);
+  assert.deepEqual([t2.kind, t2.sections[0].interest_mode, st('A2').status], ['tds', 'now', 'none']);
+  // older challans without a kind keep working (both on one challan)
+  const old = TC.create(TC.EMPTY(), { ...base, keys: ['A1'], amount: 1030, deposit_date: '2026-05-08', challan_no: '9' }, ctx);
+  assert.deepEqual([old.kind, old.interest_total], ['tds_and_interest', 30]);
+});

@@ -58,11 +58,11 @@ export default function TdsChallans({ meta, org, params, stamp, onOpenTask, onGo
   const chosenTds = chosen.filter(r => !r.challan);
   const chosenInt = chosen.filter(r => r.challan);
   const chosenTotal = sum(chosenTds.map(r => r.tds));
-  const chosenSections = new Set(chosen.map(r => r.section || '—'));
-  const canSubmit = chosen.length > 0 && (chosenTds.length ? chosenTotal > 0 : chosenInt.length > 0);
+  const chosenIntTotal = sum(chosenInt.map(r => r.interest.amount));
+  const chosenSections = new Set(chosenTds.map(r => r.section || '—'));
   const toggle = keys => setSel(s => { const n = new Set(s); const all = keys.every(k => n.has(k)); for (const k of keys) { if (all) n.delete(k); else n.add(k); } return n; });
 
-  const filters = <PeriodFilters fy={fy} entity={entity} p={P} note="Tick a section to pay it in full, or open a section and tick single transactions to pay partly — then Submit. The transactions come from the Workings tab." />;
+  const filters = <PeriodFilters fy={fy} entity={entity} p={P} note="Tick a section to pay it in full, or open a section and tick single transactions to pay partly — then Submit TDS challan. Interest on late payments is paid afterwards on its own challan (Submit Interest challan). The transactions come from the Workings tab." />;
   if (!entityId) return <>{filters}<Note tone="info">Choose <b>one company</b> in the Company filter above.</Note>{tasks()}</>;
   if (!m) return <>{filters}{err ? <Note tone="error">{err}</Note> : <Empty>Loading…</Empty>}</>;
   if (!m.live) return <>{filters}<Note tone="info">Challans are paid against the Zoho working, so this works in the <b>Live</b> space only.</Note>{tasks()}</>;
@@ -91,15 +91,18 @@ export default function TdsChallans({ meta, org, params, stamp, onOpenTask, onGo
           sub: <>Paid {amt(intPaid)} · not paid {amt(intOpen)}{accruing && <><br />Unpaid TDS is counted till today, {dt(w.today)}</>}</> },
         { label: 'Paid by challans', value: amt(paidTotal), sub: `${rows.filter(r => r.challan).length} transaction(s)`, color: '#249D98' },
         { label: 'Not paid yet', value: amt(unpaidTotal), sub: `${rows.filter(r => !r.challan).length} transaction(s)`, color: '#D85D70' },
-        { label: 'Selected now', value: amt(chosenTotal), sub: `${chosenTds.length} transaction(s) in ${chosenSections.size} section(s)${chosenInt.length ? ` + interest only of ${chosenInt.length}` : ''}`, color: '#6554C5' },
+        { label: 'Selected now', value: amt(chosenTotal), sub: <>TDS of {chosenTds.length} transaction(s) in {chosenSections.size} section(s){chosenInt.length > 0 && <><br />Interest due of {chosenInt.length}: {amt(chosenIntTotal)}</>}</>, color: '#6554C5' },
       ]} />}
       <Toolbar>
         <Btn kind="ghost" disabled={!rows.some(payable)} onClick={() => setSel(new Set(rows.filter(payable).map(r => r.key)))}>Select all sections (full payment)</Btn>
+        <Btn kind="ghost" disabled={!rows.some(r => r.interest && r.interest.status === 'due')} onClick={() => setSel(new Set(rows.filter(r => r.interest && r.interest.status === 'due').map(r => r.key)))}>Select all interest due</Btn>
         <Btn kind="ghost" disabled={!sel.size} onClick={() => setSel(new Set())}>Clear selection</Btn>
-        {can ? <Btn kind="primary" disabled={!canSubmit} title={chosenTds.length && chosenTotal <= 0 ? 'The selection adds up to no TDS' : ''} onClick={() => { setErr(''); setMsg(''); setForm(true); }}>Submit{chosenTds.length ? ` — ${amt(chosenTotal)}` : ''}{chosenInt.length ? `${chosenTds.length ? ' +' : ' —'} interest of ${chosenInt.length} paid transaction(s)` : ''}</Btn>
-          : <span style={S.muted}>Recording a challan needs the Prepare or File right.</span>}
+        {can ? <>
+          <Btn kind="primary" disabled={!chosenTds.length || chosenTotal <= 0} title={chosenTds.length && chosenTotal <= 0 ? 'The selection adds up to no TDS' : chosenTds.length ? '' : 'Tick transactions whose TDS is not paid'} onClick={() => { setErr(''); setMsg(''); setForm('tds'); }}>Submit TDS challan{chosenTds.length ? ` — ${amt(chosenTotal)}` : ''}</Btn>
+          <Btn kind="primary" disabled={!chosenInt.length} title={chosenInt.length ? '' : 'Tick transactions marked "interest not paid" (their TDS is paid)'} onClick={() => { setErr(''); setMsg(''); setForm('interest'); }} style={chosenInt.length ? { background: '#C58C2B', borderColor: '#C58C2B' } : undefined}>Submit Interest challan{chosenInt.length ? ` — ${amt(chosenIntTotal)}` : ''}</Btn>
+        </> : <span style={S.muted}>Recording a challan needs the Prepare or File right.</span>}
       </Toolbar>
-      <Panel title="Section wise transactions" note={<>Paid transactions cannot be selected again — except to pay their interest when it was left for later. Vendor credits (negative) reduce the TDS of their section. Interest: {pct(INTEREST_RATE)} per month or part of a month from the month of deduction to the month of payment, when TDS is paid after the 7th of the next month (30 April for March); unpaid TDS is counted till today. Hover an interest amount for its working.</>}>
+      <Panel title="Section wise transactions" note={<>TDS and interest are paid on <b>separate challans</b>: <b>Submit TDS challan</b> pays the TDS of the ticked transactions; the late ones then show <b>interest not paid</b> — tick them (or <b>Select all interest due</b>) and use <b>Submit Interest challan</b> with the interest as per the Income Tax portal. Paid transactions cannot be selected again. Vendor credits (negative) reduce the TDS of their section. Interest: {pct(INTEREST_RATE)} per month or part of a month from the month of deduction to the month of payment, when TDS is paid after the 7th of the next month (30 April for March); unpaid TDS is counted till today. Hover an interest amount for its working.</>}>
         <div className="c2-scroll" style={{ overflow: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, color: '#485570' }}>
             <thead><tr>{['', 'Section', 'Transactions', 'TDS Amount', 'Interest %', 'Interest Amount', 'Paid', 'Not paid', 'Selected', ''].map((h, i) => <th key={i} style={{ ...th, textAlign: i >= 3 && i <= 8 ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
@@ -167,8 +170,15 @@ export default function TdsChallans({ meta, org, params, stamp, onOpenTask, onGo
       </Panel>
       <ChallanList list={list} fy={fy} entity={m.entity} canCancel={m.can.cancel} onErr={setErr} onChanged={t => { setMsg(t); loadWorking(); loadList(); }} />
       {tasks()}
-      {form && <SubmitModal meta={meta} fy={fy} per={per} q={q} entity={m.entity} rows={chosen} onClose={() => setForm(false)}
-        onDone={c => { setForm(false); setMsg(`Challan ${c.challan_no} submitted for ${c.transactions} transaction(s)${c.interest_total ? ` with interest ${amt(c.interest_total)}` : ''}. The Workings tab now shows its Challan Amount, Date of Deposit, BSR Code and Challan No. on those transactions.`); loadWorking(); loadList(); }} />}
+      {form && <SubmitModal kind={form} meta={meta} fy={fy} per={per} q={q} entity={m.entity} rows={form === 'interest' ? chosenInt : chosenTds} onClose={() => setForm(false)}
+        onDone={c => {
+          setForm(false);
+          const later = (c.sections || []).filter(s => s.interest_mode === 'later');
+          setMsg(c.kind === 'interest'
+            ? `Interest challan ${c.challan_no} submitted: interest ${amt(c.interest_total)} (as per the Income Tax portal; calculated ${amt(c.interest_calc_total)}) for ${c.transactions} transaction(s).`
+            : `TDS challan ${c.challan_no} submitted for ${c.transactions} transaction(s), TDS ${amt(c.selected_total)}. The Workings tab now shows its Challan Amount, Date of Deposit, BSR Code and Challan No. on those transactions.${later.length ? ` Paid late: interest ${amt(sum(later.map(s => s.interest_calc)))} (calculated) is now "interest not paid" — tick those transactions (or Select all interest due) and use Submit Interest challan.` : ''}`);
+          loadWorking(); loadList();
+        }} />}
     </div>
   );
 
@@ -184,23 +194,30 @@ const empty = { ...S.td, textAlign: 'center', color: C.muted, padding: '1.4rem' 
 const isYmd = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 const twoDp = v => Math.abs(Number(v) * 100 - Math.round(Number(v) * 100)) < 1e-6;
 
-/** Submit → the challan's details, interest as per the Income Tax portal and the copy → Final Submit */
-function SubmitModal({ meta, fy, per, q, entity, rows, onClose, onDone }) {
+/**
+ * Submit → the challan's details and copy → Final Submit. Two kinds, paid separately:
+ *   kind 'tds'      — the TDS of transactions not paid yet; the interest of late ones is shown for information and stays "not paid"
+ *   kind 'interest' — the interest of transactions whose TDS is paid, as the Income Tax portal shows it (default: calculated)
+ */
+function SubmitModal({ kind, meta, fy, per, q, entity, rows, onClose, onDone }) {
+  const isInt = kind === 'interest';
   const [f, setF] = useState({ amount: '', deposit_date: '', bsr_code: '', challan_no: '' });
   const [amountTyped, setAmountTyped] = useState(false);
-  const [ints, setInts] = useState({});                       // section → { mode: 'now' | 'later', amount, typed }
+  const [portal, setPortal] = useState({});                   // section → typed interest (interest challan)
   const [file, setFile] = useState(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const dep = isYmd(f.deposit_date) ? f.deposit_date : '';
+  const minDate = isInt ? rows.reduce((mx, r) => (r.interest.upto > mx ? r.interest.upto : mx), '') : '';
   const bySection = useMemo(() => {
     const g = new Map();
     for (const r of rows) {
       const k = r.section || '—';
-      const x = g.get(k) || { section: k, count: 0, only: 0, tds: 0, items: [] };
-      if (r.challan) { x.only++; x.items.push(r.interest); }                       // interest only: fixed by its TDS challan
+      const x = g.get(k) || { section: k, count: 0, tds: 0, items: [], paidOn: new Set() };
+      x.count++;
+      if (isInt) { x.items.push(r.interest); x.paidOn.add(r.interest.upto); }      // fixed by the TDS challan's Date of Deposit
       else {
-        x.count++; x.tds = sum([x.tds, r.tds]);
+        x.tds = sum([x.tds, r.tds]);
         const i = dep ? interestCalc(r.date, r.tds, dep) : null;
         x.items.push(i && { base: r.tds, from: r.date, due: i.due, upto: dep, basis: 'deposit', months: i.months, rate: i.rate, amount: i.amount, status: i.months ? 'due' : 'none' });
       }
@@ -210,25 +227,18 @@ function SubmitModal({ meta, fy, per, q, entity, rows, onClose, onDone }) {
       const known = x.items.every(Boolean);
       return { ...x, known, calc: known ? sum(x.items.map(i => i.amount)) : null };
     });
-  }, [rows, dep]);
+  }, [rows, dep, isInt]);
   const tdsTotal = sum(bySection.map(s => s.tds));
-  const stateOf = s => {
-    const st = ints[s.section] || {};
-    const fixedNow = s.only > 0;
-    const mode = fixedNow || !(s.calc > 0) ? 'now' : st.mode || 'now';
-    const value = !(s.calc > 0) ? 0 : mode === 'later' ? 0 : st.typed ? st.amount : String(s.calc);
-    return { mode, value, fixedNow };
-  };
-  const interestNow = sum(bySection.map(s => { const v = stateOf(s).value; return Number(v) || 0; }));
-  const known = bySection.every(s => s.known);
-  const autoAmount = sum([tdsTotal, interestNow]);
-  const amountText = amountTyped ? f.amount : known ? String(autoAmount) : '';
+  const calcTotal = bySection.every(s => s.known) ? sum(bySection.map(s => s.calc)) : null;
+  const portalOf = s => (!(s.calc > 0) ? '' : portal[s.section] !== undefined ? portal[s.section] : String(s.calc));
+  const interestTotal = isInt ? sum(bySection.map(s => Number(portalOf(s)) || 0)) : 0;
+  const due = isInt ? interestTotal : tdsTotal;
+  const amountText = amountTyped ? f.amount : String(due);
   const amount = Number(amountText);
-  const diff = amountText !== '' && Number.isFinite(amount) && known ? sum([amount, -autoAmount]) : null;
+  const diff = amountText !== '' && Number.isFinite(amount) ? sum([amount, -due]) : null;
   const set = (k, v) => setF(x => ({ ...x, [k]: v }));
-  const setInt = (sec, patch) => setInts(x => ({ ...x, [sec]: { ...(x[sec] || {}), ...patch } }));
   const today = meta.today_ist || meta.today;
-  const anyInterest = bySection.some(s => s.only > 0) || bySection.some(s => s.calc > 0);
+  const paidOnText = s => { const d = [...s.paidOn].sort(); return d.length ? (d.length === 1 ? dt(d[0]) : `${dt(d[0])} – ${dt(d[d.length - 1])}`) : '—'; };
   const submit = async () => {
     setErr('');
     const miss = [];
@@ -241,71 +251,67 @@ function SubmitModal({ meta, fy, per, q, entity, rows, onClose, onDone }) {
     if (!/^\d{7}$/.test(f.bsr_code.trim())) { setErr('BSR Code must be 7 digits'); return; }
     if (!/^\d{1,5}$/.test(f.challan_no.trim())) { setErr('Challan No. (challan serial number) must be up to 5 digits'); return; }
     const interest = {};
-    for (const s of bySection) {
-      const st = stateOf(s);
-      if (st.mode === 'now' && s.calc > 0) {
-        const v = Number(st.value);
-        if (st.value === '' || !Number.isFinite(v) || v < 0) { setErr(`${s.section}: enter the interest as per the Income Tax portal (₹0 or more), or choose "Later"`); return; }
+    if (isInt) {
+      if (minDate && f.deposit_date < minDate) { setErr(`The interest challan cannot be dated before the TDS was paid (${dt(minDate)})`); return; }
+      for (const s of bySection) {
+        if (!(s.calc > 0)) continue;
+        const raw = portalOf(s), v = Number(raw);
+        if (raw === '' || !Number.isFinite(v) || v < 0) { setErr(`${s.section}: enter the interest as per the Income Tax portal (₹0 or more)`); return; }
         if (!twoDp(v)) { setErr(`${s.section}: the interest can have at most 2 decimals`); return; }
         interest[s.section] = { mode: 'now', amount: v };
-      } else interest[s.section] = { mode: st.mode, amount: 0 };
+      }
     }
     setBusy(true);
     try {
       const form = new FormData();
       form.append('entity_id', entity.id); form.append('kind', 'challan'); form.append('file', file);
       const up = await api.uploadFile(form);
-      const { challan } = await api.tdswChallan({ ...q, keys: rows.map(r => r.key), amount, deposit_date: f.deposit_date, bsr_code: f.bsr_code.trim(), challan_no: f.challan_no.trim(), file_id: up.file.id, interest });
+      const { challan } = await api.tdswChallan({ ...q, kind, keys: rows.map(r => r.key), amount, deposit_date: f.deposit_date, bsr_code: f.bsr_code.trim(), challan_no: f.challan_no.trim(), file_id: up.file.id, ...(isInt ? { interest } : {}) });
       onDone(challan);
     } catch (e) { setErr(errMsg(e)); setBusy(false); }
   };
+  const heads = isInt ? ['Section', 'Transactions', 'TDS paid on', 'Interest calculated', 'Interest as per Income Tax portal'] : ['Section', 'Transactions', 'TDS Amount', 'Interest at this Date of Deposit (separate challan)'];
   return (
-    <Modal title={`Challan · ${entity.short_code} · FY ${fy}`} onClose={busy ? () => {} : onClose} width={920}>
-      <p style={{ ...S.muted, marginTop: 0 }}>{periodText(per)} — {rows.length} transaction(s) selected{bySection.some(s => s.only) ? ` (${sum(bySection.map(s => s.only))} of them only for their interest — their TDS is already paid)` : ''}:</p>
+    <Modal title={`${isInt ? 'Interest challan' : 'TDS challan'} · ${entity.short_code} · FY ${fy}`} onClose={busy ? () => {} : onClose} width={isInt ? 900 : 780}>
+      <p style={{ ...S.muted, marginTop: 0 }}>{periodText(per)} — {isInt ? `interest of ${rows.length} transaction(s) whose TDS is paid` : `TDS of ${rows.length} transaction(s)`}:</p>
       <div className="c2-scroll" style={{ overflow: 'auto', marginBottom: 10 }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-          <thead><tr>{['Section', 'Transactions', 'TDS Amount', 'Interest calculated', 'Interest as per Income Tax portal', 'Interest paid'].map((h, i) => <th key={h} style={{ ...th, textAlign: i >= 2 && i <= 4 ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
+          <thead><tr>{heads.map((h, i) => <th key={h} style={{ ...th, textAlign: i >= 2 && (isInt ? i >= 3 : true) ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
           <tbody>
-            {bySection.map(s => {
-              const st = stateOf(s);
-              const off = !(s.calc > 0);
-              return (
-                <tr key={s.section}>
-                  <td style={td}><b>{s.section}</b></td>
-                  <td style={td}>{s.count}{s.only > 0 && <small style={{ display: 'block', color: C.muted }}>+ {s.only} interest only</small>}</td>
-                  <td style={{ ...td, ...S.num }}>{amt(s.tds)}</td>
-                  <td style={{ ...td, ...S.num }}>{s.known ? <HoverTip tip={<InterestGroupTip items={s.items} title={`Interest working — ${s.section}${dep ? `, deposit on ${dt(dep)}` : ''}`} />} width={460}>{s.calc ? amt(s.calc) : '₹0'}</HoverTip> : <span style={{ color: C.muted, fontSize: 12 }}>enter the Date of Deposit</span>}</td>
-                  <td style={{ ...td, textAlign: 'right' }}>
-                    <input type="number" min="0" step="0.01" aria-label={`Interest for ${s.section} as per the Income Tax portal`} disabled={off || st.mode === 'later'} value={off ? '' : st.mode === 'later' ? '' : st.value}
-                      placeholder={off ? (s.known ? 'no interest' : '—') : 'later'} onChange={e => setInt(s.section, { amount: e.target.value, typed: true })} style={{ ...S.input, width: 130, textAlign: 'right' }} />
-                    {!off && st.mode === 'now' && st.value !== '' && Math.abs(Number(st.value) - s.calc) > 0.004 && <small style={{ display: 'block', color: Number(st.value) < s.calc ? '#947029' : C.red }}>{Number(st.value) < s.calc ? `${amt(sum([s.calc, -Number(st.value)]))} less than calculated` : `${amt(sum([Number(st.value), -s.calc]))} more than calculated`}</small>}
-                  </td>
-                  <td style={td}>
-                    <select aria-label={`When the interest of ${s.section} is paid`} disabled={off || st.fixedNow} value={st.mode} onChange={e => setInt(s.section, { mode: e.target.value })} style={{ ...S.input, width: 190 }}>
-                      <option value="now">On this challan</option>
-                      <option value="later">Later, on a separate challan</option>
-                    </select>
-                  </td>
-                </tr>
-              );
-            })}
+            {bySection.map(s => (
+              <tr key={s.section}>
+                <td style={td}><b>{s.section}</b></td>
+                <td style={td}>{s.count}</td>
+                {isInt ? <td style={{ ...td, whiteSpace: 'nowrap' }}>{paidOnText(s)}</td> : <td style={{ ...td, ...S.num }}>{amt(s.tds)}</td>}
+                <td style={{ ...td, ...S.num }}>{s.known ? <HoverTip tip={<InterestGroupTip items={s.items} title={`Interest working — ${s.section}`} />} width={460}>{s.calc ? amt(s.calc) : '₹0'}</HoverTip> : <span style={{ color: C.muted, fontSize: 12 }}>enter the Date of Deposit</span>}</td>
+                {isInt && <td style={{ ...td, textAlign: 'right' }}>
+                  <input type="number" min="0" step="0.01" aria-label={`Interest for ${s.section} as per the Income Tax portal`} disabled={!(s.calc > 0)} value={portalOf(s)} placeholder={s.calc > 0 ? '' : 'no interest'}
+                    onChange={e => { const v = e.target.value; setPortal(x => ({ ...x, [s.section]: v })); }} style={{ ...S.input, width: 140, textAlign: 'right' }} />
+                  {s.calc > 0 && portalOf(s) !== '' && Math.abs(Number(portalOf(s)) - s.calc) > 0.004 && <small style={{ display: 'block', color: Number(portalOf(s)) < s.calc ? '#947029' : C.red }}>{Number(portalOf(s)) < s.calc ? `${amt(sum([s.calc, -Number(portalOf(s))]))} less than calculated` : `${amt(sum([Number(portalOf(s)), -s.calc]))} more than calculated`}</small>}
+                </td>}
+              </tr>
+            ))}
             <tr style={{ fontWeight: 700, background: '#F8F9FD' }}>
-              <td style={td}>Total</td><td style={td}>{rows.length}</td><td style={{ ...td, ...S.num }}>{amt(tdsTotal)}</td>
-              <td style={{ ...td, ...S.num }}>{known ? amt(sum(bySection.map(s => s.calc))) : '—'}</td><td style={{ ...td, ...S.num }}>{known ? amt(interestNow) : '—'}</td><td style={td} />
+              <td style={td}>Total</td><td style={td}>{rows.length}</td>
+              {isInt ? <td style={td} /> : <td style={{ ...td, ...S.num }}>{amt(tdsTotal)}</td>}
+              <td style={{ ...td, ...S.num }}>{calcTotal === null ? '—' : amt(calcTotal)}</td>
+              {isInt && <td style={{ ...td, ...S.num }}>{amt(interestTotal)}</td>}
             </tr>
           </tbody>
         </table>
       </div>
-      {anyInterest || !dep ? <p style={{ ...S.small, marginTop: 0 }}>Interest is {pct(INTEREST_RATE)} per month or part of a month, from the month of deduction to the month of deposit, when the TDS is deposited after the 7th of the next month (30 April for March). Enter the interest <b>as the Income Tax portal shows it</b> (it is sometimes lower than calculated) — or choose <b>Later</b> to pay it on a separate challan; those transactions can then be ticked again to pay just their interest.</p> : null}
+      <p style={{ ...S.small, marginTop: 0 }}>{isInt
+        ? <>Interest is {pct(INTEREST_RATE)} per month or part of a month, from the month of deduction to the month the TDS was paid (30 April is the due date for March). Enter the interest <b>as the Income Tax portal shows it</b> — it is sometimes lower than calculated. This challan pays only interest.</>
+        : <>This challan pays only the <b>TDS</b>. If it is deposited after the 7th of the next month (30 April for March), the interest shown above is left <b>not paid</b> on those transactions — pay it afterwards with <b>Submit Interest challan</b>.</>}</p>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12, background: '#FAFBFE', border: '1px solid #EDF0F6', borderRadius: 12, padding: 14 }}>
-        <label><span style={S.label}>Date of Deposit *</span><input type="date" max={today} value={f.deposit_date} onChange={e => set('deposit_date', e.target.value)} style={S.input} /></label>
-        <label><span style={S.label}>Challan Amount (₹) *</span><input type="number" min="0" step="0.01" value={amountText} placeholder={known ? '' : 'enter the Date of Deposit first'} onChange={e => { setAmountTyped(true); set('amount', e.target.value); }} style={S.input} /></label>
+        <label><span style={S.label}>Date of Deposit *</span><input type="date" min={minDate || undefined} max={today} value={f.deposit_date} onChange={e => set('deposit_date', e.target.value)} style={S.input} /></label>
+        <label><span style={S.label}>Challan Amount (₹) *</span><input type="number" min="0" step="0.01" value={amountText} onChange={e => { setAmountTyped(true); set('amount', e.target.value); }} style={S.input} /></label>
         <label><span style={S.label}>BSR Code *</span><input inputMode="numeric" maxLength={7} placeholder="7 digits" value={f.bsr_code} onChange={e => set('bsr_code', e.target.value.replace(/\D/g, ''))} style={S.input} /></label>
         <label><span style={S.label}>Challan No. *</span><input inputMode="numeric" maxLength={5} placeholder="Challan serial no." value={f.challan_no} onChange={e => set('challan_no', e.target.value.replace(/\D/g, ''))} style={S.input} /></label>
         <label style={{ gridColumn: '1 / -1' }}><span style={S.label}>Challan Attachment *</span><input type="file" accept=".pdf,.png,.jpg,.jpeg" aria-label="Challan Attachment" onChange={e => setFile(e.target.files[0] || null)} style={{ fontSize: 13 }} /></label>
       </div>
-      {known && <p style={{ ...S.small, marginBottom: 0 }}>TDS {amt(tdsTotal)} + interest {amt(interestNow)} = <b>{amt(autoAmount)}</b>{amountTyped && <> · <button type="button" onClick={() => { setAmountTyped(false); set('amount', ''); }} style={{ background: 'none', border: 0, padding: 0, color: C.lav, cursor: 'pointer', textDecoration: 'underline', fontSize: 'inherit' }}>use this as the Challan Amount</button></>}</p>}
-      {diff !== null && diff !== 0 && <p style={{ ...S.small, color: diff < 0 ? C.red : C.muted }}>{diff > 0 ? `The challan is ${amt(diff)} more than the TDS + interest (late fee / other).` : `The challan is ${amt(-diff)} less than the TDS + interest — allowed only for rounding (up to ₹1 per section for TDS and ₹1 for interest).`}</p>}
+      {amountTyped && amountText !== String(due) && <p style={{ ...S.small, marginBottom: 0 }}><button type="button" onClick={() => { setAmountTyped(false); set('amount', ''); }} style={{ background: 'none', border: 0, padding: 0, color: C.lav, cursor: 'pointer', textDecoration: 'underline', fontSize: 'inherit' }}>Use {amt(due)} ({isInt ? 'the interest' : 'the TDS'}) as the Challan Amount</button></p>}
+      {diff !== null && diff !== 0 && <p style={{ ...S.small, color: diff < 0 ? C.red : C.muted }}>{diff > 0 ? `The challan is ${amt(diff)} more than the ${isInt ? 'interest' : 'TDS'} selected (late fee / other).` : `The challan is ${amt(-diff)} less than the ${isInt ? 'interest' : 'TDS'} selected — allowed only for rounding (up to ₹1 per section).`}</p>}
       {err && <Note tone="error" style={{ marginTop: 10 }}>{err}</Note>}
       <div style={{ ...S.row, marginTop: 12 }}>
         <Btn kind="primary" disabled={busy} onClick={submit}>{busy ? 'Submitting…' : 'Final Submit'}</Btn>
@@ -337,11 +343,11 @@ function ChallanList({ list, fy, entity, canCancel, onErr, onChanged }) {
             <thead><tr>{['Date of Deposit', 'Challan No.', 'BSR Code', 'Challan Amount', 'TDS paid', 'Interest paid', 'Difference', 'Sections', 'Transactions', 'Months', 'Challan', 'Submitted by', ''].map((h, i) => <th key={h || i} style={{ ...th, textAlign: i >= 3 && i <= 6 ? 'right' : 'left' }}>{h}</th>)}</tr></thead>
             <tbody>{list.map(c => (
               <tr key={c.id} style={{ color: c.status === 'cancelled' ? C.muted : undefined, textDecoration: c.status === 'cancelled' ? 'line-through' : undefined }}>
-                <td style={{ ...td, whiteSpace: 'nowrap' }}>{dt(c.deposit_date)}</td><td style={td}><b>{c.challan_no}</b>{c.interest_only && <> <Badge tone="amber">Interest only</Badge></>}</td><td style={td}>{c.bsr_code}</td>
+                <td style={{ ...td, whiteSpace: 'nowrap' }}>{dt(c.deposit_date)}</td><td style={td}><b>{c.challan_no}</b>{" "}{(c.kind || (c.interest_only ? 'interest' : 'tds')) === 'interest' ? <Badge tone="amber">Interest</Badge> : c.kind === 'tds_and_interest' ? <Badge>TDS + interest</Badge> : <Badge>TDS</Badge>}</td><td style={td}>{c.bsr_code}</td>
                 <td style={{ ...td, ...S.num }}>{amt(c.amount)}</td><td style={{ ...td, ...S.num }}>{amt(c.selected_total)}</td>
                 <td style={{ ...td, ...S.num }}>{c.interest_total === undefined ? '—' : <HoverTip tip={intTip(c)} width={420}>{c.interest_total ? amt(c.interest_total) : '₹0'}</HoverTip>}</td>
                 <td style={{ ...td, ...S.num }}>{c.difference ? amt(c.difference) : '—'}</td>
-                <td style={td}>{c.sections.map(s => `${s.section} ${amt(s.tds)}${s.interest ? ` + int. ${amt(s.interest)}` : ''}`).join(', ')}</td><td style={td}>{c.transactions}</td><td style={td}>{c.months.map(monthName).join(', ')}</td>
+                <td style={td}>{c.sections.map(s => (s.count ? `${s.section} ${amt(s.tds)}${s.interest ? ` + int. ${amt(s.interest)}` : ''}` : `${s.section} interest ${amt(s.interest || 0)}`)).join(', ')}</td><td style={td}>{c.transactions}</td><td style={td}>{c.months.map(monthName).join(', ')}</td>
                 <td style={{ ...td, textDecoration: 'none' }}>{c.file ? <Btn small kind="ghost" onClick={() => openFile(c.file.id).catch(e => onErr(errMsg(e)))}>Open</Btn> : '—'}</td>
                 <td style={{ ...td, whiteSpace: 'nowrap' }}>{c.created_by}<small style={{ display: 'block', color: C.muted }}>{dtm(c.created_at)}</small></td>
                 <td style={{ ...td, textDecoration: 'none' }}>{c.status === 'cancelled' ? <span title={`${c.cancel_reason} — ${c.cancelled_by}, ${dtm(c.cancelled_at)}`}><Badge tone="grey">Cancelled</Badge></span> : canCancel ? <Btn small kind="danger" onClick={() => cancel(c)}>Cancel</Btn> : null}</td>

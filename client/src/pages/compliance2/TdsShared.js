@@ -111,8 +111,8 @@ export function InterestTip({ i, challan }) {
         <span>Interest = {amt(i.base)} × {pct(i.rate)} = <b>{amt(i.amount)}</b></span>
       </> : <span>{i.basis === 'deposit' ? 'Paid in time — no interest.' : `Not late yet — no interest if paid by ${dt(i.due)}.`}</span>}
       {i.status === 'paid' && <span style={{ color: '#9BE3C8' }}>Interest paid as per the Income Tax portal: <b>{amt(i.paid)}</b> on challan {i.paid_on.challan_no} ({dt(i.paid_on.deposit_date)}){Math.abs(i.paid - i.amount) > 0.004 ? ` — calculated ${amt(i.amount)}` : ''}</span>}
-      {i.status === 'due' && <span style={{ color: '#FFC9D1' }}>Interest not paid yet — tick this transaction to pay its interest on a challan.</span>}
-      {i.status === 'accruing' && <span style={{ color: '#FFE2A8' }}>It grows by {pct(INTEREST_RATE)} of the TDS each month until the TDS is paid.</span>}
+      {i.status === 'due' && <span style={{ color: '#FFC9D1' }}>Interest not paid yet — tick this transaction and use Submit Interest challan.</span>}
+      {i.status === 'accruing' && <span style={{ color: '#FFE2A8' }}>It grows by {pct(INTEREST_RATE)} of the TDS each month until the TDS is paid; the interest is then paid on its own challan.</span>}
     </span>
   );
 }

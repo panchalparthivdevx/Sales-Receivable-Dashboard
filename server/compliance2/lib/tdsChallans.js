@@ -12,6 +12,9 @@
  * 30 April). Paid after that, interest is 1.5% per month or part of a month from the month of deduction to the month of payment, both
  * counted in full — deducted in April and paid on 8 June = April, May, June = 3 months = 4.5%. The date of deduction is the working's
  * date (the date Zoho booked the document, which its TDS ledger follows). Unpaid TDS counts interest up to today.
+ *   The team pays TDS and interest on SEPARATE challans (input.kind): a 'tds' challan pays only the TDS — the interest of its late
+ *   transactions stays due — and an 'interest' challan pays only the interest of transactions whose TDS is already paid. Without a kind
+ *   (older clients) one challan may carry both, as below.
  *   On a challan, each section's interest is entered as the Income Tax portal shows it (the calculated figure is the default; the portal
  *   is sometimes lower) and it is spread over that section's transactions in proportion to their calculated interest. Or the interest is
  *   left "to be paid later": the transactions stay "interest due" and a later challan can pay just their interest (interest-only rows,
@@ -115,6 +118,7 @@ function spread(total, weights) {
  */
 function create(doc, input, { rows, entityId, actor, today }) {
   const errors = [];
+  const kind = input.kind === 'tds' || input.kind === 'interest' ? input.kind : '';   // '' = older clients: TDS and interest together
   const keys = Array.isArray(input.keys) ? [...new Set(input.keys.map(String))] : [];
   if (!keys.length) throw U.httpError(400, 'Select at least one section or transaction to pay');
   if (keys.length > MAX_ROWS) throw U.httpError(400, `At most ${MAX_ROWS} transactions on one challan`);
@@ -133,6 +137,8 @@ function create(doc, input, { rows, entityId, actor, today }) {
     const c = paid.get(taken[0]).challan;
     throw U.httpError(409, `${taken.length} selected transaction(s) are already paid by challan ${c.challan_no} (BSR ${c.bsr_code}, ${c.deposit_date})${taken.length === keys.length && !tdsRows.length ? ' with their interest' : ''} — they cannot be paid twice`);
   }
+  if (kind === 'tds' && intRows.length) throw U.httpError(400, `The TDS of ${intRows.length} selected transaction(s) is already paid — pay their interest with "Submit Interest challan"`);
+  if (kind === 'interest' && tdsRows.length) throw U.httpError(400, `The TDS of ${tdsRows.length} selected transaction(s) is not paid yet — submit their TDS challan first (their interest is worked out from its Date of Deposit)`);
   const tdsTotal = r2(tdsRows.reduce((s, r) => s + r.tds, 0));
   if (tdsRows.length && tdsTotal <= 0) throw U.httpError(400, 'The selected transactions add up to no TDS (vendor credits cancel the bills) — select the bills to pay');
 
@@ -164,7 +170,7 @@ function create(doc, input, { rows, entityId, actor, today }) {
   for (const [section, list] of [...U.groupBy(lines, x => x.r.section || '—')].sort((a, b) => a[0].localeCompare(b[0]))) {
     const calc = r2(list.reduce((s, x) => s + x.i.amount, 0));
     const g = given[section] && typeof given[section] === 'object' ? given[section] : {};
-    let mode = g.mode === 'later' ? 'later' : 'now';
+    let mode = kind === 'tds' ? 'later' : kind === 'interest' ? 'now' : g.mode === 'later' ? 'later' : 'now';
     let paidInt = 0;
     if (calc <= 0) mode = 'now';                                     // nothing to pay (in time, or credits cancel it)
     else if (mode === 'later') {
@@ -198,6 +204,7 @@ function create(doc, input, { rows, entityId, actor, today }) {
     amount: r2(amount), deposit_date: deposit, bsr_code: bsr, challan_no: no, file_id: fileId,
     selected_total: tdsTotal, interest_total: interestTotal, interest_calc_total: r2(sections.reduce((s, x) => s + x.interest_calc, 0)),
     difference: r2(amount - due), sections, interest_only: !tdsRows.length,
+    kind: kind || (!tdsRows.length ? 'interest' : interestTotal ? 'tds_and_interest' : 'tds'),
     rows: lines.map(x => ({ key: x.r.key, date: x.r.date, section: x.r.section, type: x.r.type, number: x.r.number, vendor_name: x.r.vendor_name, pan: x.r.pan,
       tds: x.only ? 0 : x.tds, ...(x.only ? { interest_only: true, tds_challan_id: paid.get(x.r.key).challan.id } : {}),
       interest_calc: x.i.amount, interest_months: x.i.months, interest_rate: x.i.rate, interest: x.interest, interest_paid: x.settles })),
