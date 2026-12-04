@@ -20,6 +20,7 @@ import FoldersTab from './compliance2/FoldersTab';
 import MastersTab from './compliance2/MastersTab';
 import RulesTab from './compliance2/RulesTab';
 import SettingsTab from './compliance2/SettingsTab';
+import DocumentsTab from './compliance2/DocumentsTab';
 import TaskDrawer from './compliance2/TaskDrawer';
 
 // ─── Compliance Dashboard Vr.2.0 ──────────────────────────────────────────────
@@ -31,7 +32,7 @@ import TaskDrawer from './compliance2/TaskDrawer';
 const TABS = [
   ['overview', 'Overview', true], ['reports', 'Reports'], ['register', 'Compliance register', true], ['calendar', 'Calendar', true], ['gst', 'GST workspace', true],
   ['tds', 'TDS', true], ['payroll', 'Provident Fund & PT', true], ['imports', 'Payroll imports'], ['taxaudit', 'Tax audit'], ['updates', 'Compliance Updates'],
-  ['coverage', 'Coverage & rules'], ['masters', 'Companies & GSTINs'], ['evidence', 'Evidence vault'], ['folders', 'Document Folders'], ['team', 'Team & approvals', true], ['prompt', 'Claude build prompt'], ['settings', 'Settings & audit'],
+  ['coverage', 'Coverage & rules'], ['masters', 'Companies & GSTINs'], ['evidence', 'Evidence vault'], ['folders', 'Document Folders'], ['team', 'Team & approvals', true], ['prompt', 'Claude build prompt'], ['settings', 'Settings & audit'], ['documents', 'Documents'],
 ];
 const OLD = { approvals: 'team', workload: 'team', rules: 'coverage' };          // tab ids saved by the previous layout
 // the TDS tab shows (and applies) only these filters; the financial year is compulsory there
@@ -141,6 +142,7 @@ export default function Compliance2() {
         </>}
         {tab === 'prompt' && <PromptTab meta={meta} />}
         {tab === 'settings' && <SettingsTab meta={meta} org={org} users={users} onChanged={changed} />}
+        {tab === 'documents' && <DocumentsTab meta={meta} stamp={stamp} />}
         <div style={{ color: '#8993A4', fontSize: 11, marginTop: 18 }}>Designed for multi-company, multi-GSTIN operations · India / Asia–Kolkata · Compliance Dashboard Vr.2.0</div>
       </div>
       {openTask && <TaskDrawer id={openTask} meta={meta} users={users} onClose={() => setOpenTask(null)} onChanged={changed} />}

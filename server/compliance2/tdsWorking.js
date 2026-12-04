@@ -161,6 +161,7 @@ function mount(router, h) {
         summary: `${e.short_code}: challan ${x.challan_no} (BSR ${x.bsr_code}, ${x.deposit_date}) ₹${x.amount} for ${x.rows.length} transaction(s), TDS ₹${x.selected_total} — ${x.sections.map(s => `${s.section} ₹${s.tds}`).join(', ')}`.slice(0, 600) });
       return x;
     });
+    h.autoCopyFiles?.(sp, [c.file_id]);                               // the challan copy goes to its OneDrive folder
     res.json({ challan: { ...c, rows: undefined, transactions: c.rows.length } });
   }));
 

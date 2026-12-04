@@ -69,6 +69,8 @@ export const api = {
   setBase: url => post('/onedrive/base', { url }),
   disconnectOneDrive: () => post('/onedrive/disconnect', {}),
   docToOneDrive: (id, version) => post(`/documents/${id}/onedrive`, { version }, { timeout: 300000 }),
+  // Documents tab — the index of every document (server: index.js documentsIndex)
+  docIndex: () => get('/documents-index'), docIndexCopy: () => post('/documents-index/copy', {}, { timeout: 300000 }),
   // Workspace — server/compliance2/workspace.js
   ws: () => get('/ws/meta'), prompt: () => get('/ws/prompt'), savePrompt: form => axios.put(`${B}/ws/prompt`, form, cfg()).then(d),
   uploadFile: (form, onUploadProgress) => post('/files', form, { timeout: 300000, onUploadProgress }), files: params => get('/files', params), fileUrl: id => post(`/files/${id}/link-url`, {}),

@@ -3,6 +3,15 @@
  *
  *   Finance & Compliance / <Company legal name> / FY 2026-27 / <category> / <registration> / <period> / <document type>
  *
+ * Extended on 4 Dec 2026 at the user's request ("in your way"), for every document the module keeps:
+ *   • the top folder can be the chosen OneDrive folder itself (provision: settings.root_mode 'base') and a company folder the
+ *     user already made there is linked to its entity (e.g. "DevX Group Documents / DevX");
+ *   • <Company> / 00_Company_Documents / 01_Registrations / <TYPE_number> — certificates and letters of each registration
+ *     (not per year), 02_Incorporation_and_Constitution, 03_Licences_and_Approvals;
+ *   • FY categories 10_Income_Tax … 16_Internal_Controls for the module's other categories (sub-folders made as documents arrive);
+ *   • routeFile(): where an evidence file goes (registration certificate, TDS challan from TDS → Returns and Challans, payment
+ *     register, reconciliation, payroll import, tax-audit payment).
+ *
  * Categories (inside every financial year): 01_Financials … 09_Notices_and_Correspondence, exactly as approved. GST has a
  * folder per GSTIN (State_GSTIN), TDS per TAN, PF per establishment code, ESIC per employer code, PT per state and
  * registration. Payment / challan folders are created only when a real payment document is uploaded. Consolidated
@@ -24,7 +33,11 @@ const ROOT_NAME = 'Finance & Compliance';
 const CATS = {
   financials: '01_Financials', gst: '02_GST', tds: '03_TDS', pf: '04_Provident_Fund', esic: '05_ESIC', pt: '06_Professional_Tax',
   other_pay: '07_Other_Payment_Advice', register: '08_Compliance_Register', notices: '09_Notices_and_Correspondence',
+  income_tax: '10_Income_Tax', roc: '11_ROC_and_LLP', sebi: '12_SEBI_and_Exchange', fema: '13_FEMA_and_RBI', state: '14_State_Laws_and_Licences',
+  labour: '15_Labour_and_Payroll', internal: '16_Internal_Controls',
 };
+const MORE_CATS = ['income_tax', 'roc', 'sebi', 'fema', 'state', 'labour', 'internal'];
+const COMPANY_DOCS = { root: '00_Company_Documents', regs: '01_Registrations', constitution: '02_Incorporation_and_Constitution', licences: '03_Licences_and_Approvals' };
 const GST_DOCS = ['01_GSTR-1', '02_GSTR-1A', '03_GSTR-2B', '04_GSTR-3B', '05_GST_Payments', '06_Supporting_Documents'];
 const FIN_DOCS = ['01_Source_Data', '02_Workings', '03_Review_Drafts', '04_Final_Approved', '05_Signed_and_Audit_Reports'];
 const FIN_PERIODS = [['monthly', '01_Monthly'], ['quarterly', '02_Quarterly'], ['half_yearly', '03_Half_Yearly'], ['annual', '04_Annual']];
@@ -51,6 +64,8 @@ function periodName(p) {
   if (p.kind === 'year') return `FY_${p.fy}`;
   return safeName(p.label || p.key);
 }
+/** A registration's folder among the company documents: GST_Gujarat_24AAHCD…, TAN_AHMD…, PF_…, PT_Maharashtra_PTRC_… */
+const regDocFolder = r => (GST_REG_TYPES.includes(r.type) ? `GST_${stateName(r.state)}_${r.number}` : ['PT_PTRC', 'PT_PTEC'].includes(r.type) ? `PT_${stateName(r.state)}_${r.type.slice(3)}_${r.number}` : `${r.type}_${r.number}`);
 const regFolder = r => (GST_REG_TYPES.includes(r.type) ? `${stateName(r.state)}_${r.number}` : r.type === 'PT_PTEC' ? `Entity_Enrolment_${r.number}` : r.type === 'PT_PTRC' ? `Employer_Deduction_${r.number}` : r.number);
 
 // ── Plan ──────────────────────────────────────────────────────────────────────
@@ -58,7 +73,7 @@ const regFolder = r => (GST_REG_TYPES.includes(r.type) ? `${stateName(r.state)}_
  * Folders that should exist. opts: { fys, entityIds, trigger: 'saved' | 'approved', live }.
  * Returns { nodes: [{ key, parent, name, kind, entity_id }], pending: [{ key?, entity_id, text }] } — parents before children.
  */
-function plan(org, { fys = [], entityIds, trigger = 'saved', live = true } = {}) {
+function plan(org, { fys = [], entityIds, trigger = 'saved', live = true, hold = null } = {}) {
   const nodes = [{ key: 'ROOT', parent: null, name: ROOT_NAME, kind: 'root' }];
   const pending = [];
   const add = (key, parent, name, kind, entity_id, extra) => { nodes.push({ key, parent, name: safeName(name), kind, entity_id, ...(extra || {}) }); return key; };
@@ -72,7 +87,15 @@ function plan(org, { fys = [], entityIds, trigger = 'saved', live = true } = {})
   for (const e of org.entities) {
     if (entityIds && !entityIds.includes(e.id)) continue;
     if (!ok(e)) { if (e.status !== 'inactive') pending.push({ entity_id: e.id, text: `${e.legal_name}: not approved yet — folders are created on approval (setting)` }); continue; }
+    // company folders found in OneDrive wait for a person: link one to this company, or mark them "not a company folder"
+    if (hold && hold.has(e.id)) { pending.push({ entity_id: e.id, text: `${e.legal_name}: link its company folder (found in OneDrive) — or mark the found folders "not a company folder" to let a new one be made` }); continue; }
     const E = add(`E:${e.id}`, 'ROOT', e.legal_name, 'company', e.id, { label: e.legal_name });
+    // 00 company documents (not per year): one folder per registration for its certificates / letters
+    const CD = add(`${E}|DOCS`, E, COMPANY_DOCS.root, 'folder', e.id);
+    const RG = add(`${CD}|REGS`, CD, COMPANY_DOCS.regs, 'folder', e.id);
+    for (const r of org.registrations.filter(x => x.entity_id === e.id && ok(x))) add(`${RG}|R:${r.id}`, RG, regDocFolder(r), 'registration', e.id);
+    add(`${CD}|CONST`, CD, COMPANY_DOCS.constitution, 'folder', e.id);
+    add(`${CD}|LIC`, CD, COMPANY_DOCS.licences, 'folder', e.id);
     for (const fy of fys) {
       const { start, end } = U.fyBounds(fy);
       const F = add(`${E}|FY:${fy}`, E, fyName(fy), 'fy', e.id);
@@ -132,6 +155,7 @@ function plan(org, { fys = [], entityIds, trigger = 'saved', live = true } = {})
       for (const p of months) { const P = add(`${op}|P:${p.key}`, op, periodName(p), 'period', e.id); for (const d of OTHER_PAY) add(`${P}|D:${d}`, P, d, 'doc', e.id); }
       cat('register');
       cat('notices');
+      for (const c of MORE_CATS) cat(c);                                  // their sub-folders are made as documents arrive
     }
     for (const r of org.registrations.filter(x => x.entity_id === e.id && x.status !== 'inactive' && !ok(x))) pending.push({ entity_id: e.id, text: `${e.short_code} ${r.type} ${r.number}: not approved yet — its folders follow approval` });
   }
@@ -139,7 +163,8 @@ function plan(org, { fys = [], entityIds, trigger = 'saved', live = true } = {})
 }
 
 // ── Where a document goes ─────────────────────────────────────────────────────
-const CAT_OF = { GST: 'gst', 'TDS/TCS': 'tds', 'Provident Fund': 'pf', ESIC: 'esic', 'Professional Tax': 'pt', 'Notices & Litigation': 'notices' };
+const CAT_OF = { GST: 'gst', 'TDS/TCS': 'tds', 'Provident Fund': 'pf', ESIC: 'esic', 'Professional Tax': 'pt', 'Notices & Litigation': 'notices',
+  'Income Tax': 'income_tax', 'ROC/LLP': 'roc', 'SEBI/Exchange': 'sebi', 'FEMA/RBI': 'fema', 'State & Licences': 'state', 'Labour & Payroll': 'labour', 'Internal Controls': 'internal' };
 const TOKEN = { gst: 'GST', tds: 'TDS', pf: 'PF', esic: 'ESIC', pt: 'PT' };
 const compact = s => String(s || '').replace(/[^A-Za-z0-9]/g, '');
 
@@ -211,6 +236,13 @@ function route({ task, doc, version, entity, registration, event }) {
   } else if (c === 'notices') {
     const label = event ? `${event.event_date}_${event.reference || event.title || event.type}` : `${task.period_start}_${task.rule_name}`;
     push(`${C}|V:${task.event_id || task.id}`, label);
+  } else {
+    // 10–16: <form / obligation> / <period> (registration-specific ones under the registration first)
+    let parent = C;
+    if (registration) parent = push(`${C}|R:${registration.id}`, regFolder(registration));
+    const K = push(`${parent}|K:${compact(task.form) || task.rule_id}`, task.form || task.rule_name);
+    const p = taskPeriod(task, registration);
+    push(`${K}|P:${p.key}`, periodName(p));
   }
   return { keys: chain, category_key: C, fy_key: F, file_name: fileName({ task, doc, version, entity, registration, c }) };
 }
@@ -231,4 +263,98 @@ function fileName({ task, doc, version, entity, registration, c }) {
   return safeName(`${parts.join('_')}.${ext}`, 200);
 }
 
-module.exports = { ROOT_NAME, CATS, GST_DOCS, FIN_DOCS, OTHER_PAY, TDS_PARTS, safeName, stateName, periodName, regFolder, plan, route, fileName, taskPeriod };
+// ── Where an evidence file goes (files kept outside tasks) ────────────────────
+const SECTION_CAT = { GST: 'gst', 'Provident Fund': 'pf', ESIC: 'esic', 'Professional Tax': 'pt', 'Income Tax': 'income_tax', 'ROC / LLP': 'roc', 'SEBI / exchange': 'sebi', 'FEMA / RBI': 'fema', 'Other statutory': 'other_pay', TDS: 'tds' };
+const SLOT_LABEL = { gst_certificate: 'GSTCertificate', tan_letter: 'TANLetter', pf_letter: 'PFLetter', esic_letter: 'ESICLetter', prc_letter: 'PRCLetter', pec_letter: 'PECLetter' };
+const MODULE_LABEL = { registration: 'Registration certificate / letter', tdsw_challan: 'TDS challan (Returns and Challans)', tds_challan: 'TDS challan (section-wise register)', payment: 'Payment register', recon: 'Reconciliation', import_batch: 'Payroll import', taxaudit_payment: 'Tax-audit payment' };
+const isYm = s => /^\d{4}-\d{2}$/.test(String(s || ''));
+const monthOf = ym => DE.monthPeriod(+String(ym).slice(0, 4), +String(ym).slice(5, 7));
+const extOf = name => (String(name || '').match(/\.([A-Za-z0-9]{1,6})$/) || [null, 'bin'])[1].toLowerCase();
+const nameOf = (parts, ext) => safeName(`${parts.filter(Boolean).map(x => (compact(x) === x ? x : safeName(x).replace(/\s+/g, '-'))).join('_')}.${ext}`, 200);
+
+/**
+ * Folder chain (below the company folder) and file name for an evidence file, from the record it is attached to.
+ * link: { module, id }; record: that record (an old-register TDS challan also carries `months`, a tax-audit payment `fy`).
+ * → { path: [{ key, parent, name }], file_name, fy, category } or { unrouted }
+ */
+function routeFile({ file, link, record, entity, org }) {
+  if (!link) return { unrouted: 'Not attached to a record yet' };
+  if (!record) return { unrouted: `Its ${MODULE_LABEL[link.module] || link.module} record was not found` };
+  const E = `E:${entity.id}`;
+  const path = [];
+  const add = (key, parent, name) => { path.push({ key, parent, name: safeName(name) }); return key; };
+  const ext = extOf(file.original_name);
+  const reg = id => (id ? org.registrations.find(r => r.id === id) || null : null);
+  const yearCat = (fy, c) => { const F = add(`${E}|FY:${fy}`, E, fyName(fy)); return add(`${F}|C:${c}`, F, CATS[c]); };
+  const regPeriod = (C, c, r, p) => {                                   // the registration's period folder, as for tasks
+    if (c === 'pt') { const S = add(`${C}|S:${r.state}`, C, stateName(r.state)); const R = add(`${S}|R:${r.id}`, S, regFolder(r)); return add(`${R}|P:${p.key}`, R, periodName(p)); }
+    const R = add(`${C}|R:${r.id}`, C, regFolder(r));
+    return add(`${R}|P:${p.key}`, R, periodName(p));
+  };
+  const sc = entity.short_code || 'ENTITY';
+  if (link.module === 'registration') {
+    const r = record;
+    const D = add(`${E}|DOCS`, E, COMPANY_DOCS.root);
+    const RG = add(`${D}|REGS`, D, COMPANY_DOCS.regs);
+    add(`${RG}|R:${r.id}`, RG, regDocFolder(r));
+    const slot = Object.entries(r.documents || {}).find(([, id]) => id === file.id)?.[0];
+    return { path, fy: null, category: 'Company documents', file_name: nameOf([sc, r.type, r.number, SLOT_LABEL[slot] || 'Document'], ext) };
+  }
+  if (link.module === 'tdsw_challan' || link.module === 'tds_challan') {
+    const c = record;
+    const months = (link.module === 'tdsw_challan' ? (c.rows || []).map(x => String(x.date).slice(0, 7)) : c.months || []).filter(isYm).sort();
+    const month = months[months.length - 1] || String(c.deposit_date || c.paid_date || '').slice(0, 7);
+    if (!isYm(month)) return { unrouted: 'The challan has no month' };
+    const fy = U.fyOf(`${month}-01`);
+    const C = yearCat(fy, 'tds');
+    const tans = link.module === 'tds_challan' ? [reg(c.registration_id)].filter(Boolean) : org.registrations.filter(r => r.entity_id === entity.id && r.type === 'TAN' && r.status !== 'inactive');
+    const R = tans.length === 1 ? add(`${C}|R:${tans[0].id}`, C, regFolder(tans[0])) : add(`${C}|R:none`, C, '00_TDS_Challans_TAN_not_chosen');
+    const M = add(`${R}|T:monthly`, R, TDS_PARTS.monthly);
+    const p = monthOf(month);
+    const P = add(`${M}|P:${p.key}`, M, periodName(p));
+    const no = c.challan_no || c.challan_serial || '';
+    const date = c.deposit_date || c.paid_date || 'undated';
+    add(`${P}|X:${safeName(`${date}_${no}`)}`, P, `${date}_Challan-${no}`);
+    return { path, fy, category: 'TDS/TCS', file_name: nameOf([sc, tans.length === 1 ? tans[0].number : 'TDS', 'TDSChallan', month, no, 'Paid'], ext) };
+  }
+  if (link.module === 'payment') {
+    const p0 = record;
+    const c = SECTION_CAT[p0.section] || 'other_pay';
+    if (!isYm(p0.liability_month)) return { unrouted: 'The payment has no liability month' };
+    const fy = U.fyOf(`${p0.liability_month}-01`), p = monthOf(p0.liability_month), r = reg(p0.registration_id);
+    const C = yearCat(fy, c);
+    const ref = safeName(`${p0.paid_date || 'undated'}_${p0.reference || p0.id}`);
+    if (c === 'gst' && r) { const P = regPeriod(C, c, r, p); const D = add(`${P}|D:05_GST_Payments`, P, '05_GST_Payments'); add(`${D}|X:${ref}`, D, ref); }
+    else if (['pf', 'esic', 'pt'].includes(c) && r) regPeriod(C, c, r, p);
+    else if (c === 'other_pay') { const P = add(`${C}|P:${p.key}`, C, periodName(p)); add(`${P}|D:05_Other_Payments`, P, '05_Other_Payments'); }
+    else { const PY = add(`${C}|PAY`, C, '01_Payments'); add(`${PY}|P:${p.key}`, PY, periodName(p)); }
+    return { path, fy, category: p0.section, file_name: nameOf([sc, r?.number || compact(p0.section), 'Challan', p0.liability_month, p0.reference, 'Paid'], ext) };
+  }
+  if (link.module === 'recon' || link.module === 'import_batch') {
+    const x = record;
+    const kind = link.module === 'recon' ? x.type : x.fund;
+    const c = { GST: 'gst', VENDOR: 'gst', TDS: 'tds', PF: 'pf', ESIC: 'esic', PT: 'pt' }[kind];
+    const r = reg(x.registration_id);
+    if (!c || !r) return { unrouted: 'The record has no registration to file it under' };
+    if (!isYm(x.month)) return { unrouted: 'The record has no month' };
+    const fy = U.fyOf(`${x.month}-01`), p = monthOf(x.month);
+    const C = yearCat(fy, c);
+    if (c === 'gst') { const P = regPeriod(C, c, r, p); add(`${P}|D:06_Supporting_Documents`, P, '06_Supporting_Documents'); }
+    else if (c === 'tds') { const R = add(`${C}|R:${r.id}`, C, regFolder(r)); const T = add(`${R}|T:reco`, R, TDS_PARTS.reco); add(`${T}|P:${p.key}`, T, periodName(p)); }
+    else regPeriod(C, c, r, p);
+    const what = link.module === 'recon' ? `${kind}Reconciliation` : `${kind}SourceFile${x.kind === 'supplementary' ? 'Supplementary' : ''}`;
+    return { path, fy, category: { gst: 'GST', tds: 'TDS/TCS', pf: 'Provident Fund', esic: 'ESIC', pt: 'Professional Tax' }[c], file_name: nameOf([sc, r.number, what, x.month], ext) };
+  }
+  if (link.module === 'taxaudit_payment') {
+    const x = record;
+    const fy = x.fy || (U.isDate(x.paid_date) ? U.fyOf(x.paid_date) : null);
+    if (!fy) return { unrouted: 'The payment has no year' };
+    const C = yearCat(fy, 'income_tax');
+    const TA = add(`${C}|TA`, C, '01_Tax_Audit');
+    add(`${TA}|PAY`, TA, 'Payments_Clause_20b_26');
+    return { path, fy, category: 'Income Tax', file_name: nameOf([sc, 'TaxAuditPayment', x.paid_date, x.reference], ext) };
+  }
+  return { unrouted: `The folder structure has no place for ${MODULE_LABEL[link.module] || link.module} files` };
+}
+
+module.exports = { ROOT_NAME, CATS, MORE_CATS, COMPANY_DOCS, MODULE_LABEL, CAT_OF, GST_DOCS, FIN_DOCS, OTHER_PAY, TDS_PARTS, safeName, stateName, periodName, regFolder, regDocFolder, plan, route, routeFile, fileName, taskPeriod };

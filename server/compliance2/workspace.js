@@ -102,6 +102,7 @@ function mount(router, h) {
       await audit(t, req, { action: 'evidence_file_added', object_type: module || 'file', object_id: rec?.id || f.id, entity_id: entityId, summary: `${AT.KINDS[kind]} "${prepared.original_name}" (sha256 ${prepared.sha.slice(0, 12)}…, scan ${prepared.scan.status})${f.reused ? ' — same content already stored, reused' : ''}` });
       return f;
     });
+    if (module) h.autoCopyFiles?.(sp, [out.id]);                     // attached to its record: copied to its OneDrive folder
     res.json({ file: AT.summary(out), reused: !!out.reused });
   }));
 
@@ -140,6 +141,7 @@ function mount(router, h) {
       await audit(t, req, { action: 'payment_recorded', object_type: 'payment', object_id: p.id, entity_id: p.entity_id, after: p, summary: `${p.section} ${p.liability_month}: ${p.reference} principal ${p.principal}, interest ${p.interest}, fee ${p.fee} (paid ${p.paid_date})` });
       return p;
     });
+    h.autoCopyFiles?.(req.c2.sp, out.evidence);                     // evidence attached on save goes to its OneDrive folder
     res.json({ payment: out });
   }));
   router.post('/payments/:id/reverse', gate(['file', 'approve']), wrap(async (req, res) => {
@@ -197,6 +199,7 @@ function mount(router, h) {
       await audit(t, req, { action: 'tds_challan_recorded', object_type: 'tds_challan', object_id: x.id, entity_id: x.entity_id, after: x, summary: `TAN ${x.tan} ${x.itns} BSR ${x.bsr_code} serial ${x.challan_serial} ${x.paid_date}: total ${x.total} (tax ${x.components.tax})` });
       return x;
     });
+    h.autoCopyFiles?.(req.c2.sp, c.evidence);
     res.json({ challan: c });
   }));
   const challanOp = (path, right, fn, action) => router.post(path, gate(right), wrap(async (req, res) => {
@@ -212,6 +215,7 @@ function mount(router, h) {
       await audit(t, req, { action: typeof action === 'function' ? action(req) : action, object_type: 'tds_challan', object_id: c0.id, entity_id: c0.entity_id, before, after: c0, reason: req.body?.note || req.body?.reason || '', summary: `${c0.tan} ${c0.paid_date} serial ${c0.challan_serial}` });
       return x;
     });
+    if (Array.isArray(out?.proof)) h.autoCopyFiles?.(req.c2.sp, out.proof);   // tax-audit payment proof → its OneDrive folder
     res.json({ result: out });
   }));
   challanOp('/tds/challans/:id/reverse', ['file', 'approve'], (d, req) => TDS.reverseChallan(d, req.params.id, req.body?.reason, req.c2.actor), 'tds_challan_reversed');
@@ -384,6 +388,7 @@ function mount(router, h) {
       await audit(t, req, { action: 'import_batch_created', object_type: 'import_batch', object_id: x.id, entity_id: entityId, summary: `${x.fund} ${x.month} (${x.kind}): payroll ${s.members.payroll} rows, return ${s.members.returns} rows, ${s.exceptions} exception(s)` });
       return x;
     });
+    h.autoCopyFiles?.(req.c2.sp, out.proof);
     res.json({ batch: { ...out, summary: MI.summary(out) } });
   }));
   router.get('/imports/batches', gate(), wrap(async (req, res) => {

@@ -3,7 +3,9 @@
  *
  * Mapping document "<sp>_folders":
  *   base      the folder the user chose (drive id + item id, resolved from their link — never guessed)
- *   root      "Finance & Compliance" inside it (created or reused once; everything else lives below it)
+ *   root      "Finance & Compliance" inside it (created or reused once; everything else lives below it) — or, with
+ *             settings.root_mode 'base' (set when a folder is chosen from 4 Dec 2026), the chosen folder itself: the company
+ *             folders the user made there (e.g. "DevX Group Documents / DevX") are linked to their entities
  *   nodes     folder key → { item_id, web_url, name, label, status, attempts, next_retry_at, error, at, names[] }
  *   found     company-level folders someone created directly in OneDrive, waiting to be linked or ignored
  *   settings  { fys, trigger ('saved' | 'approved'), copy_documents }, log[], last_run, last_scan
@@ -123,13 +125,20 @@ async function apply({ graph, mapping, planned, maxMs = 240000, force = false, n
     let parentId;
     if (n.key === 'ROOT') {
       if (mapping.root?.item_id) { res.known++; continue; }
+      if (mapping.settings?.root_mode === 'base') {                    // the chosen folder is the top folder itself: nothing to create
+        mapping.root = { item_id: mapping.base.item_id, web_url: mapping.base.web_url || '', name: baseName(mapping), parent_id: null, same_as_base: true, at: U.nowIso() };
+        addLog(mapping, 'reused', 'ROOT', mapping.root.name, 'The chosen OneDrive folder is the top folder');
+        res.known++;
+        continue;
+      }
       parentId = mapping.base.item_id;
     } else {
       const m = mapping.nodes[n.key];
       if (m?.item_id) {
         res.known++;
         // a company folder follows a change of the entity's LEGAL name (its id — and so every mapping — stays the same)
-        if (n.kind === 'company' && m.label && n.label && m.label !== n.label) {
+        // (a company folder the user made and linked keeps the name they gave it)
+        if (n.kind === 'company' && m.label && n.label && m.label !== n.label && m.status !== 'linked' && !m.keep_name) {
           try {
             if (!(await ensureInside(graph, mapping, n.key, trusted))) continue;      // never rename a folder outside the tree
             const it = await graph.rename(drive, m.item_id, n.name);
@@ -170,6 +179,19 @@ async function apply({ graph, mapping, planned, maxMs = 240000, force = false, n
 }
 
 const isCompanyKey = k => /^E:[^|]+$/.test(k);
+const baseName = mapping => String(mapping.base?.path || '').split('/').map(s => s.trim()).filter(Boolean).pop() || 'Chosen folder';
+const alnum = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+/** The entity a found folder most likely belongs to — only a suggestion for the person deciding (null when unclear) */
+function suggestFor(name, org, taken) {
+  const n = alnum(name);
+  if (!n) return null;
+  const free = org.entities.filter(e => e.status !== 'inactive' && !taken.has(e.id));
+  const hits = free.filter(e => {
+    const code = alnum(e.short_code), legal = alnum(e.legal_name);
+    return (code && (n === code || n.startsWith(code) || code.startsWith(n))) || (legal && (legal.startsWith(n) || n.startsWith(legal.slice(0, Math.max(6, n.length)))));
+  });
+  return hits.length === 1 ? hits[0].id : null;
+}
 
 /**
  * Company folders created directly under Finance & Compliance. Only that level counts (deeper folders, files and the engine's
@@ -177,7 +199,7 @@ const isCompanyKey = k => /^E:[^|]+$/.test(k);
  * waits for a person ("link to entity" / "not a company folder").
  */
 async function scan({ graph, mapping, org }) {
-  if (!mapping.root?.item_id) return { skipped: 'Finance & Compliance has not been created yet', linked: [], found: [] };
+  if (!mapping.root?.item_id) return { skipped: 'The top folder has not been set up yet', linked: [], found: [] };
   const kids = await graph.children(mapping.base.drive_id, mapping.root.item_id);
   const mine = new Set(Object.entries(mapping.nodes).filter(([k]) => isCompanyKey(k)).map(([, v]) => v.item_id));
   const linked = [], foundNew = [];
@@ -185,9 +207,11 @@ async function scan({ graph, mapping, org }) {
     if (mine.has(k.id)) continue;
     const known = mapping.found.find(f => f.item_id === k.id);
     if (known) { known.name = k.name; continue; }
-    const ent = org.entities.find(e => e.status !== 'inactive' && !mapping.nodes[`E:${e.id}`]?.item_id && FO.safeName(e.legal_name).toLowerCase() === k.name.trim().toLowerCase());
+    // linked by itself only when the name IS the company's legal name or its short code (e.g. "DevX" = DEVX); otherwise a person decides
+    const ent = org.entities.find(e => e.status !== 'inactive' && !mapping.nodes[`E:${e.id}`]?.item_id && (FO.safeName(e.legal_name).toLowerCase() === k.name.trim().toLowerCase() || (alnum(e.short_code) && alnum(e.short_code) === alnum(k.name))));
     if (ent) { link(mapping, k, ent); linked.push(ent.id); continue; }
-    mapping.found.push({ item_id: k.id, name: k.name, web_url: k.webUrl || '', first_seen: U.nowIso(), status: 'open' });
+    const taken = new Set(Object.keys(mapping.nodes).filter(isCompanyKey).filter(key => mapping.nodes[key]?.item_id).map(key => key.slice(2)));
+    mapping.found.push({ item_id: k.id, name: k.name, web_url: k.webUrl || '', first_seen: U.nowIso(), status: 'open', suggest_entity_id: suggestFor(k.name, org, taken) });
     addLog(mapping, 'found', '', k.name, 'Folder added directly in OneDrive — waiting to be linked to an entity or ignored');
     foundNew.push(k.name);
   }
@@ -195,11 +219,21 @@ async function scan({ graph, mapping, org }) {
   return { linked, found: foundNew };
 }
 
+/** Found folders whose name is now exactly a company's legal name or short code (a company added later): linked, no Graph call */
+function autoLinkFound(mapping, org) {
+  const out = [];
+  for (const f of mapping.found.filter(x => x.status === 'open')) {
+    const ent = org.entities.find(e => e.status !== 'inactive' && !mapping.nodes[`E:${e.id}`]?.item_id && (FO.safeName(e.legal_name).toLowerCase() === f.name.trim().toLowerCase() || (alnum(e.short_code) && alnum(e.short_code) === alnum(f.name))));
+    if (ent) { link(mapping, f, ent); out.push(ent.id); }
+  }
+  return out;
+}
+
 /** Link a folder at company level to an entity (one company folder per entity) */
 function link(mapping, item, entity) {
   if (mapping.nodes[`E:${entity.id}`]?.item_id) throw U.httpError(409, `${entity.legal_name} already has its company folder`);
   // only folders found directly in Finance & Compliance are offered for linking, so their parent is the root
-  mapping.nodes[`E:${entity.id}`] = { item_id: item.id || item.item_id, parent_item_id: mapping.root?.item_id, web_url: item.webUrl || item.web_url || '', name: item.name, label: entity.legal_name, status: 'linked', at: U.nowIso(), attempts: 0 };
+  mapping.nodes[`E:${entity.id}`] = { item_id: item.id || item.item_id, parent_item_id: mapping.root?.item_id, web_url: item.webUrl || item.web_url || '', name: item.name, label: entity.legal_name, status: 'linked', keep_name: true, at: U.nowIso(), attempts: 0 };
   const f = mapping.found.find(x => x.item_id === (item.id || item.item_id));
   if (f) Object.assign(f, { status: 'linked', entity_id: entity.id });
   addLog(mapping, 'linked', `E:${entity.id}`, item.name, `Linked to ${entity.legal_name}`);
@@ -211,16 +245,17 @@ function link(mapping, item, entity) {
  */
 async function uploadDocument({ graph, mapping, route, entity, buffer }) {
   if (!mapping.base?.item_id || !mapping.root?.item_id) throw U.httpError(400, 'The Finance & Compliance folder has not been created yet — run the folder set-up first');
-  const fy = route.fy_key.split('|FY:')[1];
-  const catCode = route.category_key.split('|C:')[1];
-  const chain = [
-    { key: `E:${entity.id}`, parent: 'ROOT', name: FO.safeName(entity.legal_name), label: entity.legal_name, kind: 'company' },
-    { key: route.fy_key, parent: `E:${entity.id}`, name: `FY ${fy}` },
-    { key: route.category_key, parent: route.fy_key, name: FO.CATS[catCode] },
-    ...route.keys,
-  ];
+  // a task document's route gives FY + category keys and the chain below; an evidence file's route (FO.routeFile) the full path
+  let tail;
+  if (route.path) tail = route.path;
+  else {
+    const fy = route.fy_key.split('|FY:')[1];
+    const catCode = route.category_key.split('|C:')[1];
+    tail = [{ key: route.fy_key, parent: `E:${entity.id}`, name: `FY ${fy}` }, { key: route.category_key, parent: route.fy_key, name: FO.CATS[catCode] }, ...route.keys];
+  }
+  const chain = [{ key: `E:${entity.id}`, parent: 'ROOT', name: FO.safeName(entity.legal_name), label: entity.legal_name, kind: 'company' }, ...tail];
   const drive = mapping.base.drive_id;
-  const path = [FO.ROOT_NAME];
+  const path = [mapping.root.same_as_base ? baseName(mapping) : (mapping.root.name || FO.ROOT_NAME)];
   const trusted = new Set();
   for (const n of chain) {
     path.push(mapping.nodes[n.key]?.name || n.name);
@@ -258,4 +293,4 @@ function merge(stored, ran, { logFrom = 0 } = {}) {
   return stored;
 }
 
-module.exports = { EMPTY, preview, apply, scan, link, uploadDocument, merge, isCompanyKey };
+module.exports = { EMPTY, preview, apply, scan, link, autoLinkFound, uploadDocument, merge, isCompanyKey, baseName, suggestFor };

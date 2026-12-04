@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, errMsg } from './api';
 import { C, S, Section, Note, Btn, Kpi, Tag, Table, Select, Input, Empty, dtm } from './ui';
 
-// Document folders in OneDrive (V4): Finance & Compliance → company → FY → category → registration → period → document type.
+// Document folders in OneDrive (V4, extended 4 Dec 2026): chosen folder → company folder (the user's own, linked) → 00_Company_Documents
+// and FY → category → registration → period → document type.
 // Live: the connected Microsoft account's OneDrive. Demo: a SIMULATED OneDrive — nothing is sent to Microsoft.
 
 const STATUS_TONE = { created: 'green', reused: 'green', linked: 'green', mapped: 'green', planned: 'grey', failed: 'red', missing: 'amber' };
@@ -71,7 +72,7 @@ export default function FoldersTab({ meta, org, stamp, onChanged }) {
       {err && <Note tone="error">{err}</Note>}
       {msg && <Note tone="ok">{msg}</Note>}
       {!live && <Note tone="demo"><b>SIMULATED OneDrive</b> — the demo creates folders in a pretend OneDrive inside the dashboard so you can see the result. Nothing is sent to Microsoft and nothing appears in your real OneDrive.</Note>}
-      <Note tone="info">Structure: <b>Finance & Compliance → company legal name → FY → 01_Financials … 09_Notices_and_Correspondence → registration (State_GSTIN, TAN, PF / ESIC code, PT state + registration) → period → document type</b>. Folders are created once and reused; nothing is ever deleted, moved or overwritten; nothing is written outside the chosen folder.</Note>
+      <Note tone="info">Structure: <b>your chosen folder → company folder (yours, e.g. "DevX", linked once) → 00_Company_Documents (01_Registrations: one folder per GSTIN / TAN / PF / ESIC / PT with its certificate or letter; 02_Incorporation_and_Constitution; 03_Licences_and_Approvals) and FY 2026-27 → 01_Financials … 09_Notices_and_Correspondence, 10_Income_Tax … 16_Internal_Controls → registration (State_GSTIN, TAN, PF / ESIC code, PT state + registration) → period → document type</b>. Every uploaded document — returns, acknowledgements, challans, certificates, working files — is copied into its folder; the Documents tab lists them all. Folders are created once and reused; nothing is ever deleted, moved or overwritten; nothing is written outside the chosen folder.</Note>
 
       {live && (
         <Section title="OneDrive connection" sub="A one-time Microsoft sign-in by an administrator of this module — no password is stored, only an encrypted sign-in token">
@@ -92,9 +93,9 @@ export default function FoldersTab({ meta, org, stamp, onChanged }) {
           {connected && (
             <div style={{ marginTop: 12 }}>
               <div style={S.label}>Folder to use</div>
-              {d.base ? <div style={{ fontSize: '0.82rem', marginBottom: 6 }}>{d.base.path} {d.base.web_url && <a href={d.base.web_url} target="_blank" rel="noopener noreferrer">open</a>} {d.root && <span style={S.small}>· Finance & Compliance {d.root.web_url && <a href={d.root.web_url} target="_blank" rel="noopener noreferrer">open</a>}</span>}</div> : <div style={{ ...S.muted, marginBottom: 6 }}>Not chosen yet.</div>}
+              {d.base ? <div style={{ fontSize: '0.82rem', marginBottom: 6 }}>{d.base.path} {d.base.web_url && <a href={d.base.web_url} target="_blank" rel="noopener noreferrer">open</a>} {d.root && <span style={S.small}>· {d.root.same_as_base ? 'this folder is the top folder' : <>{d.root.name} {d.root.web_url && <a href={d.root.web_url} target="_blank" rel="noopener noreferrer">open</a>}</>}</span>}</div> : <div style={{ ...S.muted, marginBottom: 6 }}>Not chosen yet.</div>}
               {r.admin && !d.root && <div style={S.row}><Input value={link} onChange={e => setLink(e.target.value)} placeholder="Paste the OneDrive folder link (e.g. https://devxwork-my.sharepoint.com/my?id=…)" style={{ flex: 1, minWidth: 280 }} aria-label="OneDrive folder link" />
-                <Btn disabled={!link || !!busy} onClick={() => run('base', () => api.setBase(link), x => `Folder chosen: ${x.base.path}`)}>Use this folder</Btn></div>}
+                <Btn disabled={!link || !!busy} onClick={() => run('base', () => api.setBase(link), x => `Folder chosen: ${x.base.path}${x.scan?.linked?.length ? ` — ${x.scan.linked.length} company folder(s) linked by name` : ''}${x.scan?.found?.length ? ` — ${x.scan.found.length} folder(s) waiting for you to link below` : ''}`)}>Use this folder</Btn></div>}
               <div style={{ ...S.small, marginTop: 4 }}>The link is checked with Microsoft and must be a folder in the connected person's own OneDrive.</div>
             </div>
           )}
@@ -137,11 +138,12 @@ export default function FoldersTab({ meta, org, stamp, onChanged }) {
         {d.tree.length > 1 ? <Tree key={`${d.entity_id}|${d.fy}|${d.tree.length}`} nodes={d.tree} /> : <div style={S.muted}>No company to show yet.</div>}
       </Section>
 
-      {d.found.length > 0 && <Section title={`Folders found in OneDrive (${d.found.length})`} sub="Created directly in Finance & Compliance. Link a company folder to its entity (it then gets the standard structure), or mark it as not a company folder. Nothing is inferred from the folder's contents.">
+      {d.found.length > 0 && <Section title={`Folders found in OneDrive (${d.found.length})`} sub="Folders directly in the top folder that are not linked yet. Link each company folder to its company (it then gets the standard structure inside it), or mark it as not a company folder. Until every found folder is decided, a company without a folder waits — no second folder is made next to yours.">
         {d.found.map(f => <div key={f.item_id} style={{ ...S.row, padding: '6px 0', borderBottom: `1px solid ${C.line}` }}>
           <b>{f.name}</b> <span style={S.small}>first seen {dtm(f.first_seen)}</span>
-          {r.master && <><Select value={linkTo[f.item_id] || ''} onChange={v => setLinkTo({ ...linkTo, [f.item_id]: v })} options={(org?.entities || []).map(e => [e.id, e.legal_name])} placeholder="Link to entity…" style={{ width: 260 }} />
-            <Btn small disabled={!linkTo[f.item_id] || !!busy} onClick={() => run('link', () => api.foundAction(f.item_id, 'link', { entity_id: linkTo[f.item_id] }), x => `Linked${x.run ? ` — ${summary(x.run)}` : ''}`)}>Link</Btn>
+          {f.suggest_entity_id && <span style={S.small}>suggested: {(org?.entities || []).find(e => e.id === f.suggest_entity_id)?.short_code}</span>}
+          {r.master && <><Select value={linkTo[f.item_id] ?? f.suggest_entity_id ?? ''} onChange={v => setLinkTo({ ...linkTo, [f.item_id]: v })} options={(org?.entities || []).map(e => [e.id, `${e.short_code} — ${e.legal_name}`])} placeholder="Link to company…" style={{ width: 280 }} aria-label={`Company for folder ${f.name}`} />
+            <Btn small disabled={!(linkTo[f.item_id] ?? f.suggest_entity_id) || !!busy} onClick={() => run('link', () => api.foundAction(f.item_id, 'link', { entity_id: linkTo[f.item_id] ?? f.suggest_entity_id }), x => `Linked${x.run ? ` — ${summary(x.run)}` : ''}`)}>Link</Btn>
             <Btn small kind="ghost" onClick={() => run('ignore', () => api.foundAction(f.item_id, 'ignore'), () => 'Marked as not a company folder')}>Not a company folder</Btn></>}
         </div>)}
       </Section>}

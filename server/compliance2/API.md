@@ -115,6 +115,10 @@ is honoured in the demo space only.
 | POST `/onedrive/base` | admin (live) | `{ url }`. Microsoft resolves the folder; it must be in the signed-in person's OneDrive; it can't change after set-up. |
 | POST `/onedrive/disconnect` | admin | Stops the engine; folders and mapping stay. |
 | POST `/documents/:id/onedrive` | prepare or file | `{ version? }`. Copies (again) to the document's OneDrive folder. Returns `{ remote }`. |
+| GET `/documents-index` | view | Documents tab: every task document and evidence file the user may see → `{ rows: [{ source task|file, company, fy, category, type, name, file_name, folder, linked, period, registration, uploaded_by, at, size, version, status, onedrive { status in_onedrive|waiting|not_connected|unrouted|failed, web_url, reason }, open }], ready, connected, top, base, copy_documents }`. |
+| POST `/documents-index/copy` | master or admin | Copies every waiting / failed document into its folder, in steps (`more` → call again). Audited. |
+
+Since 4 Dec 2026: choosing the folder (`POST /onedrive/base`) makes it the TOP folder (`settings.root_mode: 'base'`; no "Finance & Compliance" inside it) and looks at the folders already in it — one named exactly like a company's legal name or short code is linked to it; others are offered (with a suggestion) in `found`. While a found folder is undecided, a company without a folder waits (`pending`). Company folders the user made keep their names. Evidence files are copied when attached to their record (registration certificate on save, TDS challan on Final Submit, payment / challan / import / tax-audit evidence); folder rules: `lib/folders.js` `routeFile`.
 
 ## Workspace (workspace.js)
 

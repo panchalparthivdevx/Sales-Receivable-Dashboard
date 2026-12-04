@@ -285,6 +285,7 @@ router.post('/org/pt', gate(), wrap(async (req, res) => {
     return { prc: r.prc?.record || null, pec: r.pec?.record || null, warnings: recs.flatMap(x => x.warnings) };
   });
   autoFolders(req, String(req.body.entity_id));
+  autoCopyFiles(req.c2.sp, [out.prc, out.pec].filter(Boolean).flatMap(x => Object.values(x.documents || {})));
   res.json(out);
 }));
 
@@ -304,6 +305,7 @@ router.post('/org/:kind', gate(), wrap(async (req, res) => {
     return { ...r, tan_registration: t?.record || null };
   });
   autoFolders(req, out.record.entity_id || (req.params.kind === 'entity' ? out.record.id : null));
+  if (req.params.kind === 'registration') autoCopyFiles(req.c2.sp, Object.values(out.record.documents || {}));
   res.json(out);
 }));
 
@@ -326,6 +328,7 @@ router.put('/org/:kind/:id', gate(), wrap(async (req, res) => {
     return { ...r, tan_registration: t?.record || null, entity_for_folders: ['entity', 'registration', 'establishment'].includes(kind) ? ent : null };
   });
   autoFolders(req, out.entity_for_folders);
+  if (kind === 'registration') autoCopyFiles(req.c2.sp, Object.values(out.record.documents || {}));
   res.json(out);
 }));
 
@@ -1107,7 +1110,8 @@ async function runFolders(sp, { entityIds, fys, force, actor, scanFirst } = {}) 
     const logFrom = mapping.log.length;
     let scanRes = null;
     if (scanFirst && mapping.root?.item_id) scanRes = await PV.scan({ graph, mapping, org });
-    const planned = FO.plan(org, { fys: fys?.length ? fys : folderFys(mapping, meta, sp), entityIds, trigger: mapping.settings.trigger, live: sp === 'live' });
+    PV.autoLinkFound(mapping, org);                                   // a company added since: its folder found earlier is linked now
+    const planned = FO.plan(org, { fys: fys?.length ? fys : folderFys(mapping, meta, sp), entityIds, trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org) });
     const res = await PV.apply({ graph, mapping, planned, force, maxMs: IS_VERCEL ? 240000 : 900000 });
     await store.transaction(async tx => {
       const stored = await loadFolders(tx, sp);
@@ -1150,6 +1154,7 @@ async function copyDoc(sp, docId, v, { force } = {}) {
   const logFrom = mapping.log.length;
   let remote;
   if (route.unrouted) remote = { status: 'unrouted', reason: route.unrouted, at: U.nowIso() };
+  else if (holdOf(mapping, org)?.has(entity.id)) remote = { status: 'waiting', reason: heldText, at: U.nowIso() };
   else {
     try {
       const up = await PV.uploadDocument({ graph, mapping, route, entity, buffer: await BL.read(sp, version.sha256) });
@@ -1174,6 +1179,94 @@ async function copyDoc(sp, docId, v, { force } = {}) {
 }
 function autoCopy(sp, docId, v) { background(copyDoc(sp, docId, v).catch(e => console.error('[compliance2] OneDrive copy:', e.message))); }
 
+/**
+ * Company folders found in OneDrive that nobody has linked or set aside yet: while there are any, a company without its folder
+ * waits (no new "<legal name>" folder is made next to the one the user created). → Set of entity ids, or null.
+ */
+function holdOf(mapping, org) {
+  if (!mapping.found.some(f => f.status === 'open')) return null;
+  return new Set(org.entities.filter(e => !mapping.nodes[`E:${e.id}`]?.item_id).map(e => e.id));
+}
+const heldText = 'Link the company folder found in OneDrive first (Document Folders → Folders found in OneDrive)';
+
+/** The record an evidence file is attached to (its first link), with a label and period for the documents index */
+function recordLookup(sp) {
+  const cache = new Map();
+  const doc = async name => { if (!cache.has(name)) cache.set(name, await S.get(store, S.keys(sp)[name], S.DEF[name]())); return cache.get(name); };
+  const tcs = new Map();
+  return async (link, entityId, org) => {
+    if (!link) return null;
+    const m = link.module, id = link.id;
+    if (m === 'registration') { const r = org.registrations.find(x => x.id === id); return r && { record: r, label: `${CAT.REG_TYPES[r.type] || r.type} ${r.number}`, period: '' }; }
+    if (m === 'tdsw_challan') {
+      if (!tcs.has(entityId)) tcs.set(entityId, await store.read(TC.KEY(sp, entityId), TC.EMPTY()));
+      const c = tcs.get(entityId).challans.find(x => x.id === id);
+      return c && { record: c, label: `TDS challan ${c.challan_no} · BSR ${c.bsr_code} · ${c.deposit_date}${c.status === 'cancelled' ? ' (cancelled)' : ''}`, period: [...new Set(c.rows.map(r => String(r.date).slice(0, 7)))].sort().join(', ') };
+    }
+    if (m === 'tds_challan') {
+      const t = await doc('tds');
+      const c = t.challans.find(x => x.id === id);
+      const months = [...new Set(t.allocations.filter(a => a.challan_id === id && a.status === 'active').map(a => a.liability_month))].sort();
+      return c && { record: { ...c, months }, label: `TDS challan ${c.challan_serial} · BSR ${c.bsr_code} · ${c.paid_date}`, period: months.join(', ') };
+    }
+    if (m === 'payment') { const p = (await doc('payments')).payments.find(x => x.id === id); return p && { record: p, label: `${p.section} payment ${p.reference || ''} · ${p.paid_date}`, period: p.liability_month }; }
+    if (m === 'recon') { const r = (await doc('recon')).records.find(x => x.id === id); return r && { record: r, label: `${r.type} reconciliation · ${r.registration_number || ''}`, period: r.month }; }
+    if (m === 'import_batch') { const b = (await doc('imports')).batches.find(x => x.id === id); return b && { record: b, label: `${b.fund} import (${b.kind})`, period: b.month }; }
+    if (m === 'taxaudit_payment') {
+      const ta = await doc('taxaudit');
+      const p = ta.payments.find(x => x.id === id);
+      const fy = p && ta.lots.find(l => l.id === p.allocations?.[0]?.lot_id)?.fy;
+      return p && { record: { ...p, fy }, label: `Tax-audit payment ${p.reference || ''} · ${p.paid_date}`, period: fy || '' };
+    }
+    return null;
+  };
+}
+
+/** Copy one evidence file (registration certificate, challan copy, payment / reconciliation / import evidence) into its folder */
+async function copyFile(sp, fileId, { force } = {}) {
+  const mapping = await loadFolders(store, sp);
+  if (sp === 'live' && !mapping.settings.copy_documents && !force) return { skipped: 'Copying documents to OneDrive is switched off' };
+  const graph = await graphFor(sp);
+  if (!graph || !mapping.root?.item_id) return { skipped: 'The OneDrive folders are not set up yet' };
+  const { files, org } = await S.load(store, sp, ['files', 'org']);
+  const f = files.files.find(x => x.id === fileId);
+  if (!f) return { skipped: 'File not found' };
+  const entity = org.entities.find(e => e.id === f.entity_id);
+  if (!entity) return { skipped: 'Its company was not found' };
+  const found = await recordLookup(sp)(f.links?.[0] || null, entity.id, org);
+  const route = FO.routeFile({ file: f, link: f.links?.[0] || null, record: found?.record, entity, org });
+  const logFrom = mapping.log.length;
+  let remote;
+  if (route.unrouted) remote = { status: 'unrouted', reason: route.unrouted, at: U.nowIso() };
+  else if (holdOf(mapping, org)?.has(entity.id)) remote = { status: 'waiting', reason: heldText, at: U.nowIso() };
+  else {
+    try {
+      const up = await PV.uploadDocument({ graph, mapping, route, entity, buffer: await BL.read(sp, f.sha256) });
+      remote = { status: sp === 'demo' ? 'simulated' : 'uploaded', ...up, at: U.nowIso() };
+    } catch (e) {
+      remote = { status: 'failed', error: e.message, at: U.nowIso(), attempts: (f.remote?.attempts || 0) + 1 };
+      if (e.revoked && sp === 'live') await saveOnedrive({ status: 'revoked', revoked_at: U.nowIso(), last_error: e.message });
+    }
+  }
+  await store.transaction(async tx => {
+    const { files: f2 } = await S.load(tx, sp, ['files']);
+    const ff = f2.files.find(x => x.id === fileId);
+    if (ff) ff.remote = remote;
+    S.set(tx, sp, 'files', f2);
+    const stored = await loadFolders(tx, sp);
+    PV.merge(stored, mapping, { logFrom });
+    tx.set(foldersKey(sp), stored);
+    if (sp === 'demo') tx.set('demo_graphsim', graph.state());
+  });
+  return remote;
+}
+/** After a file is attached to its record (live: when copying is on and OneDrive is set up; demo: simulated) */
+function autoCopyFiles(sp, ids) {
+  const list = [...new Set((ids || []).filter(Boolean))];
+  if (!list.length) return;
+  background((async () => { for (const id of list) await copyFile(sp, id); })().catch(e => console.error('[compliance2] OneDrive copy:', e.message)));
+}
+
 /** Office PC: every 15 minutes, look for company folders added in OneDrive and finish / retry the set-up */
 function startFolderTimer() {
   if (IS_VERCEL || folderTimer) return;
@@ -1194,11 +1287,11 @@ router.get('/folders', gate(), wrap(async (req, res) => {
   const mapping = await loadFolders(store, sp);
   const fys = folderFys(mapping, meta, sp);
   const visible = S.visibleEntities(org, actor).map(e => e.id);
-  const all = FO.plan(org, { fys, entityIds: visible, trigger: mapping.settings.trigger, live: sp === 'live' });
+  const all = FO.plan(org, { fys, entityIds: visible, trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org) });
   const pv = PV.preview(mapping, all);
   const entityId = visible.includes(String(req.query.entity_id)) ? String(req.query.entity_id) : visible[0] || '';
   const fy = fys.includes(req.query.fy) ? req.query.fy : fys[fys.length - 1];
-  const tree = all.nodes.filter(n => n.key === 'ROOT' || (n.entity_id === entityId && (n.kind === 'company' || n.key.includes(`|FY:${fy}`)))).map(n => {
+  const tree = all.nodes.filter(n => n.key === 'ROOT' || (n.entity_id === entityId && (n.kind === 'company' || n.key.includes(`|FY:${fy}`) || n.key.startsWith(`E:${entityId}|DOCS`)))).map(n => {
     const m = n.key === 'ROOT' ? mapping.root : mapping.nodes[n.key];
     return { key: n.key, parent: n.parent, name: m?.name || n.name, kind: n.kind, status: m?.item_id ? (m.status || 'mapped') : m?.status === 'failed' ? 'failed' : 'planned', web_url: m?.web_url || '', error: m?.error || '' };
   });
@@ -1208,7 +1301,8 @@ router.get('/folders', gate(), wrap(async (req, res) => {
     connection: sp === 'demo' ? { status: 'simulated' } : { app: MSA().status(), status: od?.status || 'not_connected', account: od?.account || null, connected_at: od?.connected_at || null, connected_by: od?.connected_by || '', revoked_at: od?.revoked_at || null, last_error: od?.last_error || '' },
     base: mapping.base, root: mapping.root, settings: { ...mapping.settings, fys },
     counts: { total: pv.total, mapped: pv.mapped, to_create: pv.to_create, failed: pv.failed, pending: pv.pending.length },
-    entity_id: entityId, fy, tree, pending: all.pending, found: mapping.found.filter(f => f.status === 'open'), log: mapping.log.slice(-200).reverse(), last_run: mapping.last_run, last_scan: mapping.last_scan,
+    entity_id: entityId, fy, tree, pending: all.pending,
+    found: (() => { const taken = new Set(Object.keys(mapping.nodes).filter(PV.isCompanyKey).filter(k => mapping.nodes[k]?.item_id).map(k => k.slice(2))); return mapping.found.filter(f => f.status === 'open').map(f => ({ ...f, suggest_entity_id: PV.suggestFor(f.name, org, taken) })); })(), log: mapping.log.slice(-200).reverse(), last_run: mapping.last_run, last_scan: mapping.last_scan,
   });
 }));
 
@@ -1217,7 +1311,7 @@ router.post('/folders/preview', gate(), wrap(async (req, res) => {
   const { org, meta } = await S.load(store, sp, ['org', 'meta']);
   const mapping = await loadFolders(store, sp);
   const fys = (req.body?.fys || []).filter(U.validFy);
-  res.json(PV.preview(mapping, FO.plan(org, { fys: fys.length ? fys : folderFys(mapping, meta, sp), entityIds: entityScope(req, req.body?.entity_ids || []), trigger: mapping.settings.trigger, live: sp === 'live' })));
+  res.json(PV.preview(mapping, FO.plan(org, { fys: fys.length ? fys : folderFys(mapping, meta, sp), entityIds: entityScope(req, req.body?.entity_ids || []), trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org) })));
 }));
 
 router.post('/folders/provision', gate('master'), wrap(async (req, res) => {
@@ -1332,11 +1426,27 @@ router.post('/onedrive/base', gate('admin'), wrap(async (req, res) => {
     if (mapping.root?.item_id && mapping.base?.item_id && mapping.base.item_id !== r.item.id) throw U.httpError(409, `The folders were already set up under "${mapping.base.path}". Changing the folder would start a new tree — ask for a reset first.`);
     const before = mapping.base;
     mapping.base = { drive_id: r.item.parentReference?.driveId, item_id: r.item.id, web_url: r.item.webUrl || '', path: r.path, url_given: String(req.body.url).slice(0, 600), set_by: req.c2.actor.name, set_at: U.nowIso() };
+    // from 4 Dec 2026 the chosen folder itself is the top folder (no "Finance & Compliance" inside it); a tree already made keeps its root
+    if (!mapping.root?.item_id) {
+      mapping.settings = { ...mapping.settings, root_mode: 'base' };
+      mapping.root = { item_id: mapping.base.item_id, web_url: mapping.base.web_url, name: PV.baseName(mapping), parent_id: null, same_as_base: true, at: U.nowIso() };
+    }
     tx.set(foldersKey('live'), mapping);
     await audit(tx, req, { action: 'onedrive_folder_chosen', object_type: 'folders', object_id: r.item.id, before, after: mapping.base, summary: `OneDrive folder: ${r.path}` });
     return mapping.base;
   });
-  res.json({ base: out });
+  // the company folders the user already made there: linked when the name is the company's (legal name / short code), else offered
+  let scan = null;
+  try {
+    const { org } = await S.load(store, 'live', ['org']);
+    const mapping = await loadFolders(store, 'live');
+    if (mapping.root?.item_id) {
+      const logFrom = mapping.log.length;
+      scan = await PV.scan({ graph, mapping, org });
+      await store.transaction(async tx => { const stored = await loadFolders(tx, 'live'); PV.merge(stored, mapping, { logFrom }); tx.set(foldersKey('live'), stored); });
+    }
+  } catch (e) { scan = { error: e.message }; }
+  res.json({ base: out, scan });
 }));
 
 router.post('/onedrive/disconnect', gate('admin'), wrap(async (req, res) => {
@@ -1350,11 +1460,85 @@ router.post('/documents/:id/onedrive', gate(['prepare', 'file']), wrap(async (re
   res.json({ remote: await copyDoc(req.c2.sp, d.id, Number(req.body?.version) || d.current.v, { force: true }) });
 }));
 
+// ── Documents (index of every document in the module, 4 Dec 2026) ────────────
+// Task documents (returns, acknowledgements, challans, workings … attached to tasks) and evidence files (registration certificates,
+// TDS challans from TDS → Returns and Challans, payment / reconciliation / payroll-import / tax-audit evidence) in ONE list, each
+// with the OneDrive folder it belongs in (lib/folders.js) and whether it is there yet. Read-only; opening uses the signed links.
+async function documentsIndex(sp, actor) {
+  const { org, docs, files, events } = await S.load(store, sp, ['org', 'docs', 'files', 'events']);
+  const mapping = await loadFolders(store, sp);
+  const connected = !!(await graphFor(sp));                         // demo: the simulated OneDrive; live: the connected account
+  const ready = connected && !!mapping.root?.item_id;
+  const hold = holdOf(mapping, org);
+  const top = mapping.root?.item_id ? (mapping.root.same_as_base ? PV.baseName(mapping) : mapping.root.name) : mapping.base ? PV.baseName(mapping) : 'OneDrive folder (not chosen yet)';
+  const ent = new Map(org.entities.map(e => [e.id, e]));
+  const tasks = new Map(S.flat(await S.taskDocs(store, sp)).map(t => [t.id, t]));
+  const nodeName = n => mapping.nodes[n.key]?.name || n.name;
+  const folderOf = (e, names) => [top, mapping.nodes[`E:${e.id}`]?.name || FO.safeName(e.legal_name), ...names].join(' / ');
+  const where = (remote, unrouted, e) => {
+    if (remote && ['uploaded', 'simulated'].includes(remote.status)) return { status: 'in_onedrive', web_url: remote.web_url || '', path: remote.path || '' };
+    if (unrouted) return { status: 'unrouted', reason: unrouted };
+    if (remote?.status === 'failed') return { status: 'failed', reason: remote.error || '' };
+    if (!ready) return { status: 'not_connected', reason: connected ? 'Choose the OneDrive folder in Document Folders' : 'OneDrive is not connected yet (Document Folders)' };
+    if (hold?.has(e.id)) return { status: 'waiting', reason: heldText };
+    return { status: 'waiting', reason: 'Not copied yet' };
+  };
+  const rows = [];
+  for (const d of docs.documents) {
+    const e = ent.get(d.entity_id);
+    if (!e || !AC.canSeeEntity(actor, e.id)) continue;
+    const t = tasks.get(d.task_ids[0]);
+    const reg = t?.registration_id ? org.registrations.find(r => r.id === t.registration_id) : null;
+    const ev = t?.event_id ? events.events.find(x => x.id === t.event_id) : null;
+    const r = t ? FO.route({ task: t, doc: d, version: d.current, entity: e, registration: reg, event: ev }) : { unrouted: 'Its task was not found' };
+    const cat = r.category_key ? r.category_key.split('|C:')[1] : null;
+    rows.push({ id: d.id, source: 'task', entity_id: e.id, company: e.short_code, fy: t?.fy || '', category: t?.category || '', type: CAT.DOC_TYPES[d.doc_type] || d.doc_type,
+      name: d.current.original_name, file_name: r.file_name || '', folder: r.unrouted ? '' : folderOf(e, [`FY ${t.fy}`, FO.CATS[cat], ...r.keys.map(nodeName)]),
+      linked: t ? `${t.rule_name} · ${t.period_label}` : '', period: t?.period_label || '', registration: reg?.number || '', uploaded_by: d.current.uploaded_by || '', at: d.current.at, size: d.current.size,
+      version: d.current.v, status: d.status, onedrive: where(d.current.remote, r.unrouted, e), open: { kind: 'doc', id: d.id, v: d.current.v } });
+  }
+  const look = recordLookup(sp);
+  for (const f of files.files) {
+    const e = ent.get(f.entity_id);
+    if (!e || !AC.canSeeEntity(actor, e.id) || (sp === 'live' && f.sample)) continue;
+    const link = f.links?.[0] || null;
+    const found = await look(link, e.id, org);
+    const r = FO.routeFile({ file: f, link, record: found?.record, entity: e, org });
+    rows.push({ id: f.id, source: 'file', entity_id: e.id, company: e.short_code, fy: r.fy || '', category: r.category || (link ? FO.MODULE_LABEL[link.module] || '' : ''), type: AT.KINDS[f.kind] || f.kind,
+      name: f.original_name, file_name: r.file_name || '', folder: r.path ? folderOf(e, r.path.map(nodeName)) : '', linked: found?.label || (link ? FO.MODULE_LABEL[link.module] || link.module : ''), period: found?.period || '',
+      registration: found?.record?.number || found?.record?.registration_number || '', uploaded_by: f.uploaded_by || '', at: f.at, size: f.size, version: 1, status: 'active',
+      onedrive: where(f.remote, r.unrouted, e), open: { kind: 'file', id: f.id } });
+  }
+  rows.sort((a, b) => a.company.localeCompare(b.company) || String(b.fy).localeCompare(String(a.fy)) || (a.folder || '~').localeCompare(b.folder || '~') || String(a.name).localeCompare(String(b.name)));
+  return { rows, ready, connected, top, base: mapping.base?.path || '', copy_documents: mapping.settings.copy_documents !== false, simulated: sp === 'demo' };
+}
+router.get('/documents-index', gate(), wrap(async (req, res) => res.json(await documentsIndex(req.c2.sp, req.c2.actor))));
+
+/** Copy every document that is not in OneDrive yet (and has a folder) — in steps; the page calls again while `more` */
+router.post('/documents-index/copy', gate(['master', 'admin']), wrap(async (req, res) => {
+  const { sp, actor } = req.c2;
+  if (!AC.canWrite(actor)) return bad(res, 403, 'Read-only (auditor) access');
+  const idx = await documentsIndex(sp, actor);
+  if (!idx.ready) return bad(res, 400, idx.connected ? 'Choose the OneDrive folder in Document Folders first' : 'Connect OneDrive in Document Folders first');
+  const todo = idx.rows.filter(r => r.status === 'active' && ['waiting', 'failed'].includes(r.onedrive.status) && r.onedrive.reason !== heldText);
+  const t0 = Date.now(), budget = IS_VERCEL ? 200000 : 600000;
+  const out = { copied: 0, failed: 0, skipped: 0, more: false, remaining: 0 };
+  for (let i = 0; i < todo.length; i++) {
+    if (Date.now() - t0 > budget) { out.more = true; out.remaining = todo.length - i; break; }
+    const r = todo[i];
+    const x = r.source === 'task' ? await copyDoc(sp, r.id, r.version, { force: true }) : await copyFile(sp, r.id, { force: true });
+    if (x?.status === 'uploaded' || x?.status === 'simulated') out.copied++; else if (x?.status === 'failed') out.failed++; else out.skipped++;
+    if (x?.status === 'failed' && /revoked|sign-in/i.test(x.error || '')) { out.more = false; out.remaining = todo.length - i - 1; break; }
+  }
+  await store.transaction(tx => audit(tx, req, { action: 'documents_copied_to_onedrive', object_type: 'folders', object_id: sp, summary: `${out.copied} document(s) copied to OneDrive, ${out.failed} failed, ${out.skipped} skipped${out.more ? ` — ${out.remaining} still to do` : ''}` }));
+  res.json(out);
+}));
+
 // ── Workspace: payments, TDS section-wise, reconciliations, payroll imports, tax audit, updates, reports ──
-require('./workspace').mount(router, { gate, wrap, audit, upload, store, MAX_MB, derivedTasks, slim, isVercel: IS_VERCEL, get fetcher() { return fetchOverride; } });
+require('./workspace').mount(router, { gate, wrap, audit, upload, store, MAX_MB, derivedTasks, slim, isVercel: IS_VERCEL, get fetcher() { return fetchOverride; }, autoCopyFiles });
 
 // ── TDS → Workings: TDS transaction-wise detailed working read from Zoho Books (lib/tdsWorking.js) ──
-require('./tdsWorking').mount(router, { gate, wrap, audit, store, isVercel: IS_VERCEL, get zr() { return zohoReader(); }, get readSynced() { return readSyncedFn; }, get tdswOptions() { return tdswOptions; } });
+require('./tdsWorking').mount(router, { gate, wrap, audit, store, isVercel: IS_VERCEL, autoCopyFiles, get zr() { return zohoReader(); }, get readSynced() { return readSyncedFn; }, get tdswOptions() { return tdswOptions; } });
 
 // ── No deletion in this module ────────────────────────────────────────────────
 // Nothing in Compliance Dashboard Vr.2.0 is deleted (3 Dec 2026, at the user's request): records are edited, closed (a registration's

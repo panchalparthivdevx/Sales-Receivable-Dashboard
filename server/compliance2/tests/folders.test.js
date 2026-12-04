@@ -83,13 +83,13 @@ test('a new FY, and a registration added later, create only their own subtree', 
   await PV.apply({ graph: sim, mapping, planned: FO.plan(org, { fys: ['2026-27'] }) });
   const before = sim.calls.creates.length;
   const r = await PV.apply({ graph: sim, mapping, planned: FO.plan(org, { fys: ['2026-27', '2027-28'] }) });
-  assert.equal(r.created, FO.plan(org, { fys: ['2027-28'] }).nodes.length - 2, 'the new year minus the root and company folders that exist');
+  assert.equal(r.created, FO.plan(org, { fys: ['2027-28'] }).nodes.filter(n => n.key.includes('|FY:')).length, 'only the new year (root, company and its company-document folders exist)');
   assert.ok(names(sim, mapping.nodes[`E:${e.id}`].item_id).includes('FY 2027-28'));
   const pf = ORG.upsert(org, 'registration', { entity_id: e.id, type: 'PF', number: 'GJAHD0071001000', state: 'GJ' }, { actor }).record;
   pf.data_status = 'approved';
   const n0 = sim.calls.creates.length;
   await PV.apply({ graph: sim, mapping, planned: FO.plan(org, { fys: ['2026-27', '2027-28'] }) });
-  assert.equal(sim.calls.creates.length - n0, 2 * 13, 'PF code folder + 12 months, in each of the two years');
+  assert.equal(sim.calls.creates.length - n0, 2 * 13 + 1, 'PF code folder + 12 months, in each of the two years, + its company-documents folder');
   assert.ok(sim.calls.creates.length > before);
 });
 
@@ -100,8 +100,8 @@ test('retry after a partial failure finishes the tree without duplicates; folder
   const root = sim.addFolderByHand('sim-base', 'Finance & Compliance');
   const co = sim.addFolderByHand(root.id, 'Synthetic Folder Co Private Limited');
   sim.addFolderByHand(co.id, 'FY 2026-27');
-  let n = 0;
-  const flaky = { ...sim, async createFolder(d, p, name) { n++; if (n === 7 || n === 40) throw Object.assign(new Error('Simulated network failure'), { status: 503 }); return sim.createFolder(d, p, name); } };
+  const failOnce = new Set(['01_Financials', '02_GST']);                // two folders that have children fail once
+  const flaky = { ...sim, async createFolder(d, p, name) { if (failOnce.delete(name)) throw Object.assign(new Error('Simulated network failure'), { status: 503 }); return sim.createFolder(d, p, name); } };
   const mapping = newMapping();
   const planned = FO.plan(org, { fys: ['2026-27'] });
   const r1 = await PV.apply({ graph: flaky, mapping, planned });
@@ -218,7 +218,11 @@ test('document routing: compliance period decides the FY (March paid in April st
   assert.deepEqual(FO.route({ task: qrmp, doc: { id: 'D-4', doc_type: 'working' }, version: ver, entity: e, registration: g2 }).keys.map(k => k.name).slice(1), ['2026-06_June', '01_GSTR-1'], 'a QRMP quarter goes in its last month');
   const r9 = task({ rule_id: 'GST-R9', category: 'GST', form: 'GSTR-9', period_key: 'Y:2026-27', period_start: '2026-04-01', period_end: '2027-03-31', registration_id: g1.id });
   assert.deepEqual(FO.route({ task: r9, doc: { id: 'D-5', doc_type: 'filed_return' }, version: ver, entity: e, registration: g1 }).keys.map(k => k.name).slice(1), ['Annual_Returns']);
-  assert.match(FO.route({ task: task({ category: 'ROC/LLP', rule_id: 'ROC-AOC4', period_key: 'Y:2026-27' }), doc: { id: 'D-6', doc_type: 'filed_return' }, version: ver, entity: e, registration: null }).unrouted, /no folder for ROC\/LLP/);
+  // since 4 Dec 2026 the other categories have folders too: 11_ROC_and_LLP / <form> / <period>
+  const roc = FO.route({ task: task({ category: 'ROC/LLP', rule_id: 'ROC-AOC4', period_key: 'Y:2026-27' }), doc: { id: 'D-6', doc_type: 'filed_return' }, version: ver, entity: e, registration: null });
+  assert.ok(!roc.unrouted, roc.unrouted);
+  assert.match(roc.category_key, /\|C:roc$/);
+  assert.equal(roc.keys[roc.keys.length - 1].name, 'FY_2026-27');
   // one challan used by two tasks: stored once in OneDrive
   const buf = Buffer.from('synthetic challan');
   const up1 = await PV.uploadDocument({ graph: sim, mapping, route: r, entity: e, buffer: buf });
@@ -258,9 +262,11 @@ test.describe('routes', () => {
     const bad = await call(null, 'GET', '/onedrive/callback?code=x&state=forged');
     assert.equal(bad.status, 400);
     assert.match(bad.raw.toString(), /expired/);
-    ok(await call('1', 'POST', '/onedrive/base', { url: 'https://devxwork-my.sharepoint.com/my?id=%2Fpersonal%2Fsynthetic%5Fuser%2FDocuments%2FNew%20folder' }));
-    ok(await call('1', 'POST', '/folders/provision', {}));                                     // root
-    assert.ok(sim.state().items[Object.values(sim.state().items).find(i => i.name === 'Finance & Compliance').id]);
+    const based = ok(await call('1', 'POST', '/onedrive/base', { url: 'https://devxwork-my.sharepoint.com/my?id=%2Fpersonal%2Fsynthetic%5Fuser%2FDocuments%2FNew%20folder' }));
+    assert.ok(based.scan && !based.scan.error, `the chosen folder is looked at straight away: ${JSON.stringify(based.scan)}`);
+    ok(await call('1', 'POST', '/folders/provision', {}));
+    // since 4 Dec 2026 the chosen folder itself is the top folder: no "Finance & Compliance" level is made inside it
+    assert.ok(!Object.values(sim.state().items).some(i => i.name === 'Finance & Compliance'));
     const ent = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Auto Folder Co Pvt Ltd', short_code: 'SAF', type: 'PRIVATE', pan: 'ZZZCA7201K', cin: 'U74999GJ2020PTC720001', listed: false })).record;
     const f = await waitFor(async () => { const x = ok(await call('1', 'GET', `/folders?entity_id=${ent.id}`)); return x.tree.some(n => n.kind === 'category' && n.status === 'created') ? x : null; });
     assert.ok(f.tree.find(n => n.key === `E:${ent.id}`).web_url.startsWith('https://'));
