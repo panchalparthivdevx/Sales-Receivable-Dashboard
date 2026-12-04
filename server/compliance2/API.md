@@ -35,8 +35,10 @@ is honoured in the demo space only.
 | GET `/meta` | view | Your identity and rights, the space, the demo snapshot, financial years with tasks, storage / scanner status, and constants. |
 | GET `/users` | view | Users who have the module (for assignments). |
 | GET `/org` | view | Masters you may see (DINs are masked). |
-| POST `/org/:kind` | master | Create an `entity`, `registration`, `establishment` or `person`. Only an unscoped user may create an entity. |
-| PUT `/org/:kind/:id` | master | Update. The body carries `rev`; returns 409 if stale. |
+| POST `/org/:kind` | entity / registration: any module user except auditors (since 3 Dec 2026); establishment / person: master | Create an `entity`, `registration`, `establishment` or `person`. Only an unscoped user may create an entity. |
+| PUT `/org/:kind/:id` | same as POST | Update. The body carries `rev`; returns 409 if stale. A registration's saved places of business (`apob`) can be corrected, not removed (400); `apob` not sent = kept; a saved certificate can be replaced, not removed. |
+| POST `/org/registration-file`, POST `/org/pt` | any module user except auditors | Registration certificate / letter upload; Professional Tax (PTRC + PTEC). |
+| DELETE (any path) | — | Always 403 "Deleting is not allowed" for every user, administrators included; the attempt is audited (`delete_refused`). Nothing is deleted in this module. |
 | POST `/org/:kind/:id/approve` | approve | Approve an entity or registration. PAN and CIN / LLPIN are required. |
 
 ## Rules, extensions, applicability

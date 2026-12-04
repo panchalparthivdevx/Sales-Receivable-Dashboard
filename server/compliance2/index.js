@@ -179,6 +179,13 @@ const nameOf = (users, sp) => id => {
 function mustSeeEntity(req, entityId) { if (!AC.canSeeEntity(req.c2.actor, entityId)) throw U.httpError(404, 'Not found'); }
 function mustBeUnscoped(req) { if (req.c2.actor.entities !== null) throw U.httpError(403, 'You are limited to some entities, so you cannot make group-wide changes. Ask an administrator.'); }
 const audit = (tx, req, e) => AU.append(tx, req.c2.sp, { actor: req.c2.actor, ...e });
+// Entities and registrations (Companies & GSTINs): every user of this module may add and edit them — only read-only auditors may not
+// (3 Dec 2026, at the user's request). Establishments, people and the import keep needing "Master data"; approving keeps needing "Approve".
+const ORG_OPEN = new Set(['entity', 'registration']);
+function orgRight(req, kind) {
+  if (!AC.canWrite(req.c2.actor)) throw U.httpError(403, 'Read-only (auditor) access');
+  if (!ORG_OPEN.has(kind) && !req.c2.actor.rights.master) throw U.httpError(403, WHY.master);
+}
 
 // ── Derived tasks for a request ───────────────────────────────────────────────
 function clockFor(sp, meta) {
@@ -248,7 +255,8 @@ async function linkRegDocs(tx, req, recs) {
 }
 
 /** Certificate / letter for a registration (GST certificate, TAN / PF / ESIC / PRC / PEC letter) — stored like all evidence */
-router.post('/org/registration-file', gate('master'), upload.single('file'), wrap(async (req, res) => {
+router.post('/org/registration-file', gate(), upload.single('file'), wrap(async (req, res) => {
+  orgRight(req, 'registration');
   const entityId = String(req.body?.entity_id || '');
   mustSeeEntity(req, entityId);
   const prepared = await DOC.prepare(req.c2.sp, req.file, { maxMb: Math.min(MAX_MB(), req.c2.settings.max_upload_mb || 25) });
@@ -264,7 +272,8 @@ router.post('/org/registration-file', gate('master'), upload.single('file'), wra
 }));
 
 /** Professional Tax: one form, saved as the state's PTRC and PTEC registrations */
-router.post('/org/pt', gate('master'), wrap(async (req, res) => {
+router.post('/org/pt', gate(), wrap(async (req, res) => {
+  orgRight(req, 'registration');
   mustSeeEntity(req, String(req.body?.entity_id || ''));
   const out = await store.transaction(async tx => {
     const { org } = await S.load(tx, req.c2.sp, ['org']);
@@ -279,8 +288,9 @@ router.post('/org/pt', gate('master'), wrap(async (req, res) => {
   res.json(out);
 }));
 
-router.post('/org/:kind', gate('master'), wrap(async (req, res) => {
+router.post('/org/:kind', gate(), wrap(async (req, res) => {
   if (!ORG.KINDS[req.params.kind]) return bad(res, 404, 'Unknown master');
+  orgRight(req, req.params.kind);
   if (req.params.kind === 'entity') mustBeUnscoped(req);
   else if (req.body.entity_id) mustSeeEntity(req, req.body.entity_id);
   const out = await store.transaction(async tx => {
@@ -297,9 +307,10 @@ router.post('/org/:kind', gate('master'), wrap(async (req, res) => {
   res.json(out);
 }));
 
-router.put('/org/:kind/:id', gate('master'), wrap(async (req, res) => {
+router.put('/org/:kind/:id', gate(), wrap(async (req, res) => {
   const kind = req.params.kind;
   if (!ORG.KINDS[kind]) return bad(res, 404, 'Unknown master');
+  orgRight(req, kind);
   const out = await store.transaction(async tx => {
     const { org } = await S.load(tx, req.c2.sp, ['org']);
     const cur = org[ORG.KINDS[kind].list].find(x => x.id === req.params.id);
@@ -1344,6 +1355,15 @@ require('./workspace').mount(router, { gate, wrap, audit, upload, store, MAX_MB,
 
 // ── TDS → Workings: TDS transaction-wise detailed working read from Zoho Books (lib/tdsWorking.js) ──
 require('./tdsWorking').mount(router, { gate, wrap, audit, store, isVercel: IS_VERCEL, get zr() { return zohoReader(); }, get readSynced() { return readSyncedFn; }, get tdswOptions() { return tdswOptions; } });
+
+// ── No deletion in this module ────────────────────────────────────────────────
+// Nothing in Compliance Dashboard Vr.2.0 is deleted (3 Dec 2026, at the user's request): records are edited, closed (a registration's
+// Expiry / inactive), reversed or cancelled, and their history kept. Any DELETE request is refused for every user and the attempt is audited.
+router.delete('*', gate(), wrap(async (req, res) => {
+  const what = String(req.path || '').slice(0, 120);
+  await store.transaction(tx => audit(tx, req, { action: 'delete_refused', object_type: 'request', object_id: what, summary: `Deletion refused (DELETE ${what}) — records are never deleted in this module` }));
+  bad(res, 403, 'Deleting is not allowed in Compliance Dashboard Vr.2.0. Edit the record instead — a registration that has ended gets its Expiry date or is marked inactive.');
+}));
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 router.use((err, req, res, next) => { // eslint-disable-line no-unused-vars

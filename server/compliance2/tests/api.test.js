@@ -60,7 +60,7 @@ test('masters: two entities, several GSTINs (two in Gujarat), TAN, PF, PT in two
   assert.match((await call('1', 'POST', '/org/registration', { entity_id: S.A.id, type: 'GST_REGULAR', number: `${g.slice(0, 14)}${g[14] === 'A' ? 'B' : 'A'}`, state: 'GJ' })).body.error, /check character/);
   assert.match((await call('1', 'POST', '/org/registration', { entity_id: S.A.id, type: 'TAN', number: 'AHMZ70001A' })).body.error, /already recorded/);
   assert.match((await call('1', 'POST', '/org/registration', { entity_id: S.A.id, type: 'TAN', number: 'AHMZ70009Z', portal_password: 'x' })).body.error, /password/);
-  assert.equal((await call('c', 'POST', '/org/entity', { legal_name: 'X', short_code: 'X', type: 'PRIVATE' })).status, 403);
+  assert.equal((await call('aud', 'POST', '/org/entity', { legal_name: 'X', short_code: 'X', type: 'PRIVATE' })).status, 403, 'auditors are read-only (every other module user may add entities since 3 Dec 2026)');
 });
 
 test('stale update of a master record is refused', async () => {

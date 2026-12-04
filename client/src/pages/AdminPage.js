@@ -90,7 +90,7 @@ const MODULES = {
     sections: {
       c2_initiator: 'Initiator: prepare tasks and workings, upload evidence, record filings and payments, ask for missing-evidence exceptions',
       c2_approver:  'Approver: check and approve filing packs, verify acknowledgements and close tasks, decide exceptions, re-open filings, approve rule versions, extensions and master data',
-      c2_master:    'Master data: entities, registrations, events, team mapping, generate tasks, document folders',
+      c2_master:    'Master data: team mapping, import, establishments, events, generate tasks, document folders (adding and editing entities and registrations is open to every user of the module)',
       c2_rules:     'Rules & applicability: draft and verify rule versions, decide applicability',
       c2_admin:     'Administer: settings, access scopes, OneDrive connection, demo reset',
       c2_auditor:   'Auditor (READ-ONLY, limited to the scope set in the module\'s Settings → Access)',

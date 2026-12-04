@@ -671,6 +671,47 @@ test('registration forms: compulsory fields per type, certificates linked, PT sa
   assert.equal(regs.filter(r => r.type === 'PT_PTEC').length, 1);
   // other callers (imports, older screens) still save drafts without the new compulsory fields
   ok(await call('1', 'POST', '/org/registration', { entity_id: E.id, type: 'GST_REGULAR', number: H.gstin('24', PAN, '2'), state: 'GJ' }));
-  // the upload route needs the master-data right
-  assert.equal((await call('ini', 'POST', '/org/registration-file', undefined, { form: H.fileForm(Buffer.from('%PDF-1.4 x'), 'x.pdf', { entity_id: E.id }) })).status, 403);
+  // the upload route: every user of the module (since 3 Dec 2026) except read-only auditors
+  assert.equal((await call('ini', 'POST', '/org/registration-file', undefined, { form: H.fileForm(Buffer.from('%PDF-1.4 x'), 'x.pdf', { entity_id: E.id }) })).status, 200);
+  assert.equal((await call('aud', 'POST', '/org/registration-file', undefined, { form: H.fileForm(Buffer.from('%PDF-1.4 y'), 'y.pdf', { entity_id: E.id }) })).status, 403);
+});
+
+test('Companies & GSTINs: every module user adds and edits entities and registrations (not auditors); nothing can be deleted', async () => {
+  const PAN = 'ZZZCE8501K';
+  // an Initiator (no "Master data" tick) adds and edits an entity
+  const E = ok(await call('ini', 'POST', '/org/entity', { legal_name: 'Synthetic Open Masters Ltd', short_code: 'SYNOM', type: 'PRIVATE', pan: PAN, cin: 'U74999GJ2019PTC850001', listed: false }), 'initiator adds an entity').record;
+  const E1 = ok(await call('ini', 'PUT', `/org/entity/${E.id}`, { ...E, flags: undefined, notes: 'edited by an initiator', rev: E.rev }), 'initiator edits').record;
+  assert.equal(E1.notes, 'edited by an initiator');
+  // a reviewer adds a registration, uploads its certificate and edits it; Professional Tax too
+  const cert = ok(await call('c', 'POST', '/org/registration-file', undefined, { form: H.fileForm(Buffer.from('%PDF-1.4 open-cert'), 'open-cert.pdf', { entity_id: E.id }) })).file;
+  const G = ok(await call('c', 'POST', '/org/registration', { entity_id: E.id, type: 'GST_REGULAR', number: H.gstin('24', PAN), state: 'GJ', filing_frequency: 'monthly', regime: 'regular',
+    apob: [{ name: 'Branch A', address: 'Synthetic address A' }, { name: 'Branch B', address: 'Synthetic address B' }], documents: { gst_certificate: cert.id } }), 'reviewer adds a registration').record;
+  ok(await call('c', 'POST', '/org/pt', { entity_id: E.id, state: 'MH', prc_number: 'PRC-850-1', pec_number: 'PEC-850-1' }), 'reviewer saves Professional Tax');
+  // saved places of business can be corrected, never removed; a form that does not send them keeps them
+  assert.match((await call('c', 'PUT', `/org/registration/${G.id}`, { ...G, apob: [G.apob[0]], rev: G.rev })).body.error, /cannot be removed/);
+  assert.match((await call('c', 'PUT', `/org/registration/${G.id}`, { ...G, apob: [G.apob[0], { name: '', address: '' }], rev: G.rev })).body.error, /cannot be removed/, 'blanking a row is removing it');
+  const G1 = ok(await call('c', 'PUT', `/org/registration/${G.id}`, { ...G, apob: undefined, notes: 'x', rev: G.rev })).record;
+  assert.equal(G1.apob.length, 2, 'not sent → kept');
+  const G2 = ok(await call('c', 'PUT', `/org/registration/${G.id}`, { ...G1, apob: [{ name: 'Branch A (renamed)', address: 'Synthetic address A' }, G1.apob[1], { name: 'Branch C', address: 'Synthetic address C' }], rev: G1.rev })).record;
+  assert.deepEqual(G2.apob.map(b => b.name), ['Branch A (renamed)', 'Branch B', 'Branch C']);
+  // a saved certificate can be replaced, not removed
+  const G3 = ok(await call('c', 'PUT', `/org/registration/${G.id}`, { ...G2, documents: { gst_certificate: '' }, rev: G2.rev })).record;
+  assert.equal(G3.documents.gst_certificate, cert.id);
+  // still needs its own rights: auditors read only, no access = none, establishments stay "Master data", approving stays "Approve"
+  assert.equal((await call('aud', 'POST', '/org/entity', { legal_name: 'X Ltd', short_code: 'SYNX', type: 'PRIVATE', pan: 'ZZZCX8509K' })).status, 403);
+  assert.equal((await call('aud', 'PUT', `/org/entity/${E.id}`, { ...E1, rev: E1.rev })).status, 403);
+  assert.equal((await call('n', 'POST', '/org/registration', { entity_id: E.id, type: 'TAN', number: 'AHMO85011A' })).status, 403);
+  assert.equal((await call('ini', 'POST', '/org/establishment', { entity_id: E.id, name: 'Synthetic branch', state: 'GJ' })).status, 403);
+  assert.equal((await call('ini', 'POST', `/org/entity/${E.id}/approve`)).status, 403);
+  // deleting: refused for everyone (administrator included), the record stays, the attempt is audited
+  for (const [who, path] of [['1', `/org/entity/${E.id}`], ['ini', `/org/registration/${G.id}`], ['1', '/tdsw/challans/TC-1'], ['m', '/anything']]) {
+    const r = await call(who, 'DELETE', path);
+    assert.equal(r.status, 403, `DELETE ${path}`);
+    assert.match(r.body.error, /Deleting is not allowed/);
+  }
+  const org = ok(await call('1', 'GET', '/org'));
+  assert.ok(org.entities.some(e => e.id === E.id) && org.registrations.some(x => x.id === G.id), 'nothing was deleted');
+  const audit = ok(await call('1', 'GET', '/audit?limit=300'));
+  const refused = (audit.entries || audit.rows || audit.items || []).filter(x => x.action === 'delete_refused');
+  assert.ok(refused.length >= 4, 'each attempt is in the audit trail');
 });

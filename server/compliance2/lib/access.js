@@ -7,7 +7,8 @@
  *   c2_approver   Approver  = rights review + verify + approve: approve the filing pack, verify the acknowledgement and close,
  *                 decide exceptions, re-open, legal holds, approve rule versions / extensions / master data
  *   c2_rules      rule maintenance: draft / verify rule versions, record applicability decisions
- *   c2_master     master data: entities, registrations, events, team mapping, task generation, document folders
+ *   c2_master     master data: team mapping, import, establishments, events, task generation, document folders
+ *                 (adding / editing entities and registrations is open to every non-auditor user of the module — index.js orgRight)
  *   c2_admin      settings, access scopes, OneDrive connection, demo reset
  *   c2_auditor    READ-ONLY auditor: every write right is off, whatever else is ticked; sees only the entities (and, if
  *                 set, the period) given in Settings → Access — nothing until a scope is given
@@ -29,7 +30,7 @@ const RIGHTS = ['prepare', 'review', 'file', 'verify', 'approve', 'rules', 'mast
 const SECTIONS = {
   c2_initiator: 'Initiator: prepare tasks and workings, upload evidence, record filings and payments, ask for missing-evidence exceptions',
   c2_approver: 'Approver: check and approve filing packs, verify acknowledgements and close tasks, decide exceptions, re-open filings, approve rule versions, extensions and master data',
-  c2_master: 'Master data: entities, registrations, events, team mapping, generate tasks, document folders',
+  c2_master: 'Master data: team mapping, import, establishments, events, generate tasks, document folders (adding and editing entities and registrations is open to every user of the module)',
   c2_rules: 'Rules & applicability: draft and verify rule versions, decide applicability',
   c2_admin: 'Administer: settings, access scopes, OneDrive connection, demo reset',
   c2_auditor: 'Auditor (READ-ONLY, limited to the scope set in the module\'s Settings → Access)',

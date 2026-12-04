@@ -123,7 +123,9 @@ function cleanRegistration(input, org, existing) {
   const ent = org.entities.find(x => x.id === input.entity_id);
   const type = str(input.type, 30);
   const docs = {};
-  for (const slot of DOC_SLOTS[type] || []) { const id = str(input.documents?.[slot], 40); if (id && FILE_ID.test(id)) docs[slot] = id; else if (!input.documents && existing?.documents?.[slot]) docs[slot] = existing.documents[slot]; }
+  // a saved certificate / letter can be replaced by a new file, never removed (nothing is deleted in this module)
+  for (const slot of DOC_SLOTS[type] || []) { const id = str(input.documents?.[slot], 40); if (id && FILE_ID.test(id)) docs[slot] = id; else if (existing?.documents?.[slot]) docs[slot] = existing.documents[slot]; }
+  const apob = Array.isArray(input.apob) ? input.apob.slice(0, 50).map(b => ({ name: str(b?.name, 200), address: str(b?.address, 600) })).filter(b => b.name || b.address) : (existing?.apob || []);
   const r = {
     entity_id: str(input.entity_id, 30), type, number: '', state: '', active_from: optDate(input.active_from, 'Active from', errors),
     active_to: optDate(input.active_to, 'Active to / expiry', errors), filing_frequency: str(input.filing_frequency, 20) || null, regime: str(input.regime, 20) || null,
@@ -131,9 +133,11 @@ function cleanRegistration(input, org, existing) {
     // a form that does not show the flags does not send them: the stored ones are kept
     portal_url: str(input.portal_url, 300), flags: input.flags === undefined ? { ...(existing?.flags || {}) } : cleanFlags(input.flags, REG_FLAGS), status: input.status === 'inactive' ? 'inactive' : 'active', notes: str(input.notes, 2000),
     city: str(input.city, 100), division: str(input.division, 150), range: str(input.range, 150), unit: str(input.unit, 150), traces_user_id: str(input.traces_user_id, 60),
-    apob: (Array.isArray(input.apob) ? input.apob : []).slice(0, 50).map(b => ({ name: str(b?.name, 200), address: str(b?.address, 600) })).filter(b => b.name || b.address),
+    apob,
     documents: docs,
   };
+  // saved places of business can be corrected, not removed (a form that does not show them keeps them)
+  if (existing && (existing.apob || []).length > apob.length) errors.push('A place of business already saved cannot be removed — correct its branch name or address instead');
   if (input.strict === true) {
     for (const k of REQUIRED[type] || []) if (!(k.startsWith('doc:') ? r.documents[k.slice(4)] : r[k] || (k === 'state' && input.state))) errors.push(`${REQUIRED_LABEL[k]} is compulsory`);
   }

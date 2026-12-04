@@ -131,6 +131,7 @@ function RegistrationModal({ rec, meta, org, onClose, onSaved }) {
   });
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const savedApob = (rec?.apob || []).length;                       // saved places of business can be corrected, not removed
   const t = f.type || '';
   const set = (k, v) => setF(x => ({ ...x, [k]: v }));
   const setDoc = (slot, id) => setF(x => ({ ...x, documents: { ...(x.documents || {}), [slot]: id } }));
@@ -193,7 +194,7 @@ function RegistrationModal({ rec, meta, org, onClose, onSaved }) {
               <div key={i} style={{ display: 'grid', gridTemplateColumns: 'minmax(140px, 1fr) minmax(200px, 2fr) auto', gap: 8, marginBottom: 6 }}>
                 <Input placeholder="Branch name" value={b.name || ''} onChange={e => setApob(i, 'name', e.target.value)} aria-label={`Branch name ${i + 1}`} />
                 <Input placeholder="Branch address" value={b.address || ''} onChange={e => setApob(i, 'address', e.target.value)} aria-label={`Branch address ${i + 1}`} />
-                <Btn small kind="ghost" onClick={() => setF(x => ({ ...x, apob: x.apob.filter((_, j) => j !== i) }))}>Remove</Btn>
+                {i >= savedApob ? <Btn small kind="ghost" onClick={() => setF(x => ({ ...x, apob: x.apob.filter((_, j) => j !== i) }))}>Remove</Btn> : <span />}
               </div>
             ))}
             <Btn small onClick={() => setF(x => ({ ...x, apob: [...(x.apob || []), { name: '', address: '' }] }))}>+ Add place of business</Btn>
@@ -341,7 +342,11 @@ export default function MastersTab({ meta, org, users, stamp, onChanged }) {
   const approve = (kind, id) => api.approveOrg(kind, id).then(() => { setMsg('Approved'); onChanged(); }).catch(e => setErr(errMsg(e)));
   const statusCell = x => <>{(() => { const [t, l] = STATUS_TAG[x.data_status] || ['grey', x.data_status]; return <Tag tone={t}>{l}</Tag>; })()}{x.warnings?.length > 0 && <div style={{ ...S.small, color: C.amber }}>{x.warnings.join('; ')}</div>}</>;
   const approveBtn = (kind, x) => (r.approve && x.data_status === 'draft' ? <Btn small onClick={e => { e.stopPropagation(); approve(kind, x.id); }}>Approve</Btn> : null);
-  const add = kind => (r.master ? <Btn kind="onNavy" small onClick={() => setEdit({ kind, rec: null })}>Add {kind}</Btn> : null);
+  // entities and registrations: every user of the module may add and edit (not read-only auditors; a user limited to some companies
+  // cannot add a new company); establishments, people and events keep needing "Master data". Nothing here can be deleted.
+  const canOrg = !meta.actor.auditor;
+  const canAdd = kind => (kind === 'entity' ? canOrg && !meta.actor.scoped : kind === 'registration' ? canOrg : r.master);
+  const add = kind => (canAdd(kind) ? <Btn kind="onNavy" small onClick={() => setEdit({ kind, rec: null })}>Add {kind}</Btn> : null);
   return (
     <div>
       {err && <Note tone="error">{err}</Note>}
@@ -350,10 +355,10 @@ export default function MastersTab({ meta, org, users, stamp, onChanged }) {
       {/* Establishments, People and Events are hidden at the user's request (2 Dec 2026); their records and sections below are kept */}
       <Tabs value={tab} onChange={setTab} tabs={[{ id: 'entities', label: 'Entities', count: org.entities.length }, { id: 'registrations', label: 'Registrations', count: org.registrations.length }, { id: 'team', label: 'Team mapping' }, ...(r.master ? [{ id: 'import', label: 'Import' }] : [])]} />
       {tab === 'entities' && <Section title="Legal entities" sub="Group → entity. Entity-level obligations (ITR, ROC, advance tax) are created once per entity, never once per GSTIN." right={add('entity')} flush>
-        <Table rows={org.entities} onRow={r.master ? x => setEdit({ kind: 'entity', rec: x }) : undefined} empty="No entities yet. Add one, import the template, or carry over the Compliance v1 companies (Import)."
+        <Table rows={org.entities} onRow={canOrg ? x => setEdit({ kind: 'entity', rec: x }) : undefined} empty="No entities yet. Add one, import the template, or carry over the Compliance v1 companies (Import)."
           cols={[{ label: 'Entity', render: x => <><b>{x.short_code}</b> {x.legal_name}<div style={S.small}>{meta.constants.entity_types[x.type]}{x.listed ? ` · listed (${(x.exchanges || []).join(', ')})` : ''}</div></> }, { label: 'PAN', key: 'pan' }, { label: 'CIN / LLPIN', render: x => x.cin || x.llpin || '—', hideSm: true }, { label: 'Status', render: statusCell }, { label: '', render: x => approveBtn('entity', x) }]} /></Section>}
       {tab === 'registrations' && <Section title="Registrations" sub="GSTIN (regular / ISD / TDS / TCS), TAN, PF, ESIC, PT, LWF, IEC, licences — each with its own tasks. Several GSTINs in one state are tracked separately." right={add('registration')} flush>
-        <Table rows={org.registrations} onRow={r.master ? x => setEdit({ kind: 'registration', rec: x }) : undefined} empty="No registrations"
+        <Table rows={org.registrations} onRow={canOrg ? x => setEdit({ kind: 'registration', rec: x }) : undefined} empty="No registrations"
           cols={[{ label: 'Entity', render: x => ent.get(x.entity_id)?.short_code }, { label: 'Type', render: x => meta.constants.reg_types[x.type] }, { label: 'Number', render: x => <b>{x.number}</b> }, { label: 'State', key: 'state' }, { label: 'Frequency', render: x => x.filing_frequency || <i style={{ color: C.amber }}>not recorded</i> }, { label: 'Active', render: x => `${x.active_from ? dt(x.active_from) : '—'} → ${x.active_to ? dt(x.active_to) : 'open'}`, hideSm: true }, { label: 'Files', hideSm: true, render: x => { const n = Object.values(x.documents || {}).filter(Boolean).length; return n ? `${n} attached` : (x.type === 'GST_REGULAR' || x.type === 'GST_ISD') ? <i style={{ color: C.amber }}>certificate missing</i> : '—'; } }, { label: 'Status', render: statusCell }, { label: '', render: x => approveBtn('registration', x) }]} /></Section>}
       {tab === 'establishments' && <Section title="Establishments / branches" right={add('establishment')} flush>
         <Table rows={org.establishments} onRow={r.master ? x => setEdit({ kind: 'establishment', rec: x }) : undefined} empty="No establishments"
