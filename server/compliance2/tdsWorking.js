@@ -103,20 +103,25 @@ function mount(router, h) {
     res.json(await eng().cancel(req.c2.sp, e.id));
   }));
 
-  /** The working with each row's challan (when paid); paid rows that are no longer in Zoho's documents are listed apart */
+  /**
+   * The working with each row's challan (when paid) and its interest for late payment (lib/tdsChallans.js); paid rows that are no
+   * longer in Zoho's documents are listed apart
+   */
   async function workingWithChallans(sp, e, months, map) {
     const w = await eng().working(sp, e, months, map.accounts);
     const doc = await store.read(TC.KEY(sp, e.id), TC.EMPTY());
-    const idx = TC.index(doc);
+    const idx = TC.index(doc), iidx = TC.interestIndex(doc);
+    const today = U.todayIST();
     const keys = new Set();
     for (const r of w.rows) {
       keys.add(r.key);
       const p = idx.get(r.key);
       if (p) { r.challan = TC.view(p.challan); r.paid_tds = p.paid.tds; r.paid_changed = Math.abs(p.paid.tds - r.tds) > 0.005; }
+      r.interest = TC.rowInterest(r, idx, iidx, today);
     }
     const inPeriod = d => months.includes(String(d).slice(0, 7));
     const orphans = [...idx.values()].filter(p => inPeriod(p.paid.date) && !keys.has(p.paid.key)).map(p => ({ ...p.paid, challan: TC.view(p.challan) }));
-    return { ...w, orphans, has_challans: doc.challans.some(c => c.status === 'active') };
+    return { ...w, orphans, has_challans: doc.challans.some(c => c.status === 'active'), today, interest_rule: { rate: TC.RATE } };
   }
 
   router.get('/tdsw/working', gate(), wrap(async (req, res) => {
@@ -159,7 +164,7 @@ function mount(router, h) {
       S.set(t, sp, 'files', files);
       t.set(TC.KEY(sp, e.id), doc);
       await audit(t, req, { action: 'tds_challan_submitted', object_type: 'tdsw_challan', object_id: x.id, entity_id: e.id, after: { ...x, rows: x.rows.length },
-        summary: `${e.short_code}: challan ${x.challan_no} (BSR ${x.bsr_code}, ${x.deposit_date}) ₹${x.amount} for ${x.rows.length} transaction(s), TDS ₹${x.selected_total} — ${x.sections.map(s => `${s.section} ₹${s.tds}`).join(', ')}`.slice(0, 600) });
+        summary: `${e.short_code}: challan ${x.challan_no} (BSR ${x.bsr_code}, ${x.deposit_date}) ₹${x.amount} for ${x.rows.length} transaction(s), TDS ₹${x.selected_total}${x.interest_total ? `, interest ₹${x.interest_total} (calculated ₹${x.interest_calc_total})` : ''} — ${x.sections.map(s => `${s.section} ₹${s.tds}${s.interest ? ` + interest ₹${s.interest}` : s.interest_mode === 'later' ? ` (interest ₹${s.interest_calc} to be paid later)` : ''}`).join(', ')}`.slice(0, 600) });
       return x;
     });
     h.autoCopyFiles?.(sp, [c.file_id]);                               // the challan copy goes to its OneDrive folder

@@ -319,7 +319,7 @@ test('challans: compulsory fields, amounts from the working, no transaction paid
   err({ ...good, keys: ['vendor_credit:C1:T1'] }, /add up to no TDS/);
   const c = TC.create(d, { ...good, amount: 176.5 }, ctx);                         // ₹0.50 short on one section: rounding, accepted
   assert.equal(c.selected_total, 177); assert.equal(c.difference, -0.5);
-  assert.deepEqual(c.sections, [{ section: '194C', count: 2, tds: 177 }]);
+  assert.deepEqual(c.sections, [{ section: '194C', count: 2, tds: 177, interest_only_count: 0, interest_calc: 0, interest: 0, interest_mode: 'now' }]);
   assert.equal(c.rows[0].tds, 227, 'the amounts are the working\'s, kept as paid');
   err({ ...good, keys: ['bill:B1:T1', 'journal:J1:A194J:0'], challan_no: '2' }, /already paid by challan 12345/);
   err({ ...good, keys: ['journal:J1:A194J:0'], amount: 10001 }, /already recorded/);
@@ -532,4 +532,112 @@ test('routes: fetching May also lists the months before it and keeps a bill date
   await fetchAll('m', { entity_id: ent.id, fy: '2026-27', period: 'month', from: '2026-04', to: '2026-04' });
   const apr = ok(await call('c', 'GET', `/tdsw/working?entity_id=${ent.id}&fy=2026-27&period=month&from=2026-04&to=2026-04`));
   assert.ok(!apr.rows.some(r => r.number === 'LATE-1'), 'not in April: Zoho booked it in May');
+});
+
+// ── Interest for late payment (section 201(1A): 1.5% per month or part of a month) ──
+test('interest: 1.5% per month or part of a month from the month of deduction to the month of payment, when paid after the 7th of the next month (30 April for March)', () => {
+  const i = (d, upto) => { const x = TC.interest(d, 1000, upto); return [x.due, x.months, x.rate, x.amount]; };
+  assert.deepEqual(i('2026-04-15', '2026-06-08'), ['2026-05-07', 3, 4.5, 45], 'April paid on 8 June: Apr, May, Jun = 4.5%');
+  assert.deepEqual(i('2026-05-31', '2026-06-08'), ['2026-06-07', 2, 3, 30], 'May paid on 8 June: May, Jun = 3%');
+  assert.deepEqual(i('2026-04-01', '2026-05-07'), ['2026-05-07', 0, 0, 0], 'paid on the 7th: in time');
+  assert.deepEqual(i('2026-04-30', '2026-05-08'), ['2026-05-07', 2, 3, 30], 'one day late is still two months (April and May)');
+  assert.deepEqual(i('2027-03-10', '2027-04-30'), ['2027-04-30', 0, 0, 0], 'March: due 30 April');
+  assert.deepEqual(i('2027-03-10', '2027-05-01'), ['2027-04-30', 3, 4.5, 45]);
+  assert.deepEqual(i('2026-12-05', '2027-01-08'), ['2027-01-07', 2, 3, 30], 'December: due 7 January of the next year');
+  assert.equal(TC.interest('2026-04-15', -200, '2026-06-08').amount, -9, 'a vendor credit reduces the interest of its section');
+  assert.equal(TC.spread(100, [45, 30, -5]).reduce((s, x) => Math.round((s + x) * 100) / 100, 0), 100);
+  assert.deepEqual(TC.spread(10.01, [1, 1, 1]), [3.34, 3.34, 3.33]);
+  assert.deepEqual(TC.spread(20, [22.5, 9]), [14.29, 5.71]);
+});
+
+test('challans: interest on late payment — calculated by default, as per the Income Tax portal when entered, or left for later and paid on an interest-only challan', () => {
+  const rows = [
+    { key: 'A1', date: '2026-04-15', section: '194C', type: 'Bill', number: 'A-1', vendor_name: 'Alpha', pan: 'ABCDE1234F', tds: 1000 },
+    { key: 'A2', date: '2026-05-31', section: '194C', type: 'Bill', number: 'A-2', vendor_name: 'Alpha', pan: 'ABCDE1234F', tds: 2000 },
+    { key: 'J1', date: '2026-04-20', section: '194J', type: 'Journal', number: 'J-1', vendor_name: 'Beta', pan: '', tds: 500 },
+    { key: 'J2', date: '2026-05-10', section: '194J', type: 'Bill', number: 'J-2', vendor_name: 'Beta', pan: '', tds: 300 },
+  ];
+  const ctx = { rows, entityId: 'E-1', actor: { id: 'u', name: 'Maker' }, today: '2026-12-04' };
+  const base = { deposit_date: '2026-06-08', bsr_code: '0510308', file_id: 'F-1', fy: '2026-27', period: { kind: 'month', from: '2026-04', to: '2026-05' } };
+  const d = TC.EMPTY();
+  // 194C: April and May paid on 8 June → 1000 × 4.5% + 2000 × 3% = 45 + 60 = 105 (the calculated amount when none is entered)
+  assert.throws(() => TC.create(d, { ...base, keys: ['A1', 'A2'], amount: 3000, challan_no: '1' }, ctx), /less than the TDS selected ₹3,000 \+ interest ₹105 = ₹3,105/);
+  const c1 = TC.create(d, { ...base, keys: ['A1', 'A2'], amount: 3105, challan_no: '1' }, ctx);
+  assert.deepEqual([c1.selected_total, c1.interest_total, c1.interest_calc_total, c1.difference], [3000, 105, 105, 0]);
+  assert.deepEqual(c1.rows.map(r => [r.key, r.interest_months, r.interest_rate, r.interest_calc, r.interest, r.interest_paid]), [['A1', 3, 4.5, 45, 45, true], ['A2', 2, 3, 60, 60, true]]);
+  // 194J: the portal shows ₹20 instead of 500 × 4.5% + 300 × 3% = 22.50 + 9 = 31.50 → spread over the two to the paisa
+  const c2 = TC.create(d, { ...base, keys: ['J1', 'J2'], amount: 820, challan_no: '2', interest: { '194J': { mode: 'now', amount: 20 } } }, ctx);
+  assert.deepEqual([c2.interest_calc_total, c2.interest_total, c2.difference], [31.5, 20, 0]);
+  assert.deepEqual(c2.rows.map(r => r.interest), [14.29, 5.71]);
+  const st = (dd, k) => TC.rowInterest(rows.find(r => r.key === k), TC.index(dd), TC.interestIndex(dd), '2026-12-04');
+  assert.deepEqual([st(d, 'A1').status, st(d, 'A1').amount, st(d, 'A1').paid, st(d, 'A1').basis, st(d, 'A1').upto], ['paid', 45, 45, 'deposit', '2026-06-08']);
+  assert.deepEqual([st(d, 'J1').status, st(d, 'J1').amount, st(d, 'J1').paid, st(d, 'J1').paid_on.challan_no], ['paid', 22.5, 14.29, '2']);
+  assert.throws(() => TC.create(d, { ...base, keys: ['A1'], amount: 50, deposit_date: '2026-07-01', challan_no: '9' }, ctx), /already paid by challan 1 .*with their interest/);
+
+  // interest left for later, then paid alone as per the portal
+  const d2 = TC.EMPTY();
+  assert.throws(() => TC.create(d2, { ...base, keys: ['A1'], amount: 1000, challan_no: '3', interest: { '194C': { mode: 'now', amount: -1 } } }, ctx), /₹0 or more/);
+  assert.throws(() => TC.create(d2, { ...base, keys: ['A1'], amount: 1045, challan_no: '3', interest: { '194C': { mode: 'now', amount: 45.123 } } }, ctx), /at most 2 decimals/);
+  const c3 = TC.create(d2, { ...base, keys: ['A1'], amount: 1000, challan_no: '3', interest: { '194C': { mode: 'later' } } }, ctx);
+  assert.deepEqual([c3.interest_total, c3.sections[0].interest_mode, c3.sections[0].interest_calc, c3.rows[0].interest_paid], [0, 'later', 45, false]);
+  let s = st(d2, 'A1');
+  assert.deepEqual([s.status, s.amount, s.basis, s.upto], ['due', 45, 'deposit', '2026-06-08'], 'TDS paid late, interest still due — fixed at the TDS deposit date');
+  assert.throws(() => TC.create(d2, { ...base, keys: ['A1'], amount: 40, deposit_date: '2026-06-01', challan_no: '4' }, ctx), /cannot be dated before/);
+  assert.throws(() => TC.create(d2, { ...base, keys: ['A1'], amount: 40, deposit_date: '2026-07-10', challan_no: '4', interest: { '194C': { mode: 'later' } } }, ctx), /choose "on this challan"/);
+  assert.throws(() => TC.create(d2, { ...base, keys: ['A1'], amount: 40, deposit_date: '2026-07-10', challan_no: '4', interest: { '194C': { mode: 'now', amount: 0 } } }, ctx), /no interest is entered/);
+  assert.throws(() => TC.create(d2, { ...base, keys: ['A1'], amount: 38, deposit_date: '2026-07-10', challan_no: '4', interest: { '194C': { amount: 40 } } }, ctx), /less than the TDS selected ₹0 \+ interest ₹40/);
+  const c4 = TC.create(d2, { ...base, keys: ['A1'], amount: 40, deposit_date: '2026-07-10', challan_no: '4', interest: { '194C': { amount: 40 } } }, ctx);
+  assert.deepEqual([c4.interest_only, c4.selected_total, c4.interest_total, c4.rows[0].tds, c4.rows[0].interest_only, c4.rows[0].interest_calc, c4.rows[0].interest_rate], [true, 0, 40, 0, true, 45, 4.5]);
+  s = st(d2, 'A1');
+  assert.deepEqual([s.status, s.amount, s.paid, s.paid_on.challan_no], ['paid', 45, 40, '4']);
+  assert.equal(TC.index(d2).get('A1').challan.challan_no, '3', 'the TDS stays on its own challan');
+  assert.throws(() => TC.create(d2, { ...base, keys: ['A1'], amount: 40, deposit_date: '2026-07-11', challan_no: '5', interest: { '194C': { amount: 40 } } }, ctx), /already paid by challan 3 .*with their interest/);
+  assert.ok(!TC.coversMonth({ challans: [c4] }, '2026-04'), 'an interest-only challan does not close the monthly TDS deposit task');
+  assert.ok(TC.coversMonth(d2, '2026-04'), 'the TDS challan does');
+  assert.throws(() => TC.cancel(d2, c3.id, 'Wrong challan typed', { name: 'F' }), /Challan 4 .*paid the interest/);
+  TC.cancel(d2, c4.id, 'Interest amount typed wrong', { id: 'f', name: 'F' });
+  assert.equal(st(d2, 'A1').status, 'due', 'cancelling the interest challan makes the interest due again');
+  TC.cancel(d2, c3.id, 'Wrong challan typed', { id: 'f', name: 'F' });
+  s = st(d2, 'A1');
+  assert.deepEqual([s.status, s.months, s.rate, s.amount, s.basis, s.upto], ['accruing', 9, 13.5, 135, 'today', '2026-12-04'], 'unpaid: counted till today');
+  assert.equal(TC.rowInterest({ ...rows[0], date: '2026-11-20' }, new Map(), new Map(), '2026-12-04').status, 'not_due');
+  // paid in time: no interest, nothing to enter
+  const d3 = TC.EMPTY();
+  const c5 = TC.create(d3, { ...base, keys: ['A1'], amount: 1000, deposit_date: '2026-05-07', challan_no: '6', interest: { '194C': { mode: 'later' } } }, ctx);
+  assert.deepEqual([c5.interest_total, c5.sections[0].interest_mode, c5.rows[0].interest_paid, st(d3, 'A1').status], [0, 'now', true, 'none']);
+  // an older challan (before interest was recorded) paid late: its interest shows as due, worked out from its deposit date
+  const legacy = { challans: [{ id: 'OLD', status: 'active', challan_no: '7', bsr_code: '0510308', deposit_date: '2026-06-08', amount: 1000, file_id: 'F', rows: [{ key: 'A1', date: '2026-04-15', tds: 1000 }] }] };
+  assert.deepEqual([st(legacy, 'A1').status, st(legacy, 'A1').amount], ['due', 45]);
+});
+
+test('routes: interest — each row carries its interest; a late challan records it as per the Income Tax portal; the working then shows it paid', async () => {
+  const U = require('../lib/util');
+  const Z = fakeZoho();
+  require('..').init({ zr: Z.zr, tdsWorking: { ratePerMin: 600000, concurrency: 3 } });
+  const ent = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Interest Pvt Ltd', short_code: 'SYNI', type: 'PRIVATE', pan: 'ZZZCI8307K', cin: 'U74999GJ2019PTC830007', zoho_org_id: '90000000007' })).record;
+  ok(await call('m', 'GET', `/tdsw/accounts?entity_id=${ent.id}`));
+  ok(await call('m', 'PUT', '/tdsw/mapping', { entity_id: ent.id, accounts: [{ account_id: 'A194C' }, { account_id: 'A194J' }] }));
+  const per = { entity_id: ent.id, fy: '2026-27', period: 'month', from: '2026-04', to: '2026-04' };
+  await fetchAll('m', per);
+  const q = `entity_id=${ent.id}&fy=2026-27&period=month&from=2026-04&to=2026-04`;
+  let w = ok(await call('c', 'GET', `/tdsw/working?${q}`));
+  const today = U.todayIST();
+  assert.equal(w.today, today);
+  let jr = w.rows.find(r => r.number === 'JR-1');
+  const now = TC.interest('2026-04-30', 10000, today);
+  assert.deepEqual([jr.interest.status, jr.interest.months, jr.interest.rate, jr.interest.amount, jr.interest.basis, jr.interest.due], [now.months ? 'accruing' : 'not_due', now.months, now.rate, now.amount, 'today', '2026-05-07']);
+  const pdf = Buffer.from('%PDF-1.4\n% synthetic challan copy\n%%EOF\n');
+  const file = ok(await call('m', 'POST', '/files', undefined, { form: H.fileForm(pdf, 'challan-194J.pdf', { entity_id: ent.id, kind: 'challan' }) })).file;
+  // 194J of April paid on 8 June: 10,000 × 4.5% = 450 calculated; the portal shows 400
+  const body = { ...per, keys: [jr.key], deposit_date: '2026-06-08', bsr_code: '0510308', challan_no: '50001', file_id: file.id, interest: { '194J': { mode: 'now', amount: 400 } } };
+  assert.match((await call('m', 'POST', '/tdsw/challans', { ...body, amount: 10000 })).body.error, /less than the TDS selected ₹10,000 \+ interest ₹400 = ₹10,400/);
+  const c = ok(await call('m', 'POST', '/tdsw/challans', { ...body, amount: 10400 })).challan;
+  assert.deepEqual([c.selected_total, c.interest_total, c.interest_calc_total, c.difference], [10000, 400, 450, 0]);
+  w = ok(await call('c', 'GET', `/tdsw/working?${q}`));
+  jr = w.rows.find(r => r.number === 'JR-1');
+  assert.deepEqual([jr.interest.status, jr.interest.rate, jr.interest.amount, jr.interest.paid, jr.interest.basis, jr.interest.upto, jr.interest.paid_on.challan_no], ['paid', 4.5, 450, 400, 'deposit', '2026-06-08', '50001']);
+  const list = ok(await call('c', 'GET', `/tdsw/challans?entity_id=${ent.id}&fy=2026-27`)).challans;
+  assert.deepEqual(list.map(x => [x.challan_no, x.interest_total, x.sections[0].interest_calc]), [['50001', 400, 450]]);
+  const audit = ok(await call('1', 'GET', '/audit?limit=300'));
+  assert.ok((audit.entries || audit.rows || audit.items || []).some(x => x.action === 'tds_challan_submitted' && /interest ₹400 \(calculated ₹450\)/.test(x.summary || '')), 'the audit trail keeps both amounts');
 });

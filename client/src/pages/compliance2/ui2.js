@@ -32,13 +32,13 @@ export function Pills({ items, value, onChange, label = 'Views' }) {
 }
 
 /** Four stat cards — numbers in the demo's purple / teal / amber / rose */
-export function Stats({ items }) {
+export function Stats({ items, min = 200, valueSize = 28 }) {
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14, marginBottom: 18 }}>
+    <div style={{ display: 'grid', gridTemplateColumns: `repeat(auto-fit, minmax(${min}px, 1fr))`, gap: 14, marginBottom: 18 }}>
       {items.map((it, i) => (
         <div key={it.label} style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 12, padding: 18, fontSize: 12, color: '#738097', minWidth: 0 }}>
           <div>{it.label}</div>
-          <div style={{ color: it.color || STAT_COLORS[i % 4], fontSize: 28, fontWeight: 800, letterSpacing: -1, margin: '8px 0', overflowWrap: 'anywhere', fontVariantNumeric: 'tabular-nums' }}>{it.value}</div>
+          <div style={{ color: it.color || STAT_COLORS[i % 4], fontSize: valueSize, fontWeight: 800, letterSpacing: -1, margin: '8px 0', overflowWrap: 'anywhere', fontVariantNumeric: 'tabular-nums' }}>{it.value}</div>
           {it.sub && <div style={{ lineHeight: 1.4 }}>{it.sub}</div>}
         </div>
       ))}
