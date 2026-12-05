@@ -77,6 +77,7 @@ const HEAD = [
   ['escalation_date', t => /escalation date/.test(t)],
   ['escalation_pct', t => /escalation/.test(t) && /%|percent|pct/.test(t)],
   ['security_deposit', t => /deposit/.test(t)],
+  ['row_id', t => /^client id\b/.test(t)],            // the downloaded client list's own key (exact match, no name matching)
 ];
 const KIND = { monthly_amount: 'amount', security_deposit: 'amount', escalation_pct: 'pct', agreement_start: 'date', agreement_end: 'date', lockin_end: 'date', escalation_date: 'date' };
 
@@ -133,7 +134,7 @@ function parseWorkbook(buffer) {
     if (!cols || cols.client === undefined) continue;
     const client = text(cols.client);
     if (!client || /^(sub ?)?total\b/i.test(client) || /claude remarks/i.test(client)) continue;
-    const row = { row: R + 1, group, client, branch: cols.branch !== undefined ? text(cols.branch) : '', values: {}, problems: [] };
+    const row = { row: R + 1, group, client, branch: cols.branch !== undefined ? text(cols.branch) : '', row_id: cols.row_id !== undefined ? text(cols.row_id) : '', values: {}, problems: [] };
     for (const f of IC.MANUAL_FIELDS) {
       if (cols[f] === undefined) continue;
       const c = cell(cols[f]);
@@ -186,7 +187,7 @@ function findBranch(name, branches) {
  *   pairs       Map customer id → Set of branch ids seen on its invoices (to pick the branch when the file has none / to prefer)
  * → report { actions, counts }
  */
-function applyImport(doc, parsed, { customers = [], branches = [], pairs = new Map(), by = 'import', at = new Date().toISOString(), newId, file = '' }) {
+function applyImport(doc, parsed, { customers = [], branches = [], pairs = new Map(), by = 'import', at = new Date().toISOString(), newId, file = '', icNames = IC.DEFAULTS.intercompany_names }) {
   doc.clients = doc.clients || {};
   const withInvoices = new Set(pairs.keys());
   const noBranches = !branches.length;
@@ -201,7 +202,11 @@ function applyImport(doc, parsed, { customers = [], branches = [], pairs = new M
   for (const g of IC.GROUP_KEYS) {
     for (const x of parsed.sections[g] || []) {
       const a = { row: x.row, group: g, client: x.client, branch: x.branch, problems: [...x.problems], changes: [], kept: [] };
-      const cm = findCustomer(x.client, customers, withInvoices);
+      // a row of the downloaded client list: its Client ID names the row (a kept row, or a Zoho customer + branch not kept yet)
+      const rid = String(x.row_id || '').trim();
+      const ridRow = rid && doc.clients[rid] && !doc.clients[rid].deleted ? doc.clients[rid] : null;
+      const ridZ = !ridRow && /^z:[^:]+:[^:]+$/.test(rid) ? IN.linksOf({ id: rid })[0] : null;
+      const cm = ridRow || ridZ ? null : findCustomer(x.client, customers, withInvoices);
       let bm = null;
       if (cm && !noBranches) {
         bm = findBranch(x.branch, branches);
@@ -211,7 +216,14 @@ function applyImport(doc, parsed, { customers = [], branches = [], pairs = new M
         }
       }
       let id;
-      if (cm && (bm || noBranches)) {
+      if (ridRow) {
+        id = rid;
+        a.match = { customer: ridRow.zoho_cname || ridRow.client_label || x.client, customer_how: 'Client ID', branch: ridRow.zoho_bname || ridRow.branch_label || x.branch, branch_how: 'Client ID' };
+        if (!IN.linksOf(ridRow).length) a.unlinked = true;
+      } else if (ridZ) {
+        id = claim.get(IN.linkKey(ridZ.cust, ridZ.bid)) || rid;
+        a.match = { customer: x.client, customer_how: 'Client ID', branch: x.branch, branch_how: 'Client ID' };
+      } else if (cm && (bm || noBranches)) {
         const bid = noBranches ? '' : bm.b.id;
         id = claim.get(IN.linkKey(cm.c.id, bid)) || IN.autoId(cm.c.id, bid);
         a.match = { customer: cm.c.name, customer_how: cm.how, branch: bm ? bm.b.name : '', branch_how: bm ? bm.how : '' };
@@ -225,6 +237,11 @@ function applyImport(doc, parsed, { customers = [], branches = [], pairs = new M
       seen.add(dupKey);
       let row = id ? doc.clients[id] : null;
       const isNew = !row || row.deleted;
+      // a Zoho client with nothing filled in (most rows of a downloaded client list) and in its usual group: nothing to keep
+      const hasData = Object.keys(x.values).length || Object.keys(x.byMonth || {}).length;
+      if (isNew && !a.unlinked && !hasData && IN.autoGroup(a.match.customer || x.client, icNames) === g) {
+        a.id = id; a.action = 'unchanged'; counts.unchanged++; actions.push(a); continue;
+      }
       if (isNew) {
         if (!id) id = newId('cl');
         row = { id, source: a.unlinked ? 'import' : 'zoho', created_by: by, created_at: at, src: {}, history: [] };
@@ -251,9 +268,10 @@ function applyImport(doc, parsed, { customers = [], branches = [], pairs = new M
         row.src.monthly_by_month = { ...(row.src.monthly_by_month || {}), [m]: 'import' };
         a.changes.push(`monthly:${m}`);
       }
-      const curGroup = row.group || '';
+      // the section the row is in; the same as the group the client already has (kept, or found by name) changes nothing
+      const curGroup = row.group || IN.autoGroup(row.zoho_cname || row.client_label || x.client, icNames);
       if (curGroup !== g) {
-        if (!isNew && row.src.group === 'manual' && curGroup) a.kept.push('group');
+        if (!isNew && row.src.group === 'manual' && row.group) a.kept.push('group');
         else { hist.push({ at, by, field: 'group', from: curGroup || null, to: g, via: 'import' }); row.group = g; row.src.group = 'import'; a.changes.push('group'); }
       }
       if (hist.length) { row.history = [...(row.history || []), ...hist].slice(-60); row.updated_by = by; row.updated_at = at; }

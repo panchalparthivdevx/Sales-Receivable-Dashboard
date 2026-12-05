@@ -211,30 +211,91 @@ function claims(doc) {
   return { rows, claim };
 }
 
-const blankCell = () => ({ basic: 0, inv: 0, tds: 0, rec: 0, received: 0, credits: 0, wo: 0, out: 0, n: 0, dates: [], invoices: [] });
-const CELL_NUM = ['basic', 'inv', 'tds', 'rec', 'received', 'credits', 'wo', 'out'];
-function addTo(cell, at, key) {
-  for (const k of CELL_NUM) cell[k] = r2(cell[k] + at[k]);
+// space = Basic Amount of the invoices of the contract's categories (compared with Monthly Billing)
+const blankCell = () => ({ basic: 0, inv: 0, tds: 0, rec: 0, received: 0, credits: 0, wo: 0, out: 0, space: 0, n: 0, space_n: 0, dates: [], invoices: [], space_invoices: [] });
+const CELL_NUM = ['basic', 'inv', 'tds', 'rec', 'received', 'credits', 'wo', 'out', 'space'];
+function addTo(cell, at, key, cat = '') {
+  const space = isSpace(cat);
+  for (const k of CELL_NUM) cell[k] = r2(cell[k] + (k === 'space' ? (space ? at.basic : 0) : at[k]));
   cell.n += 1;
+  if (space) { cell.space_n += 1; cell.space_invoices.push(key); }
   for (const p of at.pays) if (p.amt > 0 || p.wh > 0) cell.dates.push(p.eff);
   cell.invoices.push(key);
 }
 const finishCell = c => ({ ...c, dates: [...new Set(c.dates)].sort() });
 
+// ── Monthly Billing derived from the contract ────────────────────────────────
+
+const DAY = 86400e3;
+const dayMs = d => Date.UTC(Number(d.slice(0, 4)), Number(d.slice(5, 7)) - 1, Number(d.slice(8, 10)));
+const isoOf = ms => new Date(ms).toISOString().slice(0, 10);
+const nextDay = d => isoOf(dayMs(d) + DAY);
+const prevDay = d => isoOf(dayMs(d) - DAY);
+const daysIn = (a, b) => Math.round((dayMs(b) - dayMs(a)) / DAY) + 1;     // a..b inclusive
+const isLeap = y => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+/** The same day n years later (29 Feb → 28 Feb in a common year) */
+function addYears(d, n) {
+  const y = Number(d.slice(0, 4)) + n, md = d.slice(5);
+  return md === '02-29' && !isLeap(y) ? `${y}-02-28` : `${y}-${md}`;
+}
+/** Escalations in force on day d: 0 before the escalation date, 1 from it, one more on each anniversary (the user, 5 Dec 2026) */
+function escalationsOn(d, esc) {
+  if (!esc || d < esc) return 0;
+  let n = Number(d.slice(0, 4)) - Number(esc.slice(0, 4));
+  if (addYears(esc, n) > d) n--;
+  return n + 1;
+}
+
 /**
- * "Monthly Billing / Contract Amount / Budgeted Amount" of a client for a month (kept by hand, shown first in each month block):
- * an amount set for that month wins (0 included); otherwise the client's every-month amount — but only inside the agreement period
- * when its start / end dates are entered. → { amount, src: 'month' | 'default' } or null
+ * The contract amount of one month, from the client's Monthly Billing / Contract Amount (the amount BEFORE the escalation date),
+ * the agreement period and the escalation (rules the user chose on 5 Dec 2026):
+ *   - only the days inside the agreement start / end count, pro-rata by days of the month (15-Nov start → 16/30 of November);
+ *   - from the Escalation Date the amount rises by Escalation %, and again every 12 months after it, each time on the latest amount
+ *     (compounding); a month with an escalation inside it is split by days at the old and the new amount.
+ * → { amount, src: 'default', base, days, parts: [{ from, to, days, rate, steps }], note } or null (no amount / outside the agreement)
+ */
+function contractMonth(manual, m) {
+  const def = manual && manual.monthly_amount;
+  if (def === '' || def === null || def === undefined) return null;
+  const base = num(def);
+  const first = M.monthStart(m), last = M.monthEnd(m), days = Number(last.slice(8));
+  const st = M.isDate(manual.agreement_start) ? manual.agreement_start : '';
+  const en = M.isDate(manual.agreement_end) ? manual.agreement_end : '';
+  const from = st && st > first ? st : first;
+  const to = en && en < last ? en : last;
+  if (from > to) return null;
+  const pct = num(manual.escalation_pct);
+  const esc = pct > 0 && M.isDate(manual.escalation_date) ? manual.escalation_date : '';
+  const parts = [];
+  let total = 0;
+  for (let d = from; d <= to;) {
+    const k = escalationsOn(d, esc);
+    const change = esc ? addYears(esc, k) : null;            // the next escalation after day d (k = 0 → the escalation date itself)
+    const segEnd = change && change <= to ? prevDay(change) : to;
+    const n = daysIn(d, segEnd);
+    const rate = base * Math.pow(1 + pct / 100, esc ? k : 0);
+    total += (rate * n) / days;
+    parts.push({ from: d, to: segEnd, days: n, rate: r2(rate), steps: esc ? k : 0 });
+    d = nextDay(segEnd);
+  }
+  const note = pct > 0 && !esc ? 'Escalation % has no Escalation Date — not applied' : '';
+  return { amount: r2(total), src: 'default', base: r2(base), days, parts, note };
+}
+
+/**
+ * "Monthly Billing / Contract Amount / Budgeted Amount" of a client for a month (first column of each month block): an amount set
+ * for that month wins (0 included); otherwise the amount worked out from the contract (contractMonth).
+ * → { amount, src: 'month' | 'default', … } or null
  */
 function budgetOf(v, m) {
   const set = v.by_month && v.by_month[m];
   if (set !== undefined && set !== null && set !== '') return { amount: r2(set), src: 'month' };
-  const def = v.manual && v.manual.monthly_amount;
-  if (def === '' || def === null || def === undefined) return null;
-  const st = v.manual.agreement_start, en = v.manual.agreement_end;
-  if ((st && st > M.monthEnd(m)) || (en && en < M.monthStart(m))) return null;
-  return { amount: r2(def), src: 'default' };
+  return contractMonth(v.manual, m);
 }
+
+/** The Zoho Invoice Categories the contract amount covers (Managed Space, Co-working Space, Flexi Desk) */
+const SPACE = new Set(IC.DEFAULTS.space_categories.map(norm));
+const isSpace = cat => SPACE.has(norm(cat));
 
 // ── The whole inflow view ─────────────────────────────────────────────────────
 
@@ -290,10 +351,10 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
       const id = claim.get(linkKey(inv.cust, inv.bid)) || autoId(inv.cust, inv.bid);
       const v = view(id, inv.cname, inv.bname);
       if (inv.date >= v.latest) { v.latest = inv.date; v.zoho_cname = inv.cname || v.zoho_cname; v.zoho_bname = inv.bname || v.zoho_bname; }
-      const cell = v.cells[m] || (v.cells[m] = blankCell());
-      addTo(cell, at, key);
       // category: from the invoice as read, else from the latest list row (invoices read before the category was kept)
       const cat = inv.cat || (p.rows && p.rows[inv.id] && p.rows[inv.id].cat) || '';
+      const cell = v.cells[m] || (v.cells[m] = blankCell());
+      addTo(cell, at, key, cat);
       invoices[key] = { key, company: co.id, id: inv.id, no: inv.no, date: inv.date, due: inv.due, status: inv.status, cat, cname: inv.cname, bname: inv.bname, row: v.key,
         zoho_total: inv.total, zoho_balance: inv.bal, write_off: inv.wo, ref: inv.ref, diff: asOf === FAR ? zohoDiff(inv) : null, at };
     }
@@ -321,7 +382,7 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
     const totals = {};
     for (const m of months) {
       const t = blankCell();
-      for (const c of clients) { const x = c.cells[m]; if (!x) continue; for (const k of CELL_NUM) t[k] = r2(t[k] + x[k]); t.n += x.n; t.invoices.push(...x.invoices); }
+      for (const c of clients) { const x = c.cells[m]; if (!x) continue; for (const k of CELL_NUM) t[k] = r2(t[k] + x[k]); t.n += x.n; t.space_n += x.space_n; t.invoices.push(...x.invoices); t.space_invoices.push(...x.space_invoices); }
       totals[m] = { ...t, dates: [], budget: r2(sum(clients, c => (c.budget[m] ? c.budget[m].amount : 0))) };
     }
     const contract = r2(sum(clients, c => c.manual.monthly_amount));
@@ -369,5 +430,5 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
 
 module.exports = {
   r2, num, norm, FAR, listSig, categoryOf, compactInvoice, counts, invoiceAt, zohoDiff, monthsBetween, rangeOf,
-  balanceSheetRows, autoMatch, bankView, linkKey, autoId, linksOf, autoGroup, claims, budgetOf, buildInflow,
+  balanceSheetRows, autoMatch, bankView, linkKey, autoId, linksOf, autoGroup, claims, budgetOf, contractMonth, escalationsOn, isSpace, buildInflow,
 };

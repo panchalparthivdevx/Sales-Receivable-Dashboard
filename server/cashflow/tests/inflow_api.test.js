@@ -147,7 +147,7 @@ async function app() {
     const r = await fetch(base + p, { method, headers: { 'x-user': who, ...(body && !(body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}) }, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined });
     return { status: r.status, body: await r.json() };
   };
-  return { w, zr, ctx, call, close: () => server.close() };
+  return { w, zr, ctx, call, base, close: () => server.close() };
 }
 const view = async (call, q = '') => (await call('2', 'GET', `/inflow/view?company=devx${q}`)).body;
 const grp = (v, k) => v.groups.find(g => g.key === k);
@@ -342,7 +342,7 @@ test('import: the screen\'s layout — Monthly Billing inside each month block, 
     const data = ['', 'Amd_The First', 'ACME LTD', '01-04-2026', '', '', '', '', '', 118000, '', '', '', '', '', '', '', 123900, '', '', '', '', '', '', '', 123900];
     const r = await upload(call, workbook([['Client Receivables'], head, sub, data]));
     assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.deepEqual(r.body.actions[0].changes.sort(), ['agreement_start', 'group', 'monthly:2026-11', 'monthly:2026-12', 'monthly:2027-01']);
+    assert.deepEqual(r.body.actions[0].changes.sort(), ['agreement_start', 'monthly:2026-11', 'monthly:2026-12', 'monthly:2027-01'], 'the section = the group the client already has → no group change');
     const acme = rowOf(await view(call), 'ACME LTD');
     assert.deepEqual(['2026-11', '2026-12', '2027-01', '2027-02'].map(m => acme.budget[m] ? acme.budget[m].amount : null), [118000, 123900, 123900, null]);
     // a month changed in the app is kept on the next import
@@ -350,5 +350,64 @@ test('import: the screen\'s layout — Monthly Billing inside each month block, 
     const again = await upload(call, workbook([['Client Receivables'], head, sub, data]));
     assert.deepEqual(again.body.actions[0].kept, ['monthly:2026-12']);
     assert.equal(rowOf(await view(call), 'ACME LTD').budget['2026-12'].amount, 130000);
+  } finally { close(); }
+});
+
+test('Download client list → fill in → import: every row lands on its client by Client ID, months worked out from the contract, a second import changes nothing', async () => {
+  const { call, base, close } = await app();
+  const download = async (who = '2') => {
+    const r = await fetch(`${base}/inflow/client-list?company=devx`, { headers: { 'x-user': who } });
+    return { status: r.status, type: r.headers.get('content-type'), name: r.headers.get('content-disposition'), buf: Buffer.from(await r.arrayBuffer()) };
+  };
+  const sheetRows = buf => { const ws = XLSX.read(buf, { type: 'buffer' }).Sheets['Client Receivables']; return { ws, rows: XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' }) }; };
+  try {
+    assert.equal((await download('nobody')).status, 403, 'not a user of the module');
+    const d = await download();
+    assert.equal(d.status, 200);
+    assert.match(d.type, /spreadsheetml/); assert.match(d.name, /Client list - Dev Accelerator Ltd - 2026-11-30\.xlsx/);
+    const { ws, rows } = sheetRows(d.buf);
+    const titles = rows.filter(r => /^Client Receivables/.test(r[0]) && r[1] === '').map(r => r[0]);
+    assert.deepEqual(titles, ['Client Receivables', 'Client Receivables (Inter Company)', 'Client Receivables (Others)'], 'one section per group');
+    const head = rows.find(r => r[0] === 'Branch Name');
+    assert.deepEqual(head.slice(0, 11), ['Branch Name', 'Client Name', 'Monthly Billing/ Contract Amount/ Budgeted Amount', 'Agreement Start Date', 'Agreement End Date', 'Lock-in End Date', 'Escalation Date', 'Escalation %', 'Client Sec. Deposit', 'Invoice Categories (from Zoho)', 'Client ID (do not change)']);
+    const at = id => rows.findIndex(r => r[10] === id);
+    assert.deepEqual(rows[at('z:1:11')].slice(0, 3).concat(rows[at('z:1:11')][9]), ['Amd_The First', 'ACME LTD', '', 'Managed Space'], 'ACME: Zoho names, category');
+    assert.ok(at('z:2:11') > rows.findIndex(r => r[0] === 'Client Receivables (Inter Company)'), 'NEDDLE in the Inter Company section');
+    // fill in ACME (contract, dates, escalation, deposit) and NEDDLE (amount only); WIDGETS left empty
+    const put = (R, C, cell) => { ws[XLSX.utils.encode_cell({ r: R, c: C })] = cell; };
+    const serial = iso => (Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) - Date.UTC(1899, 11, 30)) / 86400e3;
+    const ra = at('z:1:11'), rn = at('z:2:11');
+    put(ra, 2, { t: 'n', v: 100000 }); put(ra, 3, { t: 'n', v: serial('2026-11-15'), z: 'dd-mmm-yyyy' }); put(ra, 4, { t: 's', v: '31-Mar-2029' });
+    put(ra, 6, { t: 'n', v: serial('2027-04-01'), z: 'dd-mmm-yyyy' }); put(ra, 7, { t: 'n', v: 0.05, z: '0.00%' }); put(ra, 8, { t: 'n', v: 300000 });
+    put(rn, 2, { t: 'n', v: 20000 });
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Client Receivables');
+    const filled = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const r = await upload(call, filled);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(r.body.counts, { created: 2, updated: 0, unchanged: 1, duplicate: 0, unlinked: 0, kept_app_edits: 0 }, 'WIDGETS (nothing filled) is not stored');
+    assert.ok(r.body.actions.every(a => !a.changes.includes('group')), 'no group changes');
+    assert.deepEqual(r.body.actions.filter(a => a.match).map(a => a.match.customer_how), ['Client ID', 'Client ID', 'Client ID']);
+    const v = await view(call);
+    const acme = rowOf(v, 'ACME LTD');
+    assert.deepEqual([acme.manual.monthly_amount, acme.manual.agreement_start, acme.manual.agreement_end, acme.manual.escalation_date, acme.manual.escalation_pct, acme.manual.security_deposit],
+      [100000, '2026-11-15', '2029-03-31', '2027-04-01', 5, 300000]);
+    assert.deepEqual(['2026-11', '2026-12', '2027-03', '2027-04'].map(m => acme.budget[m].amount), [53333.33, 100000, 100000, 105000], 'Nov 16/30; +5 % from April 2027');
+    assert.equal(acme.cells['2026-11'].space, 100000, 'Managed Space Basic Amount next to it');
+    assert.equal(rowOf(v, 'NEDDLE AND THREAD DESIGNS LLP').budget['2026-11'].amount, 20000);
+    assert.equal(rowOf(v, 'NEDDLE AND THREAD DESIGNS LLP').group, 'intercompany');
+    assert.equal(rowOf(v, 'WIDGETS PVT LTD').saved, false);
+    // the list downloaded again carries the values (real dates, 5 %) and imports back without a change
+    const again = await download();
+    const back = sheetRows(again.buf);
+    const ra2 = back.rows.findIndex(x => x[10] === 'z:1:11');
+    const cellAt = C => back.ws[XLSX.utils.encode_cell({ r: ra2, c: C })];
+    assert.deepEqual([cellAt(3).t, cellAt(3).w, cellAt(7).w, cellAt(2).v], ['n', '15-Nov-2026', '5.00%', 100000]);
+    const second = await upload(call, again.buf);
+    assert.deepEqual([second.body.counts.created, second.body.counts.updated], [0, 0], 'stable round trip');
+    // an amount changed in the app is kept when an older list is imported
+    await call('3', 'PUT', `/inflow/clients/${encodeURIComponent('z:1:11')}`, { company: 'devx', monthly_amount: 90000 });
+    const third = await upload(call, filled);
+    assert.deepEqual(third.body.actions.find(a => a.id === 'z:1:11').kept, ['monthly_amount']);
+    assert.equal(rowOf(await view(call), 'ACME LTD').budget['2026-12'].amount, 90000);
   } finally { close(); }
 });

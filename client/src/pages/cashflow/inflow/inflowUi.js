@@ -8,6 +8,17 @@ import { C, Modal } from '../cfUi';
 export const STATUS_TEXT = { ok: 'Read from Zoho', unmapped: 'Needs mapping', missing: 'Not on Zoho\'s balance sheet', error: 'Could not be read', not_read: 'Not read yet' };
 export const asOfText = v => (v.as_of ? `as of ${dmy(v.as_of)}` : `as of today (${dmy(v.today)}), everything recorded in Zoho`);
 
+/** How a month's Monthly Billing was found: set for the month, or worked out from the contract (pro-rata days, escalations) */
+export function budgetHow(b) {
+  if (!b) return [];
+  if (b.src === 'month') return ['Set for this month.'];
+  const lines = ['Worked out from the contract amount (the column before Agreement Start Date):'];
+  for (const p of b.parts || []) lines.push(`${dmy(p.from)} to ${dmy(p.to)}: ${inr2(p.rate)}${p.steps ? ` (after ${p.steps} escalation${p.steps > 1 ? 's' : ''})` : ''} × ${p.days}/${b.days} days`);
+  if (b.note) lines.push(b.note);
+  return lines;
+}
+export const SPACE_SHORT = 'Managed Space / Co-working / Flexi Desk';
+
 /** Sticky first columns for wide month tables */
 export const stick = (left, extra = {}) => ({ position: 'sticky', left, zIndex: 2, background: '#FFFFFF', ...extra });
 export const stickHead = (left, extra = {}) => ({ position: 'sticky', left, top: 0, zIndex: 4, background: '#F9F9F9', ...extra });
@@ -117,7 +128,13 @@ export function InflowDrill({ drill, view, onClose, onTab }) {
     const b = c.budget && c.budget[month];
     title = `${c.client}${c.branch ? ` — ${c.branch}` : ''}`;
     body = (<>
-      <div style={{ ...S.small, marginBottom: 6 }}>Monthly Billing / Contract / Budgeted Amount for {longMonth(month)}: <b>{b ? inr2(b.amount) : 'not entered'}</b>{b ? (b.src === 'default' ? ' (the every-month amount)' : ' (set for this month)') : ''}</div>
+      <div style={{ ...S.small, marginBottom: 6 }}>
+        <div>Monthly Billing / Contract Amount / Budgeted Amount for {longMonth(month)}: <b>{b ? inr2(b.amount) : 'not entered'}</b></div>
+        {budgetHow(b).map((l, i) => <div key={i} style={{ paddingLeft: 10 }}>{l}</div>)}
+        {(() => { const x = c.cells[month]; if (!x || !x.space_n) return b ? <div>Basic Amount of {SPACE_SHORT} invoices this month: none yet.</div> : null;
+          const diff = b ? x.space - b.amount : null;
+          return <div>Basic Amount of {SPACE_SHORT} invoices this month: <b>{inr2(x.space)}</b>{b && Math.abs(diff) >= 1 ? <span style={{ color: diff < 0 ? '#B45309' : undefined }}> ({diff < 0 ? '−' : '+'}{inr2(Math.abs(diff))} against Monthly Billing)</span> : null}</div>; })()}
+      </div>
       <InvoiceTable keys={(c.cells[month] && c.cells[month].invoices) || []} view={view} showClient={false} />
     </>);
   } else if (kind === 'list') {

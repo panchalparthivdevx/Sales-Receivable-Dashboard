@@ -38,6 +38,10 @@ export const cf = {
   customers:     (company, q)          => axios.get(`${B}/inflow/customers`, { params: { company, q } }).then(d),
   branches:      (company, cust)       => axios.get(`${B}/inflow/branches`, { params: { company, cust } }).then(d),
   bankAccounts:  (company)             => axios.get(`${B}/inflow/bank-accounts`, { params: { company } }).then(d),
+  // Download client list (Excel to fill in and import back) → { blob, name }
+  clientList:    (company)             => axios.get(`${B}/inflow/client-list`, { params: { company }, responseType: 'blob' })
+    .then(r => ({ blob: r.data, name: (/filename="([^"]+)"/.exec(r.headers['content-disposition'] || '') || [])[1] || 'Client list.xlsx' }))
+    .catch(async e => { const b = e.response && e.response.data; if (b && typeof b.text === 'function') { try { e.response.data = JSON.parse(await b.text()); } catch { /* not JSON */ } } throw e; }),
   addClient:     (body)                => axios.post(`${B}/inflow/clients`, body).then(d),
   saveClient:    (id, body)            => axios.put(`${B}/inflow/clients/${encodeURIComponent(id)}`, body).then(d),
   delClient:     (id, company)         => axios.delete(`${B}/inflow/clients/${encodeURIComponent(id)}`, { params: { company } }).then(d),

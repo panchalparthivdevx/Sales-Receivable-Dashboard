@@ -8,7 +8,7 @@ import { C, Modal, Drawer } from '../cfUi';
 
 const GROUPS = [['regular', 'Client Receivables'], ['intercompany', 'Client Receivables (Inter Company)'], ['other', 'Client Receivables (Others)']];
 const MANUAL = [
-  ['monthly_amount', 'Monthly Billing / Contract / Budgeted Amount — every month (₹)', 'amount'], ['security_deposit', 'Client Sec. Deposit (₹)', 'amount'],
+  ['monthly_amount', 'Monthly Billing / Contract Amount / Budgeted Amount (₹) — before the Escalation Date', 'amount'], ['security_deposit', 'Client Sec. Deposit (₹)', 'amount'],
   ['agreement_start', 'Agreement Start Date', 'date'], ['agreement_end', 'Agreement End Date', 'date'], ['lockin_end', 'Lock-in End Date', 'date'],
   ['escalation_date', 'Escalation Date', 'date'], ['escalation_pct', 'Escalation %', 'pct'],
 ];
@@ -152,7 +152,7 @@ export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged
         <Field label="Notes" style={{ marginTop: 10 }}><textarea style={{ ...full, minHeight: 50 }} disabled={!canEdit} value={f.notes || ''} onChange={e => set('notes', e.target.value)} /></Field>
         <div style={{ ...S.small, marginTop: 6 }}>The Client Sec. Deposit is kept apart: it is not a monthly receipt and is not in any total of the summary.</div>
         <div style={{ fontWeight: 700, fontSize: '0.8rem', margin: '12px 0 4px' }}>Monthly Billing / Contract / Budgeted Amount by month</div>
-        <div style={{ ...S.small, marginBottom: 6 }}>Shown first in each month block. Leave a month empty to use the every-month amount above (only inside the agreement period when its dates are entered); type an amount — 0 included — to set that month's own figure.</div>
+        <div style={{ ...S.small, marginBottom: 6 }}>Shown first in each month block. A month left empty is worked out from the contract amount above (the column before Agreement Start Date in the table): pro-rata by days inside the agreement period, rising by Escalation % from the Escalation Date and every 12 months after. Type an amount — 0 included — to set that month's own figure.</div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(118px, 1fr))', gap: 8 }}>
           {view.months.map(m => {
             const def = c.budget[m] && c.budget[m].src === 'default' ? c.budget[m].amount : null;
@@ -265,7 +265,7 @@ export function ImportDialog({ meta, company, onClose, onDone }) {
         {meta.companies.length > 1 && <Field label="Company"><select style={S.select} value={co} onChange={e => { setCo(e.target.value); setCheck(null); }}>{meta.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>}
         <Field label="Excel file"><input type="file" accept=".xlsx,.xlsm,.xls" onChange={e => { setFile(e.target.files[0] || null); setCheck(null); }} /></Field>
       </div>
-      <div style={{ ...S.small, marginBottom: 8 }}>Importing again is safe: a client already here is updated, never added twice. A field changed here in the app is never overwritten by the file — it is listed as "kept".</div>
+      <div style={{ ...S.small, marginBottom: 8 }}>Easiest: "Download client list" on Client Receivables, fill in its columns and import it here — its Client ID column puts every row on its own client. Your own sheet works too (rows are matched by client and branch name). Importing again is safe: a client already here is updated, never added twice; rows with nothing filled in are left alone. A field changed here in the app is never overwritten by the file — it is listed as "kept".</div>
       {check && (<>
         <div style={S.ok}>Sheet "{check.sheet}": {check.rows} client row(s) — {check.counts.created} new, {check.counts.updated} to update, {check.counts.unchanged} unchanged{check.counts.duplicate ? `, ${check.counts.duplicate} duplicate(s) skipped` : ''}{check.counts.unlinked ? `, ${check.counts.unlinked} not found in Zoho` : ''}. Nothing is saved until you press Import.</div>
         {check.warnings.map((w, i) => <div key={i} style={S.notice}>{w}</div>)}

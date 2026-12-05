@@ -14,6 +14,7 @@ const M = require('./lib/months');
 const IN = require('./lib/inflow');
 const IC = require('./lib/inflowConfig');
 const IMP = require('./lib/inflowImport');
+const TPL = require('./lib/inflowTemplate');
 
 const docDef = () => ({ clients: {}, others: [], bank: {}, imports: [] });
 const fail = (status, message, extra) => Object.assign(new Error(message), { status, extra });
@@ -101,23 +102,36 @@ function mount(router, h) {
   const groupLabel = g => (IC.GROUPS.find(x => x.key === g) || {}).label || g;
 
   // ── The view: everything the four inflow tabs show ─────────────────────────
-  router.get('/inflow/view', gate(), wrap(async (req, res) => {
+  async function viewOf(req, q, { fetchBank = true } = {}) {
     const icfg = await inflow().inflowCfg();
     const t = today();
-    const rg = IN.rangeOf({ from: req.query.from, to: req.query.to, start: icfg.start_month, today: t });
-    const asOf = M.isDate(req.query.as_of) ? req.query.as_of : IN.FAR;
+    const rg = IN.rangeOf({ from: q.from, to: q.to, start: icfg.start_month, today: t });
+    const asOf = M.isDate(q.as_of) ? q.as_of : IN.FAR;
     const parts = [], statuses = {};
-    for (const co of companiesOf(req, req.query.company)) {
+    for (const co of companiesOf(req, q.company)) {
       const [doc, invoices, idx, status] = await Promise.all([store.read(`inflow_${co.id}`, docDef()), inflow().loadInvoices(co.id), inflow().loadIndex(co.id), store.read(`istatus_${co.id}`, {})]);
       let bank;
-      try { bank = await inflow().bankFor(co.id, rg.bank_as_of, { fetch: req.query.no_fetch !== '1' }); }
+      try { bank = await inflow().bankFor(co.id, rg.bank_as_of, { fetch: fetchBank && q.no_fetch !== '1' }); }
       catch (e) { bank = IN.bankView({ rows: icfg.bank_accounts[co.id] || [], asOf: rg.bank_as_of, accounts: { rows: [] }, bs: { error: e.message } }); }
       statuses[co.id] = { ...status, read: !!idx, full_at: idx ? idx.full_at : null, pre_at: idx && idx.pre ? idx.pre.at : null };
       parts.push({ co, doc, invoices, bank, pre: (idx && idx.pre && idx.pre.rows) || [], rows: (idx && idx.rows) || {}, status });
     }
     const v = IN.buildInflow({ parts, months: rg.months, from: rg.from, asOf, icNames: icfg.intercompany_names, windowStart: M.monthStart(icfg.start_month) });
-    res.json({ ...v, months: rg.months, from: rg.from, to: rg.to, as_of: asOf === IN.FAR ? '' : asOf, today: t, window_start: icfg.start_month, bank_as_of: rg.bank_as_of,
-      statuses, groups_meta: IC.GROUPS, bank_groups: IC.BANK_GROUPS, fields: IC.FIELD_LABEL });
+    return { ...v, months: rg.months, from: rg.from, to: rg.to, as_of: asOf === IN.FAR ? '' : asOf, today: t, window_start: icfg.start_month, bank_as_of: rg.bank_as_of,
+      statuses, groups_meta: IC.GROUPS, bank_groups: IC.BANK_GROUPS, fields: IC.FIELD_LABEL, space_categories: IC.DEFAULTS.space_categories };
+  }
+  router.get('/inflow/view', gate(), wrap(async (req, res) => { res.json(await viewOf(req, req.query)); }));
+
+  // ── Download client list: every client as an Excel sheet to fill in and import back ──
+  router.get('/inflow/client-list', gate(), wrap(async (req, res) => {
+    const co = companyOf(req);
+    const v = await viewOf(req, { company: co.id }, { fetchBank: false });
+    const t = today();
+    const buf = TPL.clientListWorkbook({ view: v, company: co, today: t });
+    const name = `Client list - ${co.name} - ${t}.xlsx`.replace(/[^\w .()-]/g, '');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    res.send(buf);
   }));
 
   // ── Zoho customers and branches (Add New Client, linking) ───────────────────
@@ -252,8 +266,9 @@ function mount(router, h) {
     }
     const file = Buffer.from(req.file.originalname || 'file', 'latin1').toString('utf8').slice(0, 120);
     let report;
+    const icNames = (await inflow().inflowCfg()).intercompany_names;
     await store.update(`inflow_${co.id}`, docDef(), doc => {
-      report = IMP.applyImport(doc, parsed, { customers, branches, pairs, by: byName(req), at: now(), newId, file });
+      report = IMP.applyImport(doc, parsed, { customers, branches, pairs, by: byName(req), at: now(), newId, file, icNames });
       if (dry) return store.update.SKIP;
       doc.imports = [...(doc.imports || []), { at: now(), by: byName(req), file, counts: report.counts }].slice(-20);
       return doc;

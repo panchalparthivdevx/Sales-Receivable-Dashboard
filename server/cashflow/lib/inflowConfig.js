@@ -45,11 +45,15 @@ const DEFAULTS = {
   bank_ttl_hours: 6,                    // a balance-sheet reading is reused for this long (Refresh from Zoho reads it again)
   full_list_hours: 20,                  // the whole invoice list of the window is read again after this long (else only changes)
   open_recheck_hours: 24,               // an invoice with money still due is read again after this long even if unchanged
+  // The contract amount (Monthly Billing / Contract Amount / Budgeted Amount) covers invoices of these Zoho Invoice Categories only
+  // (the user, 5 Dec 2026); each month shows their Basic Amount next to it, so the two compare like for like. Internet, Parking and
+  // Electricity clients get agreement dates but no amount.
+  space_categories: ['Managed Space', 'Co-working Space', 'Flexi Desk'],
 };
 
 const MANUAL_FIELDS = ['monthly_amount', 'agreement_start', 'agreement_end', 'lockin_end', 'escalation_date', 'escalation_pct', 'security_deposit'];
 const FIELD_LABEL = {
-  monthly_amount: 'Monthly Billing/Contract Amount/Budgeted Amount (every month)', agreement_start: 'Agreement Start Date', agreement_end: 'Agreement End Date',
+  monthly_amount: 'Monthly Billing/Contract Amount/Budgeted Amount', agreement_start: 'Agreement Start Date', agreement_end: 'Agreement End Date',
   lockin_end: 'Lock-in End Date', escalation_date: 'Escalation Date', escalation_pct: 'Escalation %', security_deposit: 'Client Sec. Deposit',
   notes: 'Notes', group: 'Receivable group', client_label: 'Client name (as shown here)', branch_label: 'Branch name (as shown here)', links: 'Zoho customer / branch',
 };

@@ -129,6 +129,41 @@ test('Invoice Category (Zoho cf_invoice_category): from the list row, the kept r
   assert.equal(build([part([old])]).invoices['devx:52'].cat, '', 'no list row → not set');
 });
 
+test('contract amount per month (5 Dec 2026 rules): pro-rata by days inside the agreement, escalation yearly and compounding, split inside a month', () => {
+  const a = { monthly_amount: 100000, agreement_start: '2026-11-15', agreement_end: '2029-03-10', escalation_date: '2027-04-01', escalation_pct: 5 };
+  const amt = (man, m) => { const r = IN.contractMonth(man, m); return r ? r.amount : null; };
+  assert.equal(amt(a, '2026-10'), null, 'before the agreement');
+  assert.equal(amt(a, '2026-11'), 53333.33, 'starts 15-Nov → 16/30 of ₹1,00,000');
+  assert.equal(amt(a, '2027-03'), 100000, 'before the Escalation Date');
+  assert.equal(amt(a, '2027-04'), 105000, '+5 % from the Escalation Date');
+  assert.equal(amt(a, '2028-03'), 105000);
+  assert.equal(amt(a, '2028-04'), 110250, 'again after 12 months, on the escalated amount');
+  assert.equal(amt(a, '2029-03'), 35564.52, 'ends 10-Mar-29 → 10/31 of ₹1,10,250');
+  assert.equal(amt(a, '2029-04'), null, 'after the agreement');
+  const mid = IN.contractMonth({ monthly_amount: 100000, escalation_date: '2027-01-10', escalation_pct: 5 }, '2027-01');
+  assert.equal(mid.amount, 103548.39, '9 days at ₹1,00,000 + 22 days at ₹1,05,000, of 31');
+  assert.deepEqual(mid.parts.map(p => [p.from, p.to, p.days, p.rate]), [['2027-01-01', '2027-01-09', 9, 100000], ['2027-01-10', '2027-01-31', 22, 105000]]);
+  assert.deepEqual([IN.escalationsOn('2027-02-27', '2024-02-29'), IN.escalationsOn('2027-02-28', '2024-02-29'), IN.escalationsOn('2024-02-28', '2024-02-29')], [3, 4, 0], '29-Feb anniversaries fall on 28-Feb');
+  assert.equal(amt({ monthly_amount: 5000 }, '2031-07'), 5000, 'no dates → every month, no escalation');
+  const noDate = IN.contractMonth({ monthly_amount: 5000, escalation_pct: 5 }, '2027-07');
+  assert.deepEqual([noDate.amount, !!noDate.note], [5000, true], 'Escalation % without a date is not applied, and said so');
+  assert.equal(amt({ monthly_amount: 5000, escalation_date: '2027-01-01' }, '2027-07'), 5000, 'a date without % changes nothing');
+  assert.equal(amt({ agreement_start: '2026-11-01', escalation_date: '2027-04-01', escalation_pct: 5 }, '2026-11'), null, 'dates only (Internet / Parking / Electricity clients) → no amount');
+  assert.equal(amt({ monthly_amount: 0 }, '2026-11'), 0, '0 is an amount');
+});
+
+test('like for like: each month\'s Basic Amount of Managed Space / Co-working Space / Flexi Desk invoices, next to Monthly Billing; totals add it', () => {
+  const mk = (id, cat, sub) => { const x = inv({ id, date: '2026-11-03', cust: 'c1', sub, gst: IN.r2(sub * 0.18) }); x.cat = cat; return x; };
+  const v = build([part([mk('61', 'Managed Space ', 100000), mk('62', 'Internet Charges', 4000), mk('63', 'flexi desk', 20000), mk('64', 'Parking Charges', 1500)])]);
+  const c = v.groups[0].clients[0], x = c.cells['2026-11'];
+  assert.equal(x.basic, 125500, 'Basic Amount: every category');
+  assert.equal(x.space, 120000, 'space categories only (trimmed, any case)');
+  assert.deepEqual([x.space_n, x.space_invoices.sort()], [2, ['devx:61', 'devx:63']]);
+  assert.equal(v.groups[0].totals['2026-11'].space, 120000);
+  assert.deepEqual(v.groups[0].totals['2026-11'].space_invoices.sort(), ['devx:61', 'devx:63']);
+  assert.equal(v.summary.total.cells['2026-11'], IN.r2(125500 * 1.18), 'Total Inflow unchanged (outstanding of every invoice)');
+});
+
 test('Monthly Billing in every month block: a month\'s own amount wins (0 too); else the every-month amount inside the agreement period', () => {
   const doc = { clients: {
     'z:c1:b1': { id: 'z:c1:b1', monthly_amount: 100000, agreement_start: '2026-12-15', agreement_end: '2027-02-28', monthly_by_month: { '2027-01': 110000, '2027-02': 0 } },
@@ -137,9 +172,9 @@ test('Monthly Billing in every month block: a month\'s own amount wins (0 too); 
   const x = inv({ id: '41', date: '2026-11-03', cust: 'c1', sub: 1000, gst: 180 });
   const v = build([part([x], { doc })]);
   const c1 = v.groups[0].clients.find(c => c.id === 'z:c1:b1'), c2 = v.groups[0].clients.find(c => c.id === 'z:c2:b1');
-  assert.deepEqual(MONTHS.map(m => c1.budget[m] ? `${c1.budget[m].amount}/${c1.budget[m].src}` : '-'), ['-', '100000/default', '110000/month', '0/month', '-']);
+  assert.deepEqual(MONTHS.map(m => c1.budget[m] ? `${c1.budget[m].amount}/${c1.budget[m].src}` : '-'), ['-', '54838.71/default', '110000/month', '0/month', '-'], 'agreement from 15-Dec → 17/31 of December');
   assert.deepEqual(MONTHS.map(m => c2.budget[m] && c2.budget[m].amount), [5000, 5000, 5000, 5000, 5000]);
-  assert.deepEqual(MONTHS.map(m => v.groups[0].totals[m].budget), [5000, 105000, 115000, 5000, 5000], 'section total per month');
+  assert.deepEqual(MONTHS.map(m => v.groups[0].totals[m].budget), [5000, 59838.71, 115000, 5000, 5000], 'section total per month');
   assert.equal(v.summary.total.cells['2026-11'], 1180, 'the budget is shown, not added to Total Inflow');
 });
 
