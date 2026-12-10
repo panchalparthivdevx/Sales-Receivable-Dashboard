@@ -272,7 +272,7 @@ function mount(router, h) {
   }
   function setItem(row, c, item, req) {
     if (sameItem(c, item) && c.item_id === item.item_id && c.item_name === item.item_name) return [];
-    if ((item.item_id || item.item_name) && row.contracts.some(x => !x.deleted && x !== c && sameItem(x, item))) throw fail(409, `This client already has a line for "${item.item_name || item.item_id}"`);
+    if ((item.item_id || item.item_name) && row.contracts.some(x => !x.deleted && x !== c && sameItem(x, item))) throw fail(409, `This client already has a line for "${item.item_name || item.item_id}" — remove the line you do not need first (Remove, next to the item), or pick another item`);
     const ch = { at: now(), by: byName(req), field: 'Item Name', from: c.item_name || null, to: item.item_name || '(none)' };
     c.item_id = item.item_id; c.item_name = item.item_name;
     return [ch];
@@ -324,7 +324,7 @@ function mount(router, h) {
     const byMonth = cleanByMonth(body.by_month);
     let made = null;
     const out = await saveRow(req, co, String(req.params.id), row => {
-      if ((item.item_id || item.item_name) && row.contracts.some(x => !x.deleted && sameItem(x, item))) throw fail(409, `This client already has a line for "${item.item_name || item.item_id}"`);
+      if ((item.item_id || item.item_name) && row.contracts.some(x => !x.deleted && sameItem(x, item))) throw fail(409, `This client already has a line for "${item.item_name || item.item_id}" — remove the line you do not need first (Remove, next to the item), or pick another item`);
       const c = { id: newId('ct'), ...item, versions: [], by_month: {}, src_by_month: {}, created_by: byName(req), created_at: now() };
       const ch = K.applyTerms(c, terms, { from: M.isDate(body.from) ? body.from : '', by: byName(req), at: now() }).changes;
       row.contracts.push(c);

@@ -143,7 +143,7 @@ export function ContractsPanel({ client: c, canEdit, onEdit, onChanged, onError 
               <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>{itemText(k)}{!k.item_id && k.item_name ? <Tag tone="amber" title="Not matched to a Zoho item — pick it to compare with the invoices">name only</Tag> : null}</div>
               {canEdit && <span style={{ display: 'flex', gap: 6 }}>
                 <button type="button" style={S.ghost} onClick={() => onEdit({ client: c, contract: k, field: 'item' })}>Change item</button>
-                <button type="button" style={S.danger} disabled={busy} onClick={() => { if (window.confirm(`Remove the line "${itemText(k)}" of ${c.client}? Its Monthly Billing leaves the report.`)) act(() => cf.delContract(c.id, k.id, c.company), `${c.client}: line ${itemText(k)} removed.`); }}><Trash2 size={12} /></button>
+                <button type="button" style={S.danger} disabled={busy} aria-label={`Remove line ${itemText(k)}`} onClick={() => { if (window.confirm(`Remove the item line "${itemText(k)}" of ${c.client}?\n\nIts Monthly Billing and agreement terms leave the report. The change stays in the client's history and the activity log.`)) act(() => cf.delContract(c.id, k.id, c.company), `${c.client}: item line "${itemText(k)}" removed.`); }}><Trash2 size={12} /> Remove line</button>
               </span>}
             </div>
             <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 4 }}>

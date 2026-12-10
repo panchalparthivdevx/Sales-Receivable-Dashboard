@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Upload, Download, Search } from 'lucide-react';
+import { Plus, Upload, Download, Search, Trash2 } from 'lucide-react';
 import { S, Tag } from '../../billbooking/ui';
 import { cf, errMsg, inr, dmy, monthLabel, longMonth } from '../cfApi';
 import { C } from '../cfUi';
@@ -80,6 +80,20 @@ function TermCell({ c, k, field, label, kind, canEdit, onEdit }) {
   return <button type="button" aria-label={`${label} ${c.client}${c.contracts.length > 1 && k ? ` · ${itemText(k)}` : ''}`} title={title || undefined}
     style={{ ...C.link, textDecoration: 'none', color: 'inherit', minWidth: 50, minHeight: 18, textAlign: kind === 'amount' || kind === 'pct' ? 'right' : 'left', display: 'block', width: '100%' }}
     onClick={() => onEdit({ client: c, contract: k, field })}>{body}</button>;
+}
+
+/** Removes an item line (e.g. one added twice by mistake) after a confirmation; its Monthly Billing and terms leave the report */
+function RemoveLine({ c, k, onSaved, onError }) {
+  const [busy, setBusy] = useState(false);
+  async function remove() {
+    const what = itemText(k);
+    if (!window.confirm(`Remove the item line "${what}" of ${c.client}?\n\nIts Monthly Billing and agreement terms leave the report. The change stays in the client's history and the activity log.`)) return;
+    setBusy(true);
+    try { await cf.delContract(c.id, k.id, c.company); onSaved(`${c.client}: item line "${what}" removed.`); }
+    catch (e) { onError(errMsg(e)); } finally { setBusy(false); }
+  }
+  return <button type="button" aria-label={`Remove line ${itemText(k)} ${c.client}`} title="Remove this item line" disabled={busy} onClick={remove}
+    style={{ ...C.link, color: '#B91C1C', fontSize: '0.68rem', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, whiteSpace: 'nowrap' }}><Trash2 size={11} /> {busy ? 'Removing…' : 'Remove'}</button>;
 }
 
 const W_BRANCH = 170, W_CLIENT = 230, W_SUB = 98;
@@ -263,7 +277,7 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                               </div>
                             </td>
                             {FIXED.map(([k, l, w, kind]) => {
-                              if (n <= 1) return <td key={k} style={fixedTd(kind, w, k === 'monthly_amount' || k === 'item' ? { background: '#FBFDFC' } : {})}><TermCell c={c} k={one} field={k} label={l} kind={kind} canEdit={canEdit} onEdit={onEdit} />{k === 'item' && one ? addItem(c) : null}</td>;
+                              if (n <= 1) return <td key={k} style={fixedTd(kind, w, k === 'monthly_amount' || k === 'item' ? { background: '#FBFDFC' } : {})}><TermCell c={c} k={one} field={k} label={l} kind={kind} canEdit={canEdit} onEdit={onEdit} />{k === 'item' && one ? addItem(c) : null}{k === 'item' && one && canEdit ? <RemoveLine c={c} k={one} onSaved={onSaved} onError={onError} /> : null}</td>;
                               if (k === 'item') return <td key={k} style={fixedTd(kind, w, { background: '#FBFDFC' })}><span style={{ fontWeight: 600 }}>{n} items</span><div style={S.small}>lines below</div>{addItem(c)}</td>;
                               const s = kind === 'amount' ? sumOf([c], k) : 0;
                               return <td key={k} style={fixedTd(kind, w, k === 'monthly_amount' ? { background: '#FBFDFC', fontWeight: 600 } : {})} title={kind === 'amount' ? 'All item lines, as in force today' : undefined}>{s ? inr(s) : ''}</td>;
@@ -290,7 +304,9 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                           {n > 1 && c.contracts.map(k => (
                             <tr key={`${c.key}-${k.id}`} data-item-row={`${c.key}|${k.item_name}`} style={IT}>
                               <td style={{ ...S.td, ...stick(0, IT), minWidth: W_BRANCH, maxWidth: W_BRANCH }} />
-                              <td style={{ ...S.td, ...stick(W_BRANCH, { ...IT, borderRight: '2px solid #DFE7E3' }), minWidth: W_CLIENT, maxWidth: W_CLIENT, paddingLeft: '1.2rem', fontSize: '0.74rem', color: '#5D6C7B' }}>↳ {itemText(k)}</td>
+                              <td style={{ ...S.td, ...stick(W_BRANCH, { ...IT, borderRight: '2px solid #DFE7E3' }), minWidth: W_CLIENT, maxWidth: W_CLIENT, paddingLeft: '1.2rem', fontSize: '0.74rem', color: '#5D6C7B' }}>
+                                <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}><span>↳ {itemText(k)}</span>{canEdit && <RemoveLine c={c} k={k} onSaved={onSaved} onError={onError} />}</span>
+                              </td>
                               {FIXED.map(([f, l, w, kind]) => <td key={f} style={fixedTd(kind, w, f === 'monthly_amount' || f === 'item' ? { background: '#FBFDFC' } : {})}><TermCell c={c} k={k} field={f} label={l} kind={kind} canEdit={canEdit} onEdit={onEdit} /></td>)}
                               {months.flatMap(m => SUB.map(([s], i) => {
                                 const st = { ...S.td, minWidth: W_SUB, ...(s !== 'dates' ? C.num : {}), ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) };

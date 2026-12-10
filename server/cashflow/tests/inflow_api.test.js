@@ -476,3 +476,32 @@ test('API: item lines — Zoho items for the picker, add a line, a change from a
   } finally { close(); }
 });
 const IN_r2 = x => Math.round(x * 100) / 100;
+
+test('API: removing an item line added by mistake (10 Dec 2026) — the duplicate goes, the amount line then takes the item; a line kept before items can go too', async () => {
+  const { call, close } = await app();
+  const Z = encodeURIComponent('z:1:11');
+  const def = { clients: {}, others: [], bank: {}, imports: [] };
+  try {
+    // ₹62,060 entered before item lines existed (kept on the row itself), then "+ item" Managed office Space by mistake
+    await H.store.update('inflow_devx', def, d => { d.clients = d.clients || {}; d.clients['z:1:11'] = { id: 'z:1:11', source: 'zoho', zoho_cname: 'ACME LTD', zoho_bname: 'Amd_The First', monthly_amount: 62060, src: { monthly_amount: 'manual' }, history: [] }; });
+    const add = await call('3', 'POST', `/inflow/clients/${Z}/contracts`, { company: 'devx', item_id: '700', item_name: 'Managed office Space' });
+    assert.equal(add.status, 200);
+    let c = rowOf(await view(call), 'ACME LTD');
+    assert.deepEqual(c.contracts.map(k => [k.id, k.item_name, k.now.monthly_amount]), [['c0', '', 62060], [add.body.contract.id, 'Managed office Space', '']], 'two lines, as on the screen');
+    // giving the amount line the same item is refused, saying what to do
+    const dup = await call('3', 'PUT', `/inflow/clients/${Z}/contracts/c0`, { company: 'devx', item_id: '700', item_name: 'Managed office Space' });
+    assert.equal(dup.status, 409); assert.match(dup.body.error, /remove the line you do not need first/);
+    assert.equal((await call('2', 'DELETE', `/inflow/clients/${Z}/contracts/${add.body.contract.id}?company=devx`)).status, 403, 'a viewer cannot remove');
+    assert.equal((await call('3', 'DELETE', `/inflow/clients/${Z}/contracts/${add.body.contract.id}?company=devx`)).status, 200);
+    assert.equal((await call('3', 'PUT', `/inflow/clients/${Z}/contracts/c0`, { company: 'devx', item_id: '700', item_name: 'Managed office Space' })).status, 200, 'now the amount line takes the item');
+    c = rowOf(await view(call), 'ACME LTD');
+    assert.deepEqual(c.contracts.map(k => [k.item_name, k.now.monthly_amount]), [['Managed office Space', 62060]]);
+    assert.deepEqual([c.budget['2026-11'].amount, c.cells['2026-11'].citem], [62060, 90000], 'one line again, compared with its item');
+    assert.ok(c.history.some(h => /Item line removed: Managed office Space/.test(h.field)), 'kept in the history');
+    // the line kept before item lines existed (no item) can be removed as well
+    await H.store.update('inflow_devx', def, d => { d.clients['z:3:12'] = { id: 'z:3:12', source: 'zoho', zoho_cname: 'WIDGETS PVT LTD', zoho_bname: 'Pun_Solitaire', monthly_amount: 5000, history: [] }; });
+    assert.equal((await call('3', 'DELETE', `/inflow/clients/${encodeURIComponent('z:3:12')}/contracts/c0?company=devx`)).status, 200);
+    assert.equal(rowOf(await view(call), 'WIDGETS PVT LTD').contracts.length, 0);
+    assert.equal((await call('3', 'DELETE', `/inflow/clients/${Z}/contracts/nope?company=devx`)).status, 404);
+  } finally { close(); }
+});
