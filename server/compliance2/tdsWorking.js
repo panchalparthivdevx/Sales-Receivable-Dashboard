@@ -1,6 +1,7 @@
 /**
  * TDS → Workings routes ("TDS Transaction Wise Detailed Working" from Zoho Books) — mounted on the Compliance v2 router by index.js
- * (same login, rights, spaces and audit). The logic and the Zoho reading are in lib/tdsWorking.js; Zoho is only READ.
+ * (same login, rights, spaces and audit). The logic and the Zoho reading are in lib/tdsWorking.js; Zoho is only READ. TDS Reports
+ * (lib/tdsReports.js) are worked out from the working and the challans: /tdsw/summary and /tdsw/report-rows.
  *
  * Rights: everyone with the module sees the working of the companies they may see; mapping the TDS accounts = master (or admin);
  * fetching from Zoho = prepare, file or master; typing a remark = prepare, file, review or approve; recording a challan (Returns and
@@ -16,6 +17,7 @@ const S = require('./lib/service');
 const AC = require('./lib/access');
 const TW = require('./lib/tdsWorking');
 const TC = require('./lib/tdsChallans');
+const TR = require('./lib/tdsReports');
 const AT = require('./lib/attachments');
 
 function mount(router, h) {
@@ -134,6 +136,37 @@ function mount(router, h) {
     if (sp !== 'live') return res.json({ demo: true, rows: [], months, mapping: map, status, coverage: [], missing: months, totals: { count: 0, tds: 0, basic: 0, basic_missing: 0, by_section: [] }, excluded: null, orphans: [], has_challans: false });
     if (!map.accounts.length) return res.json({ no_mapping: true, rows: [], months, mapping: map, status, coverage: [], missing: months, totals: { count: 0, tds: 0, basic: 0, basic_missing: 0, by_section: [] }, excluded: null, orphans: [], has_challans: false });
     res.json({ ...(await workingWithChallans(sp, e, months, map)), months, mapping: map, status });
+  }));
+
+  // ── TDS Reports (lib/tdsReports.js): month × section figures of a financial year, and the transactions behind a comparison ──
+  router.get('/tdsw/summary', gate(), wrap(async (req, res) => {
+    const { sp } = req.c2;
+    const e = await entityOf(req, String(req.query.entity_id || ''));
+    const fy = String(req.query.fy || '');
+    if (!U.validFy(fy)) throw U.httpError(400, 'Select the financial year (compulsory)');
+    const months = TW.fyMonths(fy);
+    const map = await mappingOf(sp, e.id);
+    const today = U.todayIST();
+    if (sp !== 'live' || !map.accounts.length) {
+      return res.json({ fy, months, today, demo: sp !== 'live', no_mapping: sp === 'live', ...TR.summarize([], months, { today }), coverage: [], missing: months, excluded: null, orphans: [] });
+    }
+    const w = await workingWithChallans(sp, e, months, map);
+    const ex = w.excluded;
+    res.json({ fy, months, today, ...TR.summarize(w.rows, months, { today, coverage: w.coverage, pending: ex.pending_months }), coverage: w.coverage, missing: w.missing,
+      excluded: { unmapped: ex.unmapped, unknown_tax: ex.unknown_tax, pending: ex.pending, pending_months: ex.pending_months },
+      orphans: w.orphans.map(o => ({ number: o.number, type: o.type, date: o.date, tds: o.tds, challan_no: o.challan.challan_no })), status: await eng().status(sp, e.id) });
+  }));
+
+  router.get('/tdsw/report-rows', gate(), wrap(async (req, res) => {
+    const { sp } = req.c2;
+    const e = await entityOf(req, String(req.query.entity_id || ''));
+    const months = TR.cleanMonths(req.query.months);
+    const section = String(req.query.section || '').slice(0, 40);
+    const map = await mappingOf(sp, e.id);
+    if (sp !== 'live' || !map.accounts.length) return res.json({ months, rows: [], coverage: [], missing: months, bill_total_missing: 0 });
+    const w = await eng().working(sp, e, months, map.accounts);
+    const rows = w.rows.filter(r => !section || (r.section || '—') === section).map(TR.reportRow);
+    res.json({ months, rows, coverage: w.coverage, missing: w.missing, bill_total_missing: rows.filter(r => r.kind !== 'journal' && r.bill_total === null).length });
   }));
 
   // ── Returns and Challans: challans paid against transactions of the working ──

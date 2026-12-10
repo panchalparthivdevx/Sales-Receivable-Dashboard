@@ -9,6 +9,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const H = require('./helpers');
 const TW = require('../lib/tdsWorking');
+const TR = require('../lib/tdsReports');
+const U = require('../lib/util');
 
 const { call } = H;
 const ok = r => { assert.ok(r.status < 300, `HTTP ${r.status}: ${JSON.stringify(r.body)}`); return r.body; };
@@ -773,4 +775,124 @@ test('routes: adjust transactions against a TDS challan\'s excess — rights, th
   const acts = (audit.entries || audit.rows || audit.items || []);
   assert.ok(acts.some(x => x.action === 'tds_challan_adjusted' && /excess ₹250 → ₹50/.test(x.summary || '')));
   assert.ok(acts.some(x => x.action === 'tds_challan_adjustment_undone'));
+});
+
+// ── TDS Reports (lib/tdsReports.js; the user's "TDS Reports for Claude.xlsx", 10 Dec 2026) ──
+test('reports: month × section liability and paid (by the month of the transactions), within / after the due date, tracker statuses, section order', () => {
+  const ch = (id, no, date) => ({ id, challan_no: no, bsr_code: '0510308', deposit_date: date, amount: 0 });
+  const rows = [
+    { key: 'a', date: '2026-04-05', section: '194C', tds: 227, challan: ch('C1', '40001', '2026-05-07'), paid_tds: 227 },     // on the due date = in time
+    { key: 'b', date: '2026-04-20', section: '194C', tds: -50, challan: ch('C1', '40001', '2026-05-07'), paid_tds: -50 },     // vendor credit
+    { key: 'c', date: '2026-04-30', section: '194J', tds: 10000, challan: ch('C2', '40002', '2026-05-08'), paid_tds: 10000 }, // one day late
+    { key: 'd', date: '2026-04-11', section: '194C', tds: 30 },                                                              // not paid
+    { key: 'e', date: '2026-05-10', section: '194IA', tds: 500, challan: ch('C3', '40003', '2026-06-01'), paid_tds: 480 },   // TDS raised after payment
+    { key: 'f', date: '2026-05-12', section: '', tds: 20 },
+    { key: 'g', date: '2027-03-15', section: '194I', tds: 900, challan: ch('C4', '40004', '2027-04-30'), paid_tds: 900 },   // March: due 30 April
+    { key: 'h', date: '2026-06-02', section: '194C', tds: 100, challan: ch('C5', '40005', '2026-07-01'), paid_tds: 150 },   // TDS lowered after payment
+    { key: 'x', date: '2027-04-02', section: '194C', tds: 1 },                                                               // next year: ignored
+  ];
+  const months = TW.fyMonths('2026-27');
+  const cov = months.map(m => ({ month: m, fetched_at: ['2026-04', '2026-05', '2026-06', '2027-03'].includes(m) ? 'x' : null }));
+  const s = TR.summarize(rows, months, { today: '2026-06-05', coverage: cov, pending: { '2026-05': { bill: 2, vendor_credit: 0, journal: 1 } } });
+  assert.deepEqual(s.cells['2026-04']['194C'], { liability: 207, paid: 177, on_time: 177, late: 0, count: 3, paid_count: 2 });
+  assert.deepEqual(s.cells['2026-04']['194J'], { liability: 10000, paid: 10000, on_time: 0, late: 10000, count: 1, paid_count: 1 });
+  assert.deepEqual(s.cells['2026-05']['194IA'], { liability: 500, paid: 480, on_time: 480, late: 0, count: 1, paid_count: 1 });
+  assert.equal(s.cells['2026-05']['—'].liability, 20);
+  assert.equal(s.cells['2027-04'], undefined, 'outside the year');
+  assert.deepEqual(s.sections, ['194I', '194C', '194J', '194H', '192B', '194Q', '193', '194A', '194IA', '—'], 'the user\'s eight first, others after, no section last');
+  const t = Object.fromEntries(s.tracker.map(x => [x.month, x]));
+  assert.deepEqual([t['2026-04'].due, t['2026-04'].liability, t['2026-04'].on_time, t['2026-04'].late, t['2026-04'].balance], ['2026-05-07', 10207, 177, 10000, 30]);
+  assert.deepEqual(t['2026-04'].challans.map(c => [c.challan_no, c.tds, c.count, c.on_time]), [['40001', 177, 2, true], ['40002', 10000, 1, false]]);
+  assert.deepEqual(t['2026-04'].statuses.map(x => [x.code, x.label, x.amount]), [['complied', 'Complied', 177], ['non_complied', 'Non-Complied', 10000], ['overdue', 'Non-Complied', 30]]);
+  assert.deepEqual(t['2026-05'].statuses.map(x => [x.code, x.amount]), [['complied', 480], ['due', 40]], 'May not due yet on 5 June');
+  assert.equal(t['2026-05'].pending, 3);
+  assert.deepEqual(t['2026-06'].statuses.map(x => [x.code, x.amount]), [['complied', 150], ['excess', 50]]);
+  assert.deepEqual([t['2027-03'].due, t['2027-03'].on_time], ['2027-04-30', 900], 'March is due by 30 April');
+  assert.deepEqual(t['2026-07'].statuses.map(x => x.code), ['future']);
+  const s2 = TR.summarize([], months, { today: '2026-12-10', coverage: cov });
+  assert.deepEqual(s2.tracker.find(x => x.month === '2026-08').statuses.map(x => x.code), ['not_fetched']);
+  assert.deepEqual(s2.tracker.find(x => x.month === '2026-04').statuses.map(x => x.code), ['nil']);
+  const onDue = d => TR.summarize([{ key: 'z', date: '2026-04-03', section: '194C', tds: 10 }], months, { today: d, coverage: cov }).tracker[0].statuses.map(x => x.code);
+  assert.deepEqual([onDue('2026-05-07'), onDue('2026-05-08')], [['due'], ['overdue']], 'not paid: still due on the 7th, Non-Complied from the 8th');
+  assert.deepEqual(TR.cleanMonths('2026-05, 2026-04,2026-05'), ['2026-04', '2026-05']);
+  assert.throws(() => TR.cleanMonths(''), /Choose the months/);
+  assert.throws(() => TR.cleanMonths('2026-13'), /YYYY-MM/);
+  assert.throws(() => TR.cleanMonths(Array.from({ length: 25 }, (_, i) => `20${30 + i}-01`).join(',')), /24 months/);
+});
+
+test('reports: bill total and vendor category — from the detail or the list; the bill\'s own category first, else the vendor master\'s; vendor credits negative', () => {
+  const d = TW.trimDoc('bill', { bill_id: 'B1', bill_number: 'INV-1', date: '2026-04-05', total: '11500.5', custom_fields: [{ api_name: 'cf_vendor_category', value: 'Landlord' }], line_items: [] });
+  assert.deepEqual([d.total, d.vcat], [11500.5, 'Landlord']);
+  assert.equal(TW.trimDoc('bill', { bill_id: 'B2', custom_field_hash: { cf_vendor_category: 'Recurring' } }).vcat, 'Recurring');
+  assert.deepEqual([TW.trimDoc('bill', { bill_id: 'B3', total: '' }).total, TW.trimDoc('bill', { bill_id: 'B3' }).vcat], [null, '']);
+  const st = TW.stubOf('bill', { bill_id: 'B1', bill_number: 'INV-1', date: '2026-04-05', total: 900, cf_vendor_category: 'Project Vendor' });
+  assert.deepEqual([st.total, st.vcat], [900, 'Project Vendor']);
+  assert.equal(TW.stubOf('journal', { journal_id: 'J1', total: 5 }).total, undefined);
+  const g = tds => [{ tax_id: 'T1', pct: 1, tds, base: tds * 100 }];
+  const w = TW.buildWorking({
+    monthDocs: [{ ym: '2026-04', doc: {
+      bills: { B1: { id: 'B1', no: 'INV-1', date: '2026-04-05', vendor_id: 'V1', detail: true, total: 11500, vcat: 'Landlord', groups: g(100) },
+        B2: { id: 'B2', no: 'INV-2', date: '2026-04-06', vendor_id: 'V1', detail: true, groups: g(10) } },
+      vendor_credits: { C1: { id: 'C1', no: 'DN-1', date: '2026-04-07', vendor_id: 'V9', detail: true, total: 590, groups: g(5) } },
+    } }],
+    mapping: [{ account_id: 'A', section: '194C', name: 'TDS 194C' }], taxes: { T1: { account_id: 'A' } }, vendors: { V1: ['', '', 'Rent/Maint. Vendors'] },
+  });
+  assert.deepEqual(w.rows.map(r => [r.number, r.vendor_category, r.bill_total]), [['INV-1', 'Landlord', 11500], ['INV-2', 'Rent/Maint. Vendors', null], ['DN-1', '', -590]]);
+  assert.deepEqual(TR.reportRow(w.rows[2]), { key: w.rows[2].key, month: '2026-04', date: '2026-04-07', bill_date: '2026-04-07', section: '194C', type: 'Vendor credit', kind: 'vendor_credit', number: 'DN-1',
+    vendor_name: '', vendor_category: '', basic: -500, rate: 1, tds: -5, bill_total: -590, doc_id: 'C1' });
+});
+
+test('routes: TDS Reports — the year\'s month × section figures with challans, the tracker, transactions for a comparison, bill totals filled by the next fetch', async () => {
+  const Z = fakeZoho();
+  Z.state.vendors[0].cf_vendor_category = 'Project Vendors';                       // the vendor master's category
+  Z.state.bills.find(b => b.bill_id === 'M1').cf_vendor_category = 'Landlord';     // the bill's own (lists carry it; the detail does not here)
+  require('..').init({ zr: Z.zr, tdsWorking: { ratePerMin: 600000, concurrency: 3 } });
+  const ent = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Reports Pvt Ltd', short_code: 'SYRP', type: 'PRIVATE', pan: 'ZZZCQ8397K', cin: 'U74999GJ2019PTC830097', zoho_org_id: '90000000097' })).record;
+  const empty = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Unmapped Pvt Ltd', short_code: 'SYRU', type: 'PRIVATE', pan: 'ZZZCQ8398L', cin: 'U74999GJ2019PTC830098', zoho_org_id: '90000000098' })).record;
+  assert.equal(ok(await call('c', 'GET', `/tdsw/summary?entity_id=${empty.id}&fy=2026-27`)).no_mapping, true);
+  assert.equal((await call('c', 'GET', `/tdsw/summary?entity_id=${ent.id}`)).status, 400, 'the financial year is compulsory');
+  assert.equal((await call('c', 'GET', `/tdsw/report-rows?entity_id=${ent.id}&months=2026-4`)).status, 400);
+  ok(await call('m', 'GET', `/tdsw/accounts?entity_id=${ent.id}`));
+  ok(await call('m', 'PUT', '/tdsw/mapping', { entity_id: ent.id, accounts: [{ account_id: 'A194C' }, { account_id: 'A194J' }] }));
+  const per = { entity_id: ent.id, fy: '2026-27', period: 'month', from: '2026-04', to: '2026-05' };
+  await fetchAll('m', per);
+  const w = ok(await call('c', 'GET', `/tdsw/working?entity_id=${ent.id}&fy=2026-27&period=month&from=2026-04&to=2026-05`));
+  const key = n => w.rows.find(r => r.number === n).key;
+  const file = ok(await call('m', 'POST', '/files', undefined, { form: H.fileForm(Buffer.from('%PDF-1.4\n% synthetic\n%%EOF\n'), 'challan.pdf', { entity_id: ent.id, kind: 'challan' }) })).file;
+  const pay = async (keys, amount, date, no) => ok(await call('m', 'POST', '/tdsw/challans', { ...per, kind: 'tds', keys, amount, deposit_date: date, bsr_code: '0510308', challan_no: no, file_id: file.id }));
+  await pay([key('INV-1'), key('DN-1')], 177, '2026-05-07', '50001');            // April 194C, in time
+  await pay([key('JR-1')], 10000, '2026-06-10', '50002');                         // April 194J, late
+  await pay([key('MAY-1')], 100, '2026-06-05', '50003');                          // May 194J, in time; MAY-2 and MAY-3 not paid
+
+  const s = ok(await call('c', 'GET', `/tdsw/summary?entity_id=${ent.id}&fy=2026-27`));
+  assert.deepEqual(s.months.length, 12);
+  assert.deepEqual(s.cells['2026-04']['194C'], { liability: 177, paid: 177, on_time: 177, late: 0, count: 2, paid_count: 2 });
+  assert.deepEqual(s.cells['2026-04']['194J'], { liability: 10000, paid: 10000, on_time: 0, late: 10000, count: 1, paid_count: 1 });
+  assert.deepEqual(s.cells['2026-05']['194J'], { liability: 300, paid: 100, on_time: 100, late: 0, count: 3, paid_count: 1 });
+  const apr = s.tracker.find(t => t.month === '2026-04'), may = s.tracker.find(t => t.month === '2026-05'), jun = s.tracker.find(t => t.month === '2026-06');
+  assert.deepEqual(apr.statuses.map(x => [x.code, x.amount]), [['complied', 177], ['non_complied', 10000]]);
+  assert.deepEqual(apr.challans.map(c => [c.challan_no, c.deposit_date, c.on_time]), [['50001', '2026-05-07', true], ['50002', '2026-06-10', false]]);
+  assert.deepEqual(may.statuses.map(x => x.code), ['complied', U.todayIST() > '2026-06-07' ? 'overdue' : 'due']);
+  assert.equal(jun.fetched, false);
+  assert.deepEqual(s.missing.slice(0, 2), ['2026-06', '2026-07']);
+  assert.deepEqual(s.sections.slice(0, 8), TR.SECTION_ORDER);
+
+  // the comparison's transactions: one section, both periods; the vendor category; bill totals not known yet for documents read so far
+  let r = ok(await call('c', 'GET', `/tdsw/report-rows?entity_id=${ent.id}&months=2026-05,2026-04&section=194J`));
+  assert.deepEqual(r.months, ['2026-04', '2026-05']);
+  assert.deepEqual(r.rows.map(x => [x.number, x.month, x.vendor_category, x.tds, x.bill_total]), [['JR-1', '2026-04', 'Project Vendors', 10000, null], ['MAY-1', '2026-05', 'Landlord', 100, null], ['MAY-2', '2026-05', 'Project Vendors', 100, null], ['MAY-3', '2026-05', 'Project Vendors', 100, null]]);
+  assert.equal(r.bill_total_missing, 3, 'bills only — a journal has no bill amount');
+  // Zoho's list gives the totals (documents unchanged): a normal fetch fills them in without reading the bills again
+  for (const b of Z.state.bills) b.total = (b.tds_total || 0) * 50;
+  const n = Z.calls.length;
+  await fetchAll('m', per);
+  assert.ok(!Z.calls.slice(n).some(c => /^\/bills\/./.test(c.path)), 'no bill read again');
+  r = ok(await call('c', 'GET', `/tdsw/report-rows?entity_id=${ent.id}&months=2026-04,2026-05&section=194J`));
+  assert.deepEqual(r.rows.filter(x => x.kind === 'bill').map(x => x.bill_total), [5000, 5000, 5000]);
+  assert.equal(r.bill_total_missing, 0);
+  assert.equal(ok(await call('c', 'GET', `/tdsw/report-rows?entity_id=${ent.id}&months=2026-04`)).rows.length, 3, 'all sections without a section');
+
+  // demo space: no Zoho behind it
+  const demoEnt = ok(await call('1', 'GET', '/org', undefined, { space: 'demo' })).entities[0];
+  assert.equal(ok(await call('1', 'GET', `/tdsw/summary?entity_id=${demoEnt.id}&fy=2026-27`, undefined, { space: 'demo' })).demo, true);
 });

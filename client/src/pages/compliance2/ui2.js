@@ -192,7 +192,8 @@ export function StackedBars({ groups, aLabel, bLabel }) {
 }
 
 // ── Export ────────────────────────────────────────────────────────────────────
-const cell = v => { const s = String(v ?? ''); return `"${(/^[=+@-]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`; };
+// a real number cannot be a formula, so a negative amount stays a number in Excel; text starting with = + @ - gets a ' in front
+const cell = v => { if (typeof v === 'number' && Number.isFinite(v)) return `"${v}"`; const s = String(v ?? ''); return `"${(/^[=+@-]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`; };
 /** CSV with the dataset and filter context on top (formula injection neutralised) */
 export function downloadCsv(name, context, headers, rows) {
   const lines = [...Object.entries(context).map(([k, v]) => [k, v]), [], headers, ...rows].map(r => r.map(cell).join(','));

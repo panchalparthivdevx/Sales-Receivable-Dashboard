@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { S, Btn } from './ui';
-import { Hero, Pills, Panel } from './ui2';
+import { Hero, Pills } from './ui2';
 import TdsWorkings from './TdsWorkings';
 import TdsChallans from './TdsChallans';
+import TdsReports from './TdsReports';
 
-// TDS tab: three sections — TDS Reports, Workings (TdsWorkings.js: the transaction-wise working read from Zoho Books) and Returns and
+// TDS tab: three sections — TDS Reports (TdsReports.js: the five reports worked out from the working and the challans), Workings
+// (TdsWorkings.js: the transaction-wise working read from Zoho Books) and Returns and
 // Challans (TdsChallans.js: challans paid against the working's transactions). The tab shows only the Company, Registration, Financial
 // year, Owner, Approver, Status and Flags filters (Compliance2.js). The earlier section-wise challan screens are kept in
 // TdsLegacyRegister.js (not shown).
@@ -21,10 +22,7 @@ export default function TdsTab(props) {
       <Pills items={SUBS} value={sub} onChange={setSub} label="TDS sections" />
       {sub === 'workings' && <TdsWorkings {...props} />}
       {sub === 'returns' && <TdsChallans {...props} onGotoWorkings={() => setSub('workings')} />}
-      {sub === 'reports' && <Panel title="TDS Reports" note="The TDS liability vs deposit reconciliation already in Reports stays available meanwhile.">
-        <p style={{ ...S.muted, marginTop: 0 }}>The TDS reports will be added here.</p>
-        <Btn kind="ghost" onClick={() => props.onGotoReport('tdsliab')}>Open the TDS liability vs deposits report ↗</Btn>
-      </Panel>}
+      {sub === 'reports' && <TdsReports {...props} onGotoSub={setSub} />}
     </div>
   );
 }

@@ -26,6 +26,7 @@ export const api = {
   tdswMeta: entity_id => get('/tdsw/meta', { entity_id }), tdswAccounts: (entity_id, refresh) => axios.get(`${B}/tdsw/accounts`, cfg({ params: clean({ entity_id, refresh: refresh ? '1' : '' }), timeout: 300000 })).then(d),
   tdswMapping: body => put('/tdsw/mapping', body), tdswSync: body => post('/tdsw/sync', body, { timeout: 300000 }), tdswStop: entity_id => post('/tdsw/sync/stop', { entity_id }),
   tdswWorking: params => get('/tdsw/working', params), tdswRemark: body => put('/tdsw/remark', body), tdswPan: body => put('/tdsw/pan', body),
+  tdswSummary: params => get('/tdsw/summary', params), tdswReportRows: params => get('/tdsw/report-rows', params),
   tdswChallans: params => get('/tdsw/challans', params), tdswChallan: body => post('/tdsw/challans', body), tdswCancel: (id, body) => post(`/tdsw/challans/${id}/cancel`, body),
   tdswAdjust: (id, body) => post(`/tdsw/challans/${id}/adjust`, body), tdswAdjustCancel: (id, aid, body) => post(`/tdsw/challans/${id}/adjustments/${aid}/cancel`, body),
   rules: () => get('/rules'),

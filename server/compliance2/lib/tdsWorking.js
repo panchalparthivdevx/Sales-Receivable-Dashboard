@@ -181,10 +181,18 @@ function tdsGroups(d) {
   })).filter(x => x.tds !== 0);
 }
 
+/** The document's total as Zoho shows it (a bill's total is after its TDS is deducted) — for TDS Reports → Comparison */
+const totalOf = d => (d.total === undefined || d.total === null || d.total === '' || !Number.isFinite(Number(d.total)) ? null : r2(d.total));
+/** The bill's own "Vendor Category" (custom field cf_vendor_category; lists carry it as cf_…, details also in custom_field_hash / custom_fields) */
+const vcatOf = d => {
+  const h = d.custom_field_hash || {};
+  const f = (Array.isArray(d.custom_fields) ? d.custom_fields : []).find(x => x && x.api_name === 'cf_vendor_category');
+  return str(d.cf_vendor_category_unformatted || d.cf_vendor_category || h.cf_vendor_category_unformatted || h.cf_vendor_category || (f && (f.value_formatted || f.value)) || '', 80).trim();
+};
 const trimDoc = (kind, d) => ({
   id: str(kind === 'bill' ? d.bill_id : d.vendor_credit_id, 40), no: str(kind === 'bill' ? d.bill_number : d.vendor_credit_number, 80), ref: str(d.reference_number, 80),
   date: str(d.date, 10), post_date: str(d.txn_value_date || d.date, 10), status: str(d.status, 30), vendor_id: str(d.vendor_id, 40), vendor_name: str(d.vendor_name, 200), gst_no: str(d.gst_no, 20).toUpperCase(),
-  sub_total: d.sub_total === undefined || d.sub_total === '' ? null : r2(d.sub_total), groups: tdsGroups(d), lmt: str(d.last_modified_time, 40), detail: true, read_at: U.nowIso(),
+  sub_total: d.sub_total === undefined || d.sub_total === '' ? null : r2(d.sub_total), total: totalOf(d), vcat: vcatOf(d), groups: tdsGroups(d), lmt: str(d.last_modified_time, 40), detail: true, read_at: U.nowIso(),
 });
 const trimJournal = j => ({
   id: str(j.journal_id, 40), no: str(j.entry_number, 80), ref: str(j.reference_number, 120), date: str(j.journal_date, 10), post_date: str(j.journal_date, 10), status: str(j.status, 30), notes: str(j.notes, 300),
@@ -195,8 +203,13 @@ const trimJournal = j => ({
 const stubOf = (kind, r) => {
   const L = LISTS[kind];
   return { id: str(r[L.id], 40), no: str(kind === 'bill' ? r.bill_number : kind === 'vendor_credit' ? r.vendor_credit_number : r.entry_number, 80), date: str(r[L.date], 10), post_date: str(r.txn_value_date || r[L.date], 10), status: str(r.status, 30),
-    vendor_id: str(r.vendor_id, 40), vendor_name: str(r.vendor_name, 200), lmt: str(r.last_modified_time, 40), detail: false };
+    vendor_id: str(r.vendor_id, 40), vendor_name: str(r.vendor_name, 200), lmt: str(r.last_modified_time, 40), detail: false,
+    ...(kind === 'journal' ? {} : { total: totalOf(r), vcat: vcatOf(r) }) };
 };
+/** A document already read and unchanged since: kept, with what the list gives — the posting date (documents read before 4 Dec 2026
+ *  lack it), the total and the bill's own vendor category (documents read before 10 Dec 2026 lack these) */
+const keepRead = (have, s) => ({ ...have, post_date: s.post_date || have.post_date || have.date,
+  ...(s.total !== undefined && s.total !== null ? { total: s.total } : {}), ...(s.vcat ? { vcat: s.vcat } : {}) });
 /** Is a list row kept? Bills only when the list shows TDS on them (tds_total); drafts and void documents never */
 const keepRow = (kind, r) => !SKIP[kind].has(String(r.status || '').toLowerCase()) && (kind !== 'bill' || num(r.tds_total) > 0);
 
@@ -222,6 +235,8 @@ function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = 
     if (g.length >= 12 && PAN_RE.test(g.slice(2, 12))) return { pan: g.slice(2, 12), pan_source: 'gstin' };
     return { pan: '', pan_source: '' };
   };
+  // Vendor Category as the dashboard's Vendor Category report has it: the bill's own field, else the vendor master's
+  const catOf = (vendorId, own) => String(own || (vendors[vendorId] && vendors[vendorId][2]) || '');
   /** The party of a journal TDS line that names no contact: its expense / cost line (the same account month after month, e.g.
    *  "Interest_Unsecured Loan_<lender>"), else its largest other line that is not bank / cash */
   const journalParty = (others) => {
@@ -247,8 +262,9 @@ function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = 
           const key = `${kind}:${d.id}:${g.tax_id}`;
           const party = d.vendor_id ? `V:${d.vendor_id}` : '';
           rows.push({ key, date: postOf(d), bill_date: postOf(d) !== d.date ? d.date : '', section: m.section || tax.section || sectionFromName(g.name), rate: g.pct, vendor_id: d.vendor_id, vendor_name: d.vendor_name, ...panOf(d.vendor_id, d.gst_no, party),
-            party_key: party, party_label: d.vendor_name || '',
-            type: TYPE_LABEL[kind], kind, number: d.no, ref: d.ref, basic: g.base === null ? null : r2(sign * g.base), tds: r2(sign * g.tds), account: m.name, doc_id: d.id, remark: notes[key]?.text || '' });
+            party_key: party, party_label: d.vendor_name || '', vendor_category: catOf(d.vendor_id, d.vcat),
+            type: TYPE_LABEL[kind], kind, number: d.no, ref: d.ref, basic: g.base === null ? null : r2(sign * g.base), tds: r2(sign * g.tds), account: m.name, doc_id: d.id, remark: notes[key]?.text || '',
+            bill_total: d.total === undefined || d.total === null ? null : r2(sign * d.total) });
         }
       }
     }
@@ -277,7 +293,7 @@ function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = 
         const [vid, vname] = l.cust ? [l.cust, l.cust_name] : (contacts.length === 1 ? contacts[0] : ['', '']);
         const key = `journal:${j.id}:${l.acc}:${i}`;
         const party = vid ? { key: `V:${vid}`, label: vname } : acctParty;
-        rows.push({ key, date: j.date, section: m.section, rate: null, vendor_id: vid, vendor_name: vname, ...panOf(vid, '', party?.key), party_key: party?.key || '', party_label: party?.label || '',
+        rows.push({ key, date: j.date, section: m.section, rate: null, vendor_id: vid, vendor_name: vname, ...panOf(vid, '', party?.key), party_key: party?.key || '', party_label: party?.label || '', vendor_category: catOf(vid, ''), bill_total: null,
           type: TYPE_LABEL.journal, kind: 'journal', number: j.no, ref: j.ref, note: str(j.notes, 120),
           basic: tdsLines.length === 1 ? basic : null, tds: r2(signed(l)), account: m.name, doc_id: j.id, remark: notes[key]?.text || '', several_tds_lines: tdsLines.length > 1 });
       });
@@ -364,16 +380,16 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
     const pan = {};
     for (let page = 1; page <= 80; page++) {
       const d = await get('/contacts', { contact_type: 'vendor', per_page: 200, page });
-      for (const c of (d && d.contacts) || []) pan[str(c.contact_id, 40)] = [str(c.pan_no, 12).toUpperCase(), str(c.gst_no, 20).toUpperCase()];
+      for (const c of (d && d.contacts) || []) pan[str(c.contact_id, 40)] = [str(c.pan_no, 12).toUpperCase(), str(c.gst_no, 20).toUpperCase(), vcatOf(c)];
       if (!(d && d.page_context && d.page_context.has_more_page)) break;
     }
     return { at: U.nowIso(), pan };
   }
 
-  /** Vendors' PAN for an organisation: the central sync's vendor list when there is one, else what this module read */
+  /** Vendors' [PAN, GSTIN, vendor category] for an organisation: the central sync's vendor list when there is one, else what this module read */
   async function vendorsOf(sp, entity) {
     const central = await centralVendors(entity.zoho_org_id);
-    if (central) return Object.fromEntries(central.map(c => [String(c.contact_id), [String(c.pan_no || '').toUpperCase(), String(c.gst_no || '').toUpperCase()]]));
+    if (central) return Object.fromEntries(central.map(c => [String(c.contact_id), [String(c.pan_no || '').toUpperCase(), String(c.gst_no || '').toUpperCase(), vcatOf(c)]]));
     const z = await store.read(K.zoho(sp, entity.id), EMPTY_ZOHO());
     return (z.vendors && z.vendors.pan) || {};
   }
@@ -474,8 +490,8 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
             for (const r of rows) {
               if (!keepRow(kind, r)) continue;
               const s = stubOf(kind, r), have = old[s.id];
-              // unchanged and already read: kept — with the posting date the list gives (documents read before 4 Dec 2026 lack it)
-              next[s.id] = have && have.detail && !full && have.lmt === s.lmt ? { ...have, post_date: s.post_date || have.post_date || have.date } : { ...s, ...(have && have.detail ? { was: { lmt: have.lmt } } : {}) };
+              // unchanged and already read: kept — with the posting date, total and vendor category the list gives
+              next[s.id] = have && have.detail && !full && have.lmt === s.lmt ? keepRead(have, s) : { ...s, ...(have && have.detail ? { was: { lmt: have.lmt } } : {}) };
             }
             if (!complete) for (const [id, x] of Object.entries(old)) if (!next[id]) next[id] = x;      // an incomplete list proves nothing about what is gone
             d[f] = next;
@@ -526,6 +542,11 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
                 // re-dated into another month: the next fetch of that month picks it up; here it would be counted in the wrong month
                 if (p.doc.date && p.doc.date.slice(0, 7) !== ym) { delete d[f][p.id]; run.warnings.push(`${TYPE_LABEL[p.kind]} ${p.doc.no} is now dated ${p.doc.date} — fetch ${p.doc.date.slice(0, 7)} to include it there`); continue; }
                 if (SKIP[p.kind].has(String(p.doc.status || '').toLowerCase())) { delete d[f][p.id]; continue; }
+                const stub = d[f][p.id];                                     // what the list said, when the detail does not say it
+                if (stub && p.kind !== 'journal') {
+                  if ((p.doc.total === null || p.doc.total === undefined) && stub.total !== undefined && stub.total !== null) p.doc.total = stub.total;
+                  if (!p.doc.vcat && stub.vcat) p.doc.vcat = stub.vcat;
+                }
                 d[f][p.id] = p.doc;
               }
             });
