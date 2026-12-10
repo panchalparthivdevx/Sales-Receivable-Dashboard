@@ -38,6 +38,12 @@ export const cf = {
   customers:     (company, q)          => axios.get(`${B}/inflow/customers`, { params: { company, q } }).then(d),
   branches:      (company, cust)       => axios.get(`${B}/inflow/branches`, { params: { company, cust } }).then(d),
   bankAccounts:  (company)             => axios.get(`${B}/inflow/bank-accounts`, { params: { company } }).then(d),
+  // Item lines (contracts) of a client: Zoho items, add / change (effective from a date, or a correction) / remove, take back a change
+  items:         (company, client, q)  => axios.get(`${B}/inflow/items`, { params: { company, client, q } }).then(d),
+  addContract:   (id, body)            => axios.post(`${B}/inflow/clients/${encodeURIComponent(id)}/contracts`, body).then(d),
+  saveContract:  (id, cid, body)       => axios.put(`${B}/inflow/clients/${encodeURIComponent(id)}/contracts/${cid}`, body).then(d),
+  delContract:   (id, cid, company)    => axios.delete(`${B}/inflow/clients/${encodeURIComponent(id)}/contracts/${cid}`, { params: { company } }).then(d),
+  delVersion:    (id, cid, from, company) => axios.delete(`${B}/inflow/clients/${encodeURIComponent(id)}/contracts/${cid}/versions/${from}`, { params: { company } }).then(d),
   // Download client list (Excel to fill in and import back) → { blob, name }
   clientList:    (company)             => axios.get(`${B}/inflow/client-list`, { params: { company }, responseType: 'blob' })
     .then(r => ({ blob: r.data, name: (/filename="([^"]+)"/.exec(r.headers['content-disposition'] || '') || [])[1] || 'Client list.xlsx' }))

@@ -8,6 +8,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const IN = require('../lib/inflow');
 const IC = require('../lib/inflowConfig');
+const K = require('../lib/contracts');
 
 /** A stored invoice as compactInvoice makes it */
 function inv({ id, no, date, cust = 'c1', cname = 'ACME LTD', bid = 'b1', bname = 'Amd_The First', sub, gst, tdsInv = 0, pays = [], cns = [], wo = 0, lpd = '', status, bal }) {
@@ -152,16 +153,72 @@ test('contract amount per month (5 Dec 2026 rules): pro-rata by days inside the 
   assert.equal(amt({ monthly_amount: 0 }, '2026-11'), 0, '0 is an amount');
 });
 
-test('like for like: each month\'s Basic Amount of Managed Space / Co-working Space / Flexi Desk invoices, next to Monthly Billing; totals add it', () => {
-  const mk = (id, cat, sub) => { const x = inv({ id, date: '2026-11-03', cust: 'c1', sub, gst: IN.r2(sub * 0.18) }); x.cat = cat; return x; };
-  const v = build([part([mk('61', 'Managed Space ', 100000), mk('62', 'Internet Charges', 4000), mk('63', 'flexi desk', 20000), mk('64', 'Parking Charges', 1500)])]);
+test('like for like per item (10 Dec 2026): each month the invoice lines of the client\'s contracted items, per item line and for the client', () => {
+  const mk = (id, lines) => { const sub = lines.reduce((s, l) => s + l.amt, 0); const x = inv({ id, date: '2026-11-03', cust: 'c1', sub, gst: IN.r2(sub * 0.18) }); x.lines = lines; return x; };
+  const MOS = { id: '9001', name: 'Managed office Space' }, FMS = { id: '9002', name: 'Facility Management Services' }, NET = { id: '9003', name: 'Internet Connectivity Charges' };
+  const invs = [mk('61', [{ ...MOS, amt: 828000 }, { ...FMS, amt: 120000 }]), mk('62', [{ ...NET, amt: 7000 }]), mk('63', [{ ...MOS, amt: 46000 }])];
+  const doc = { clients: { 'z:c1:b1': { id: 'z:c1:b1', contracts: [
+    { id: 'ct1', item_id: '9001', item_name: 'Managed office Space', versions: [{ from: '', fields: { monthly_amount: 870000, agreement_start: '2026-11-01' } }] },
+    { id: 'ct2', item_id: '', item_name: 'facility management services', versions: [{ from: '', fields: { monthly_amount: 120000 } }] },   // kept by name only
+    { id: 'ct3', item_id: '9003', item_name: 'Internet Connectivity Charges', deleted: true, versions: [{ from: '', fields: { monthly_amount: 9999 } }] },
+  ] } } };
+  const v = build([part(invs, { doc })]);
   const c = v.groups[0].clients[0], x = c.cells['2026-11'];
-  assert.equal(x.basic, 125500, 'Basic Amount: every category');
-  assert.equal(x.space, 120000, 'space categories only (trimmed, any case)');
-  assert.deepEqual([x.space_n, x.space_invoices.sort()], [2, ['devx:61', 'devx:63']]);
-  assert.equal(v.groups[0].totals['2026-11'].space, 120000);
-  assert.deepEqual(v.groups[0].totals['2026-11'].space_invoices.sort(), ['devx:61', 'devx:63']);
-  assert.equal(v.summary.total.cells['2026-11'], IN.r2(125500 * 1.18), 'Total Inflow unchanged (outstanding of every invoice)');
+  assert.equal(c.contracts.length, 2, 'a removed item line is left out');
+  assert.equal(x.basic, 1001000, 'Basic Amount: every line');
+  assert.equal(x.citem, 994000, 'contracted items only (Managed office Space 8,28,000 + 46,000; Facility 1,20,000) — not the Internet line');
+  assert.deepEqual([x.citem_n, x.citem_invoices.sort()], [2, ['devx:61', 'devx:63']]);
+  const [mos, fms] = c.contracts;
+  assert.deepEqual([mos.cells['2026-11'].amt, mos.cells['2026-11'].n, fms.cells['2026-11'].amt], [874000, 2, 120000], 'per item line; a name-only item matches by name');
+  assert.deepEqual([mos.budget['2026-11'].amount, fms.budget['2026-11'].amount], [870000, 120000]);
+  assert.deepEqual(c.budget['2026-11'], { amount: 990000, src: 'items', n: 2 }, 'the client\'s Monthly Billing = its items added up');
+  assert.equal(v.groups[0].totals['2026-11'].citem, 994000);
+  assert.equal(v.groups[0].totals['2026-11'].budget, 990000);
+  assert.equal(c.manual.monthly_amount, '', 'several items: no single client-level terms');
+  assert.equal(v.summary.total.cells['2026-11'], IN.r2(1001000 * 1.18), 'Total Inflow unchanged (outstanding of every invoice)');
+  // invoices read before their lines were kept are counted, so the screen can say they are still to be read
+  const old = inv({ id: '64', date: '2026-11-05', cust: 'c1', sub: 100, gst: 18 });
+  delete old.lines;
+  assert.equal(build([part([...invs, old], { doc })]).notices.lines_pending, 1);
+});
+
+test('dated changes (10 Dec 2026): a change applies from its date, earlier days keep the old terms; the amount in force then escalates; corrections; dates required', () => {
+  const c = { versions: [] };
+  K.applyTerms(c, { monthly_amount: 100000, agreement_start: '2026-11-15', agreement_end: '2029-03-10', escalation_date: '2027-04-01', escalation_pct: 5 });
+  const amt = m => { const r = K.contractMonth(c, m); return r ? r.amount : null; };
+  assert.deepEqual(['2026-11', '2027-04', '2028-04'].map(amt), [53333.33, 105000, 110250], 'first entry: as on 5 Dec');
+  assert.throws(() => K.applyTerms(c, { monthly_amount: 120000 }), e => e.status === 400 && /takes effect from/.test(e.message), 'a changed value needs its date');
+  // ₹1,20,000 from 01-Jan-28 = the amount in force from then; the next escalation (01-Apr-28) applies to it
+  K.applyTerms(c, { monthly_amount: 120000 }, { from: '2028-01-01' });
+  assert.deepEqual(['2027-12', '2028-01', '2028-04'].map(amt), [105000, 120000, 126000]);
+  // a change inside a month splits it by days: ₹1,30,000 from 16-Feb-28 (29 days in February 2028)
+  K.applyTerms(c, { monthly_amount: 130000 }, { from: '2028-02-16' });
+  assert.equal(amt('2028-02'), IN.r2(120000 * 15 / 29 + 130000 * 14 / 29));
+  assert.equal(amt('2028-04'), 136500, 'the latest amount escalates');
+  // Escalation % changed from 15-Jun-28 only: the amount carries on; the next anniversary uses 10 %
+  K.applyTerms(c, { escalation_pct: 10, agreement_end: '2032-03-31' }, { from: '2028-06-15' });
+  assert.deepEqual(['2028-07', '2029-04'].map(amt), [136500, 150150]);
+  assert.equal(K.termsAt(c, '2028-07-01').escalation_pct, 10); assert.equal(K.termsAt(c, '2028-06-14').escalation_pct, 5);
+  // a correction replaces the first terms; dated changes stay
+  K.applyTerms(c, { monthly_amount: 90000 }, { correction: true });
+  assert.deepEqual(['2027-03', '2027-04', '2028-01'].map(amt), [90000, 94500, 120000]);
+  // an amount typed on an escalation day is the amount in force that day (not escalated again)
+  const d = { versions: [] };
+  K.applyTerms(d, { monthly_amount: 100000, escalation_date: '2027-04-01', escalation_pct: 5 });
+  K.applyTerms(d, { monthly_amount: 106000 }, { from: '2027-04-01' });
+  assert.deepEqual(['2027-03', '2027-04', '2028-04'].map(m => K.contractMonth(d, m).amount), [100000, 106000, 111300]);
+  // agreement end before start refused, the contract left as it was
+  const before = JSON.stringify(d.versions);
+  assert.throws(() => K.applyTerms(d, { agreement_start: '2027-01-01', agreement_end: '2026-12-31' }, { from: '2027-05-01' }), e => e.status === 400);
+  assert.equal(JSON.stringify(d.versions), before);
+  // nextChange: the upcoming dated change after a day
+  assert.deepEqual(K.nextChange(c, '2027-12-31'), { from: '2028-01-01', fields: { monthly_amount: 120000 } });
+  // a row kept before items: its terms read as one line without an item
+  const legacy = K.contractsOf({ monthly_amount: 5000, agreement_start: '2026-11-01', monthly_by_month: { '2026-12': 6000 } });
+  assert.deepEqual([legacy.length, legacy[0].id, legacy[0].item_name, K.contractMonth(legacy[0], '2026-12').amount], [1, 'c0', '', 6000]);
+  const row = { id: 'z:1:2', monthly_amount: 5000, src: { monthly_amount: 'manual' } };
+  K.migrateRow(row);
+  assert.deepEqual([row.monthly_amount, row.contracts.length, row.contracts[0].versions[0].fields.monthly_amount], [undefined, 1, 5000]);
 });
 
 test('Monthly Billing in every month block: a month\'s own amount wins (0 too); else the every-month amount inside the agreement period', () => {

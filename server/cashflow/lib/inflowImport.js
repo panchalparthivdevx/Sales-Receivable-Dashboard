@@ -18,6 +18,7 @@
 const XLSX = require('xlsx');
 const IN = require('./inflow');
 const IC = require('./inflowConfig');
+const K = require('./contracts');
 
 const norm = IN.norm;
 const pad = n => String(n).padStart(2, '0');
@@ -78,6 +79,9 @@ const HEAD = [
   ['escalation_pct', t => /escalation/.test(t) && /%|percent|pct/.test(t)],
   ['security_deposit', t => /deposit/.test(t)],
   ['row_id', t => /^client id\b/.test(t)],            // the downloaded client list's own key (exact match, no name matching)
+  ['item_id', t => /^item id\b/.test(t)],             // the Zoho item of the line (downloaded list)
+  ['item_name', t => t === 'item' || /^item name\b/.test(t)],
+  ['effective_from', t => /^effective( from| date)?\b/.test(t)],
 ];
 const KIND = { monthly_amount: 'amount', security_deposit: 'amount', escalation_pct: 'pct', agreement_start: 'date', agreement_end: 'date', lockin_end: 'date', escalation_date: 'date' };
 
@@ -134,7 +138,14 @@ function parseWorkbook(buffer) {
     if (!cols || cols.client === undefined) continue;
     const client = text(cols.client);
     if (!client || /^(sub ?)?total\b/i.test(client) || /claude remarks/i.test(client)) continue;
-    const row = { row: R + 1, group, client, branch: cols.branch !== undefined ? text(cols.branch) : '', row_id: cols.row_id !== undefined ? text(cols.row_id) : '', values: {}, problems: [] };
+    const row = { row: R + 1, group, client, branch: cols.branch !== undefined ? text(cols.branch) : '', row_id: cols.row_id !== undefined ? text(cols.row_id) : '',
+      item_id: cols.item_id !== undefined ? text(cols.item_id) : '', item_name: cols.item_name !== undefined ? text(cols.item_name) : '', effective_from: '', values: {}, problems: [] };
+    if (cols.effective_from !== undefined) {
+      const e = toDate(cell(cols.effective_from));
+      if (e === null) row.problems.push(`Effective From "${text(cols.effective_from)}" could not be read — the row was left out`);
+      else row.effective_from = e;
+      if (e === null) { row.skip = true; }
+    }
     for (const f of IC.MANUAL_FIELDS) {
       if (cols[f] === undefined) continue;
       const c = cell(cols[f]);
@@ -181,13 +192,34 @@ function findBranch(name, branches) {
   return near.length === 1 ? { b: near[0], how: 'similar name' } : null;
 }
 
+const sameItem = (c, it) => (it.item_id && c.item_id ? c.item_id === it.item_id : norm(c.item_name) === norm(it.item_name));
+/**
+ * The Zoho item of a file row: its Item ID (downloaded list) when the Item Name still names that item — a row copied to add another
+ * item for the client, with only the name changed, goes by the name — else the Item Name among Zoho's items (same name; else the
+ * only one containing it or contained in it); else the name as written.
+ */
+function resolveItem(x, items) {
+  const id = String(x.item_id || '').trim(), name = String(x.item_name || '').trim();
+  if (/^\d{1,25}$/.test(id)) {
+    const z = items.find(i => i.id === id);
+    if (!name || !z || norm(z.name) === norm(name)) return { item_id: id, item_name: (z && z.name) || name };
+  }
+  if (!name) return { item_id: '', item_name: '' };
+  const n = norm(name);
+  const exact = items.filter(i => norm(i.name) === n);
+  if (exact.length) return { item_id: exact[0].id, item_name: exact[0].name };
+  const near = items.filter(i => { const t = norm(i.name); return t && (t.includes(n) || n.includes(t)) && Math.min(t.length, n.length) >= 5; });
+  if (near.length === 1) return { item_id: near[0].id, item_name: near[0].name, problem: `Item "${name}" read as Zoho's "${near[0].name}"` };
+  return { item_id: '', item_name: name, problem: items.length ? `Item "${name}" is not among Zoho's items — kept by its name (pick the item in the app to compare with invoices)` : '' };
+}
+
 /**
  * Applies the parsed sections to a company's inflow document (a copy — the caller decides whether to keep it).
  *   customers   Zoho customers [{id,name}]          branches   Zoho branches [{id,name}] (empty for an organisation without branches)
  *   pairs       Map customer id → Set of branch ids seen on its invoices (to pick the branch when the file has none / to prefer)
  * → report { actions, counts }
  */
-function applyImport(doc, parsed, { customers = [], branches = [], pairs = new Map(), by = 'import', at = new Date().toISOString(), newId, file = '', icNames = IC.DEFAULTS.intercompany_names }) {
+function applyImport(doc, parsed, { customers = [], branches = [], items = [], pairs = new Map(), by = 'import', at = new Date().toISOString(), newId, file = '', icNames = IC.DEFAULTS.intercompany_names }) {
   doc.clients = doc.clients || {};
   const withInvoices = new Set(pairs.keys());
   const noBranches = !branches.length;
@@ -232,41 +264,68 @@ function applyImport(doc, parsed, { customers = [], branches = [], pairs = new M
         a.unlinked = true;
         a.problems.push(cm ? `Customer found in Zoho (${cm.c.name}) but not the branch "${x.branch || '(blank)'}" — added as a client not linked to Zoho; link it in the client's details` : 'No Zoho customer with this name — added as a client not linked to Zoho; link it in the client\'s details');
       }
-      const dupKey = id || labelKey(x.client, x.branch);
-      if (seen.has(dupKey)) { a.action = 'duplicate'; a.problems.push('The same client and branch appear earlier in the file — this row was skipped'); counts.duplicate++; actions.push(a); continue; }
+      // the item of the line: the Item ID of the downloaded list, else the Item Name found among Zoho's items
+      const it = resolveItem(x, items);
+      if (it.problem) a.problems.push(it.problem);
+      a.item = it.item_name || '';
+      const itemKey = it.item_id || norm(it.item_name) || '-';
+      const dupKey = `${id || labelKey(x.client, x.branch)}|${itemKey}`;
+      if (seen.has(dupKey)) { a.action = 'duplicate'; a.problems.push('The same client, branch and item appear earlier in the file — this row was skipped'); counts.duplicate++; actions.push(a); continue; }
       seen.add(dupKey);
+      if (x.skip) { a.action = 'unchanged'; counts.unchanged++; actions.push(a); continue; }
       let row = id ? doc.clients[id] : null;
       const isNew = !row || row.deleted;
-      // a Zoho client with nothing filled in (most rows of a downloaded client list) and in its usual group: nothing to keep
+      // nothing filled in (most rows of a downloaded client list) and in its usual group: nothing to keep
       const hasData = Object.keys(x.values).length || Object.keys(x.byMonth || {}).length;
       if (isNew && !a.unlinked && !hasData && IN.autoGroup(a.match.customer || x.client, icNames) === g) {
         a.id = id; a.action = 'unchanged'; counts.unchanged++; actions.push(a); continue;
       }
       if (isNew) {
         if (!id) id = newId('cl');
-        row = { id, source: a.unlinked ? 'import' : 'zoho', created_by: by, created_at: at, src: {}, history: [] };
+        row = { id, source: a.unlinked ? 'import' : 'zoho', created_by: by, created_at: at, src: {}, history: [], contracts: [] };
         if (a.unlinked) { row.links = []; row.client_label = x.client; row.branch_label = x.branch; row.src.client_label = 'import'; row.src.branch_label = 'import'; byLabel.set(labelKey(x.client, x.branch), id); }
         else { row.zoho_cname = a.match.customer; row.zoho_bname = a.match.branch; }
         doc.clients[id] = row;
       }
+      K.migrateRow(row);
       row.src = row.src || {};
       const hist = [];
-      const set = (f, v) => {
-        const cur = row[f] === undefined ? '' : row[f];
-        if (String(cur) === String(v)) return;
-        if (!isNew && row.src[f] === 'manual') { a.kept.push(f); return; }      // changed (or cleared) by the team in the app
-        hist.push({ at, by, field: f, from: cur === '' ? null : cur, to: v, via: `import${file ? ` (${file})` : ''}` });
-        row[f] = v; row.src[f] = 'import'; a.changes.push(f);
-      };
-      for (const [f, v] of Object.entries(x.values)) set(f, v);
-      for (const [m, v] of Object.entries(x.byMonth || {})) {                 // the month's own Monthly Billing
-        const cur = row.monthly_by_month && row.monthly_by_month[m] !== undefined ? row.monthly_by_month[m] : '';
-        if (String(cur) === String(v)) continue;
-        if (!isNew && row.src.monthly_by_month && row.src.monthly_by_month[m] === 'manual') { a.kept.push(`monthly:${m}`); continue; }
-        hist.push({ at, by, field: `Monthly Billing ${m}`, from: cur === '' ? null : cur, to: v, via: `import${file ? ` (${file})` : ''}` });
-        row.monthly_by_month = { ...(row.monthly_by_month || {}), [m]: v };
-        row.src.monthly_by_month = { ...(row.src.monthly_by_month || {}), [m]: 'import' };
-        a.changes.push(`monthly:${m}`);
+      const via = `import${file ? ` (${file})` : ''}`;
+      // the client's line for this item: same item; else its one line without an item (it gets the item); else a new line
+      const live = row.contracts.filter(c => !c.deleted);
+      let c = live.find(k => (it.item_id || it.item_name) && sameItem(k, it));
+      if (!c && (it.item_id || it.item_name)) c = live.find(k => !k.item_id && !k.item_name);
+      if (!c && !(it.item_id || it.item_name) && live.length === 1) c = live[0];
+      let newLine = false;
+      if (c && (it.item_id || it.item_name) && !c.item_id && !c.item_name) {
+        c.item_id = it.item_id; c.item_name = it.item_name;
+        hist.push({ at, by, field: 'Item Name', from: null, to: it.item_name, via }); a.changes.push('item_name');
+      }
+      if (!c && hasData) {
+        c = { id: newId('ct'), item_id: it.item_id, item_name: it.item_name, versions: [], by_month: {}, src_by_month: {}, created_by: by, created_at: at };
+        row.contracts.push(c); newLine = true;
+        hist.push({ at, by, field: `Item line added: ${it.item_name || '(item not chosen)'}`, from: null, to: it.item_name || '(item not chosen)', via });
+      }
+      if (c) {
+        // the row's values are the terms from its Effective From (blank = from the beginning)
+        try {
+          const r = K.applyTerms(c, x.values, { from: x.effective_from || '', via: 'import', by, at, guard: !newLine });
+          for (const ch of r.changes) {
+            hist.push({ at, by, field: `${c.item_name || '(item not chosen)'} · ${K.LABEL[ch.field] || ch.field}`, from: ch.from_value, to: ch.to, effective: ch.effective || 'from the beginning', via });
+            a.changes.push(ch.field);
+          }
+          a.kept.push(...r.kept);
+        } catch (e) { a.problems.push(`${e.message} — the row's terms were left as they were`); }
+        for (const [m, v] of Object.entries(x.byMonth || {})) {                 // the month's own Monthly Billing
+          const cur = c.by_month && c.by_month[m] !== undefined ? c.by_month[m] : '';
+          if (String(cur) === String(v)) continue;
+          if (!newLine && c.src_by_month && c.src_by_month[m] === 'manual') { a.kept.push(`monthly:${m}`); continue; }
+          hist.push({ at, by, field: `${c.item_name || '(item not chosen)'} · Monthly Billing ${m}`, from: cur === '' ? null : cur, to: v, via });
+          c.by_month = { ...(c.by_month || {}), [m]: v };
+          c.src_by_month = { ...(c.src_by_month || {}), [m]: 'import' };
+          a.changes.push(`monthly:${m}`);
+        }
+        if (x.effective_from) a.effective = x.effective_from;
       }
       // the section the row is in; the same as the group the client already has (kept, or found by name) changes nothing
       const curGroup = row.group || IN.autoGroup(row.zoho_cname || row.client_label || x.client, icNames);
@@ -276,7 +335,7 @@ function applyImport(doc, parsed, { customers = [], branches = [], pairs = new M
       }
       if (hist.length) { row.history = [...(row.history || []), ...hist].slice(-60); row.updated_by = by; row.updated_at = at; }
       a.id = id;
-      a.action = isNew ? 'create' : a.changes.length ? 'update' : 'unchanged';
+      a.action = isNew || newLine ? 'create' : a.changes.length ? 'update' : 'unchanged';
       counts[a.action === 'create' ? 'created' : a.action === 'update' ? 'updated' : 'unchanged']++;
       if (a.unlinked) counts.unlinked++;
       if (a.kept.length) counts.kept_app_edits++;

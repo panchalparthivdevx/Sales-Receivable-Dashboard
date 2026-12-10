@@ -15,6 +15,33 @@ const IN = require('./lib/inflow');
 const IC = require('./lib/inflowConfig');
 const IMP = require('./lib/inflowImport');
 const TPL = require('./lib/inflowTemplate');
+const K = require('./lib/contracts');
+
+/** The contract terms among cleaned fields, and the rest (group, names, notes) */
+const splitTerms = f => { const t = {}, rest = {}; for (const [k, v] of Object.entries(f)) (K.TERMS.includes(k) ? t : rest)[k] = v; return { terms: t, rest }; };
+function cleanItem(body) {
+  const id = String(body.item_id || '').trim(), name = String(body.item_name || '').trim().slice(0, 120);
+  if (id && !/^\d{1,25}$/.test(id)) throw fail(400, 'Unknown Zoho item');
+  return { item_id: id, item_name: name };
+}
+const sameItem = (c, it) => (it.item_id && c.item_id ? c.item_id === it.item_id : IN.norm(c.item_name) === IN.norm(it.item_name));
+const itemLabel = c => c.item_name || '(item not chosen)';
+/** Applies a per-month patch to a contract → history entries */
+function contractByMonth(c, patch, by, at, via = 'manual') {
+  const changes = [];
+  if (!patch) return changes;
+  c.by_month = { ...(c.by_month || {}) };
+  c.src_by_month = { ...(c.src_by_month || {}) };
+  for (const [m, v] of Object.entries(patch)) {
+    const cur = c.by_month[m] === undefined ? null : c.by_month[m];
+    if (cur === v) continue;
+    changes.push({ at, by, field: `${itemLabel(c)} · Monthly Billing ${M.label(m)}`, from: cur, to: v === null ? '(worked out from the contract)' : v });
+    if (v === null) delete c.by_month[m]; else c.by_month[m] = v;
+    c.src_by_month[m] = via;
+  }
+  return changes;
+}
+const termHistory = (c, changes, by, at) => changes.map(x => ({ at, by, field: `${itemLabel(c)} · ${K.LABEL[x.field] || x.field}`, from: x.from_value, to: x.to, effective: x.effective || 'from the beginning' }));
 
 const docDef = () => ({ clients: {}, others: [], bank: {}, imports: [] });
 const fail = (status, message, extra) => Object.assign(new Error(message), { status, extra });
@@ -40,7 +67,7 @@ function cleanFields(body) {
   if (out.agreement_start && out.agreement_end && out.agreement_end < out.agreement_start) throw fail(400, 'The agreement end date is before its start date');
   return out;
 }
-/** Monthly Billing set per month: { 'YYYY-MM': amount | '' / null (back to the every-month amount) } */
+/** Monthly Billing set per month: { "YYYY-MM": amount | "" / null (back to the amount worked out from the contract) } */
 function cleanByMonth(obj) {
   if (obj === undefined) return undefined;
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw fail(400, 'Monthly Billing must be given per month');
@@ -53,21 +80,6 @@ function cleanByMonth(obj) {
     out[m] = Math.round(n * 100) / 100;
   }
   return out;
-}
-/** Applies a per-month patch to a client row → history entries */
-function applyByMonth(row, patch, by, at, via = 'manual') {
-  const changes = [];
-  if (!patch) return changes;
-  row.monthly_by_month = { ...(row.monthly_by_month || {}) };
-  row.src = { ...(row.src || {}), monthly_by_month: { ...((row.src && row.src.monthly_by_month) || {}) } };
-  for (const [m, v] of Object.entries(patch)) {
-    const cur = row.monthly_by_month[m] === undefined ? null : row.monthly_by_month[m];
-    if (cur === v) continue;
-    changes.push({ at, by, field: `Monthly Billing ${M.label(m)}`, from: cur, to: v === null ? '(every-month amount)' : v });
-    if (v === null) delete row.monthly_by_month[m]; else row.monthly_by_month[m] = v;
-    row.src.monthly_by_month[m] = via;
-  }
-  return changes;
 }
 function cleanLinks(list) {
   if (!Array.isArray(list)) throw fail(400, 'Links must be a list');
@@ -116,9 +128,9 @@ function mount(router, h) {
       statuses[co.id] = { ...status, read: !!idx, full_at: idx ? idx.full_at : null, pre_at: idx && idx.pre ? idx.pre.at : null };
       parts.push({ co, doc, invoices, bank, pre: (idx && idx.pre && idx.pre.rows) || [], rows: (idx && idx.rows) || {}, status });
     }
-    const v = IN.buildInflow({ parts, months: rg.months, from: rg.from, asOf, icNames: icfg.intercompany_names, windowStart: M.monthStart(icfg.start_month) });
+    const v = IN.buildInflow({ parts, months: rg.months, from: rg.from, asOf, icNames: icfg.intercompany_names, windowStart: M.monthStart(icfg.start_month), today: t });
     return { ...v, months: rg.months, from: rg.from, to: rg.to, as_of: asOf === IN.FAR ? '' : asOf, today: t, window_start: icfg.start_month, bank_as_of: rg.bank_as_of,
-      statuses, groups_meta: IC.GROUPS, bank_groups: IC.BANK_GROUPS, fields: IC.FIELD_LABEL, space_categories: IC.DEFAULTS.space_categories };
+      statuses, groups_meta: IC.GROUPS, bank_groups: IC.BANK_GROUPS, fields: IC.FIELD_LABEL };
   }
   router.get('/inflow/view', gate(), wrap(async (req, res) => { res.json(await viewOf(req, req.query)); }));
 
@@ -167,7 +179,8 @@ function mount(router, h) {
   router.post('/inflow/clients', gate('plan'), wrap(async (req, res) => {
     const co = companyOf(req);
     const body = req.body || {};
-    const f = cleanFields(body);
+    const { terms, rest: f } = splitTerms(cleanFields(body));
+    const item = cleanItem(body);
     const byMonth = cleanByMonth(body.monthly_by_month);
     if (!f.group) throw fail(400, 'Choose the receivable group');
     const link = body.cust ? cleanLinks([{ cust: body.cust, bid: body.bid || '', cname: body.cust_name, bname: body.branch_name }])[0] : null;
@@ -185,9 +198,15 @@ function mount(router, h) {
         if (dup) throw fail(409, `"${f.client_label}"${f.branch_label ? ` at ${f.branch_label}` : ''} already exists`);
         id = newId('cl');
       }
-      const row = { id, source: link ? 'zoho' : 'manual', ...(link ? { zoho_cname: link.cname, zoho_bname: link.bname } : { links: [] }), created_by: byName(req), created_at: now(), src: {}, history: [] };
+      const row = { id, source: link ? 'zoho' : 'manual', ...(link ? { zoho_cname: link.cname, zoho_bname: link.bname } : { links: [] }), created_by: byName(req), created_at: now(), src: {}, history: [], contracts: [] };
       for (const [k, v] of Object.entries(f)) { row[k] = v; row.src[k] = 'manual'; }
-      applyByMonth(row, byMonth, byName(req), now());
+      // the first item line, when the form has an item or any contract field
+      if (item.item_id || item.item_name || Object.keys(terms).length || (byMonth && Object.keys(byMonth).length)) {
+        const c = { id: newId('ct'), ...item, versions: [], by_month: {}, src_by_month: {}, created_by: byName(req), created_at: now() };
+        K.applyTerms(c, terms, { from: M.isDate(body.from) ? body.from : '', by: byName(req), at: now() });
+        contractByMonth(c, byMonth, byName(req), now());
+        row.contracts.push(c);
+      }
       doc.clients[id] = row;
       return { out: row, doc };
     });
@@ -200,17 +219,14 @@ function mount(router, h) {
     const id = String(req.params.id);
     if (!/^(z:\d{1,25}:(\d{1,25}|0)|cl[\w]{4,40})$/.test(id)) return bad(res, 400, 'Unknown client');
     const body = req.body || {};
-    const f = cleanFields(body);
+    const { terms, rest: f } = splitTerms(cleanFields(body));
+    const item = body.item_id !== undefined || body.item_name !== undefined ? cleanItem(body) : null;
     const byMonth = cleanByMonth(body.monthly_by_month);
     const links = body.links !== undefined ? cleanLinks(body.links) : undefined;
     if (links && id.startsWith('z:') && !links.some(l => IN.autoId(l.cust, l.bid) === id)) return bad(res, 400, 'A client made from a Zoho customer keeps that customer and branch — other links can be added or removed');
     const out = await store.update(`inflow_${co.id}`, docDef(), doc => {
       doc.clients = doc.clients || {};
-      let row = doc.clients[id];
-      if (!row || row.deleted) {
-        if (!id.startsWith('z:')) throw fail(404, 'Client not found');
-        row = { id, source: 'zoho', zoho_cname: String(body.zoho_cname || '').slice(0, 200), zoho_bname: String(body.zoho_bname || '').slice(0, 200), created_by: byName(req), created_at: now(), src: {}, history: [] };
-      }
+      const row = rowFor(doc, id, body, req);
       if (links !== undefined) checkClaims(doc, links, id);
       const changes = [];
       for (const [k, v] of Object.entries(f)) {
@@ -219,13 +235,21 @@ function mount(router, h) {
         changes.push({ at: now(), by: byName(req), field: k, from: cur === '' ? null : cur, to: v });
         row[k] = v; row.src = { ...(row.src || {}), [k]: 'manual' };
       }
+      // contract fields sent for the client itself: its only item line (made when it has none)
+      if (Object.keys(terms).length || byMonth || item) {
+        const live = row.contracts.filter(c => !c.deleted);
+        if (live.length > 1) throw fail(400, 'This client has several items — change the item\'s own line');
+        let c = live[0];
+        if (!c) { c = { id: newId('ct'), item_id: '', item_name: '', versions: [], by_month: {}, src_by_month: {}, created_by: byName(req), created_at: now() }; row.contracts.push(c); }
+        if (item) changes.push(...setItem(row, c, item, req));
+        changes.push(...termHistory(c, K.applyTerms(c, terms, { from: M.isDate(body.from) ? body.from : '', correction: !!body.correction, by: byName(req), at: now() }).changes, byName(req), now()));
+        changes.push(...contractByMonth(c, byMonth, byName(req), now()));
+      }
       if (links !== undefined && JSON.stringify(IN.linksOf(row).map(l => IN.linkKey(l.cust, l.bid))) !== JSON.stringify(links.map(l => IN.linkKey(l.cust, l.bid)))) {
         changes.push({ at: now(), by: byName(req), field: 'links', from: IN.linksOf(row).map(l => `${l.cname || l.cust}${l.bname ? ` @ ${l.bname}` : ''}`).join('; ') || null, to: links.map(l => `${l.cname || l.cust}${l.bname ? ` @ ${l.bname}` : ''}`).join('; ') || '(none)' });
         row.links = links;
       }
-      changes.push(...applyByMonth(row, byMonth, byName(req), now()));
       if (!changes.length) return { out: { ...row, changed: [] }, doc };
-      if (row.agreement_start && row.agreement_end && row.agreement_end < row.agreement_start) throw fail(400, 'The agreement end date is before its start date');
       row.history = [...(row.history || []), ...changes].slice(-60);
       row.updated_by = byName(req); row.updated_at = now();
       doc.clients[id] = row;
@@ -233,6 +257,126 @@ function mount(router, h) {
     });
     if (out.changed.length) await audit(byName(req), 'inflow_client_changed', `${co.name} · ${out.client_label || out.zoho_cname || id}: ${out.changed.join(', ')}`, co.id);
     res.json({ client: out });
+  }));
+
+  // ── Item lines (contracts) of a client: Item Name, Monthly Billing, dates, escalation, deposit — changes take effect from a date ──
+  const CLIENT_ID = /^(z:\d{1,25}:(\d{1,25}|0)|cl[\w]{4,40})$/;
+  /** The stored row of a client (a Zoho customer + branch not kept yet starts here; attached by the caller), moved onto contracts */
+  function rowFor(doc, id, body, req) {
+    let row = doc.clients[id];
+    if (!row || row.deleted) {
+      if (!id.startsWith('z:')) throw fail(404, 'Client not found');
+      row = { id, source: 'zoho', zoho_cname: String(body.zoho_cname || '').slice(0, 200), zoho_bname: String(body.zoho_bname || '').slice(0, 200), created_by: byName(req), created_at: now(), src: {}, history: [] };
+    }
+    return K.migrateRow(row);
+  }
+  function setItem(row, c, item, req) {
+    if (sameItem(c, item) && c.item_id === item.item_id && c.item_name === item.item_name) return [];
+    if ((item.item_id || item.item_name) && row.contracts.some(x => !x.deleted && x !== c && sameItem(x, item))) throw fail(409, `This client already has a line for "${item.item_name || item.item_id}"`);
+    const ch = { at: now(), by: byName(req), field: 'Item Name', from: c.item_name || null, to: item.item_name || '(none)' };
+    c.item_id = item.item_id; c.item_name = item.item_name;
+    return [ch];
+  }
+  const findContract = (row, cid) => { const c = (row.contracts || []).find(x => x.id === cid && !x.deleted); if (!c) throw fail(404, 'Item line not found'); return c; };
+  async function saveRow(req, co, id, fn) {
+    if (!CLIENT_ID.test(id)) throw fail(400, 'Unknown client');
+    const out = await store.update(`inflow_${co.id}`, docDef(), doc => {
+      doc.clients = doc.clients || {};
+      const row = rowFor(doc, id, req.body || {}, req);
+      const changes = fn(row) || [];
+      if (!changes.length) return { out: { row, changed: [] }, doc };
+      row.history = [...(row.history || []), ...changes].slice(-60);
+      row.updated_by = byName(req); row.updated_at = now();
+      doc.clients[id] = row;
+      return { out: { row, changed: changes.map(c => c.field) }, doc };
+    });
+    if (out.changed.length) await audit(byName(req), 'inflow_client_changed', `${co.name} · ${out.row.client_label || out.row.zoho_cname || id}: ${out.changed.join(', ')}`, co.id);
+    return out;
+  }
+
+  // Zoho items for the Item Name: the ones on this client's invoices first
+  router.get('/inflow/items', gate(), wrap(async (req, res) => {
+    const co = companyOf(req);
+    let all;
+    try { all = await inflow().items(co.id); } catch (e) { return bad(res, 502, `Zoho items could not be read: ${e.message}`); }
+    const used = new Map();
+    const cid = String(req.query.client || '');
+    if (cid) {
+      const doc = await store.read(`inflow_${co.id}`, docDef());
+      const row = (doc.clients || {})[cid];
+      const pairs = new Set((row && !row.deleted ? IN.linksOf(row) : IN.linksOf({ id: cid })).map(l => IN.linkKey(l.cust, l.bid)));
+      for (const inv of await inflow().loadInvoices(co.id)) {
+        if (!pairs.has(IN.linkKey(inv.cust, inv.bid))) continue;
+        for (const l of inv.lines || []) { const k = l.id || l.name; const u = used.get(k) || { id: l.id, name: l.name, amt: 0, last: '' }; u.amt = IN.r2(u.amt + l.amt); if (inv.date > u.last) u.last = inv.date; used.set(k, u); }
+      }
+    }
+    const q = IN.norm(req.query.q || '');
+    const out = [...used.values()].map(u => ({ id: u.id, name: u.name, used: true, last: u.last }));
+    for (const i of all) if (!used.has(i.id) && !used.has(i.name) && (!q || IN.norm(i.name).includes(q))) out.push({ id: i.id, name: i.name, used: false, inactive: i.status === 'inactive' });
+    res.json({ items: out.slice(0, 300) });
+  }));
+
+  router.post('/inflow/clients/:id/contracts', gate('plan'), wrap(async (req, res) => {
+    const co = companyOf(req);
+    const body = req.body || {};
+    const item = cleanItem(body);
+    const { terms } = splitTerms(cleanFields(body.fields || {}));
+    const byMonth = cleanByMonth(body.by_month);
+    let made = null;
+    const out = await saveRow(req, co, String(req.params.id), row => {
+      if ((item.item_id || item.item_name) && row.contracts.some(x => !x.deleted && sameItem(x, item))) throw fail(409, `This client already has a line for "${item.item_name || item.item_id}"`);
+      const c = { id: newId('ct'), ...item, versions: [], by_month: {}, src_by_month: {}, created_by: byName(req), created_at: now() };
+      const ch = K.applyTerms(c, terms, { from: M.isDate(body.from) ? body.from : '', by: byName(req), at: now() }).changes;
+      row.contracts.push(c);
+      made = c;
+      return [{ at: now(), by: byName(req), field: `Item line added: ${itemLabel(c)}`, from: null, to: itemLabel(c) }, ...termHistory(c, ch, byName(req), now()), ...contractByMonth(c, byMonth, byName(req), now())];
+    });
+    res.json({ client: out.row, contract: made, changed: out.changed });
+  }));
+
+  router.put('/inflow/clients/:id/contracts/:cid', gate('plan'), wrap(async (req, res) => {
+    const co = companyOf(req);
+    const body = req.body || {};
+    const item = body.item_id !== undefined || body.item_name !== undefined ? cleanItem(body) : null;
+    const { terms } = splitTerms(cleanFields(body.fields || {}));
+    const byMonth = cleanByMonth(body.by_month);
+    const from = M.isDate(body.from) ? body.from : '';
+    if (body.from && !from) throw fail(400, 'The effective date is not a date');
+    const out = await saveRow(req, co, String(req.params.id), row => {
+      const c = findContract(row, String(req.params.cid));
+      const ch = [];
+      if (item) ch.push(...setItem(row, c, item, req));
+      ch.push(...termHistory(c, K.applyTerms(c, terms, { from, correction: !!body.correction, by: byName(req), at: now() }).changes, byName(req), now()));
+      ch.push(...contractByMonth(c, byMonth, byName(req), now()));
+      return ch;
+    });
+    res.json({ client: out.row, changed: out.changed });
+  }));
+
+  router.delete('/inflow/clients/:id/contracts/:cid', gate('plan'), wrap(async (req, res) => {
+    const co = companyOf(req);
+    const out = await saveRow(req, co, String(req.params.id), row => {
+      const c = findContract(row, String(req.params.cid));
+      Object.assign(c, { deleted: true, deleted_by: byName(req), deleted_at: now() });
+      return [{ at: now(), by: byName(req), field: `Item line removed: ${itemLabel(c)}`, from: itemLabel(c), to: null }];
+    });
+    res.json({ ok: true, changed: out.changed });
+  }));
+
+  // a dated change taken back (the terms before it apply again)
+  router.delete('/inflow/clients/:id/contracts/:cid/versions/:from', gate('plan'), wrap(async (req, res) => {
+    const co = companyOf(req);
+    const from = String(req.params.from);
+    if (!M.isDate(from)) throw fail(400, 'Only a dated change can be taken back');
+    const out = await saveRow(req, co, String(req.params.id), row => {
+      const c = findContract(row, String(req.params.cid));
+      const v = (c.versions || []).find(x => x.from === from);
+      if (!v) throw fail(404, 'No change from that date');
+      c.versions = c.versions.filter(x => x !== v);
+      K.check(c);
+      return [{ at: now(), by: byName(req), field: `${itemLabel(c)} · change from ${from} taken back`, from: Object.entries(v.fields).map(([k, x]) => `${K.LABEL[k] || k} ${x}`).join(', '), to: null }];
+    });
+    res.json({ ok: true, changed: out.changed });
   }));
 
   router.delete('/inflow/clients/:id', gate('plan'), wrap(async (req, res) => {
@@ -267,8 +411,10 @@ function mount(router, h) {
     const file = Buffer.from(req.file.originalname || 'file', 'latin1').toString('utf8').slice(0, 120);
     let report;
     const icNames = (await inflow().inflowCfg()).intercompany_names;
+    let items = [];
+    try { items = await inflow().items(co.id); } catch (e) { /* matched by name only; the report says so per row */ }
     await store.update(`inflow_${co.id}`, docDef(), doc => {
-      report = IMP.applyImport(doc, parsed, { customers, branches, pairs, by: byName(req), at: now(), newId, file, icNames });
+      report = IMP.applyImport(doc, parsed, { customers, branches, items, pairs, by: byName(req), at: now(), newId, file, icNames });
       if (dry) return store.update.SKIP;
       doc.imports = [...(doc.imports || []), { at: now(), by: byName(req), file, counts: report.counts }].slice(-20);
       return doc;

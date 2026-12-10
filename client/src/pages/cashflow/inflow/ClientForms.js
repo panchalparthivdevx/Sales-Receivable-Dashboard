@@ -3,6 +3,7 @@ import { Trash2, Link2, X } from 'lucide-react';
 import { S, Field, Tag, dtm } from '../../billbooking/ui';
 import { cf, errMsg, inr, dmy, monthLabel } from '../cfApi';
 import { C, Modal, Drawer } from '../cfUi';
+import { ContractsPanel, ItemPicker } from './ContractEdit';
 
 // ─── Client details (edit), Add New Client, Zoho customer + branch picker, Excel import ───
 
@@ -78,11 +79,9 @@ export function CustomerPicker({ company, value, onChange }) {
   );
 }
 
-export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged, onDrill }) {
-  const init = () => ({ group: c.group, client_label: c.client_label, branch_label: c.branch_label, notes: c.notes, ...c.manual });
+export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged, onDrill, onEdit }) {
+  const init = () => ({ group: c.group, client_label: c.client_label, branch_label: c.branch_label, notes: c.notes });
   const [f, setF] = useState(init);
-  const initBm = () => Object.fromEntries(view.months.map(m => [m, c.by_month[m] !== undefined ? String(c.by_month[m]) : '']));
-  const [bm, setBm] = useState(initBm);
   const [links, setLinks] = useState(c.links);
   const [adding, setAdding] = useState(null);
   const [err, setErr] = useState('');
@@ -91,8 +90,6 @@ export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged
   const base = init();
   const changed = Object.keys(f).filter(k => String(f[k] ?? '') !== String(base[k] ?? ''));
   const linksChanged = JSON.stringify(links.map(l => `${l.cust}|${l.bid}`)) !== JSON.stringify(c.links.map(l => `${l.cust}|${l.bid}`));
-  const bmBase = initBm();
-  const bmChanged = view.months.filter(m => bm[m].trim() !== bmBase[m]);
   const canEdit = rights.plan;
   const months = view.months.filter(m => c.cells[m]);
 
@@ -102,7 +99,6 @@ export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged
       const body = { company: c.company, zoho_cname: c.zoho_cname, zoho_bname: c.zoho_bname };
       for (const k of changed) body[k] = f[k];
       if (linksChanged) body.links = links;
-      if (bmChanged.length) body.monthly_by_month = Object.fromEntries(bmChanged.map(m => [m, bm[m].trim() === '' ? null : bm[m].trim()]));
       await cf.saveClient(c.id, body);
       onChanged('Client saved.');
     } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
@@ -148,28 +144,18 @@ export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged
           <Field label="Client name shown here"><input style={full} disabled={!canEdit} value={f.client_label || ''} placeholder={c.zoho_cname || 'Client name'} onChange={e => set('client_label', e.target.value)} /><div style={S.small}>Zoho: {c.zoho_cname || '—'} (leave empty to use it)</div></Field>
           <Field label="Branch name shown here"><input style={full} disabled={!canEdit} value={f.branch_label || ''} placeholder={c.zoho_bname || 'Branch'} onChange={e => set('branch_label', e.target.value)} /><div style={S.small}>Zoho: {c.zoho_bname || '—'}</div></Field>
         </div>
-        <fieldset disabled={!canEdit} style={{ border: 'none', padding: 0, margin: 0 }}><ManualFields f={f} set={set} src={c.src} /></fieldset>
         <Field label="Notes" style={{ marginTop: 10 }}><textarea style={{ ...full, minHeight: 50 }} disabled={!canEdit} value={f.notes || ''} onChange={e => set('notes', e.target.value)} /></Field>
-        <div style={{ ...S.small, marginTop: 6 }}>The Client Sec. Deposit is kept apart: it is not a monthly receipt and is not in any total of the summary.</div>
-        <div style={{ fontWeight: 700, fontSize: '0.8rem', margin: '12px 0 4px' }}>Monthly Billing / Contract / Budgeted Amount by month</div>
-        <div style={{ ...S.small, marginBottom: 6 }}>Shown first in each month block. A month left empty is worked out from the contract amount above (the column before Agreement Start Date in the table): pro-rata by days inside the agreement period, rising by Escalation % from the Escalation Date and every 12 months after. Type an amount — 0 included — to set that month's own figure.</div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(118px, 1fr))', gap: 8 }}>
-          {view.months.map(m => {
-            const def = c.budget[m] && c.budget[m].src === 'default' ? c.budget[m].amount : null;
-            return (
-              <Field key={m} label={monthLabel(m)}>
-                <input aria-label={`Monthly Billing ${monthLabel(m)}`} inputMode="decimal" disabled={!canEdit} style={{ ...full, textAlign: 'right', ...(bm[m] !== '' ? { fontWeight: 600 } : {}) }}
-                  value={bm[m]} placeholder={def !== null ? inr(def) : '—'} onChange={e => { const v = e.target.value; setBm(x => ({ ...x, [m]: v })); }} />
-              </Field>
-            );
-          })}
-        </div>
         {canEdit && <div style={{ display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' }}>
-          <button type="button" style={S.primary} disabled={busy || (!changed.length && !linksChanged && !bmChanged.length)} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
-          {(changed.length > 0 || linksChanged || bmChanged.length > 0) && <button type="button" style={S.ghost} onClick={() => { setF(init()); setLinks(c.links); setBm(initBm()); }}>Undo changes</button>}
+          <button type="button" style={S.primary} disabled={busy || (!changed.length && !linksChanged)} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
+          {(changed.length > 0 || linksChanged) && <button type="button" style={S.ghost} onClick={() => { setF(init()); setLinks(c.links); }}>Undo changes</button>}
           <span style={{ flex: 1 }} />
           {!c.links.length && <button type="button" style={S.danger} onClick={remove}><Trash2 size={12} /> Remove client</button>}
         </div>}
+      </div></div>
+
+      <div style={S.card}><div style={S.cardBody}>
+        <ContractsPanel client={c} canEdit={canEdit} onEdit={onEdit} onChanged={onChanged} onError={setErr} />
+        <div style={{ ...S.small, marginTop: 6 }}>A change takes effect from the date chosen — earlier months keep the earlier terms. A month's own Monthly Billing is typed in its cell in the table. The Client Sec. Deposit is kept apart: it is not a monthly receipt and is not in any total of the summary.</div>
       </div></div>
 
       <div style={S.card}><div style={S.cardBody}>
@@ -187,7 +173,7 @@ export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged
 
       {c.history.length > 0 && <div style={S.card}><div style={S.cardBody}>
         <div style={{ fontWeight: 700, fontSize: '0.84rem', marginBottom: 6 }}>Changes</div>
-        {c.history.slice().reverse().map((h, i) => <div key={i} style={{ fontSize: '0.74rem', borderBottom: '1px solid #F2F2F2', padding: '2px 0' }}><span style={S.small}>{dtm(h.at)}</span> · <b>{h.by}</b>{h.via ? ` (${h.via})` : ''}: {(view.fields || {})[h.field] || h.field} {String(h.from ?? '—')} → {String(h.to ?? '—')}</div>)}
+        {c.history.slice().reverse().map((h, i) => <div key={i} style={{ fontSize: '0.74rem', borderBottom: '1px solid #F2F2F2', padding: '2px 0' }}><span style={S.small}>{dtm(h.at)}</span> · <b>{h.by}</b>{h.via ? ` (${h.via})` : ''}: {(view.fields || {})[h.field] || h.field} {String(h.from ?? '—')} → {String(h.to ?? '—')}{h.effective ? <span style={S.small}> ({h.effective === 'from the beginning' ? 'from the beginning' : `from ${dmy(h.effective)}`})</span> : null}</div>)}
       </div></div>}
     </Drawer>
   );
@@ -196,6 +182,7 @@ export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged
 export function AddClientModal({ meta, company, onClose, onSaved }) {
   const [f, setF] = useState({ company: company || meta.companies[0].id, group: 'regular', client_label: '', branch_label: '', notes: '' });
   const [pick, setPick] = useState(null);
+  const [item, setItem] = useState(null);
   const [notInZoho, setNotInZoho] = useState(false);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -203,7 +190,7 @@ export function AddClientModal({ meta, company, onClose, onSaved }) {
   async function submit() {
     setBusy(true); setErr('');
     try {
-      const body = { ...f };
+      const body = { ...f, ...(item || {}) };
       for (const [k] of MANUAL) if (f[k] === undefined) delete body[k];
       if (!notInZoho) {
         if (!pick) throw new Error('Choose the Zoho customer (or tick "Not in Zoho yet")');
@@ -228,15 +215,18 @@ export function AddClientModal({ meta, company, onClose, onSaved }) {
         <Field label="Client name"><input style={full} value={f.client_label} onChange={e => set('client_label', e.target.value)} /></Field>
         <Field label="Branch name"><input style={full} value={f.branch_label} onChange={e => set('branch_label', e.target.value)} /></Field>
       </div>}
+      <Field label={<>Item Name {item ? <b>— {item.item_name}</b> : <span style={S.small}>(the Zoho item the Monthly Billing is for; more items can be added later)</span>}</>} style={{ marginBottom: 10 }}>
+        <ItemPicker company={f.company} clientId={pick && !notInZoho ? `z:${pick.cust}:${pick.bid || '0'}` : ''} value={item} onPick={setItem} />
+      </Field>
       <ManualFields f={f} set={set} />
       <Field label="Notes" style={{ marginTop: 10 }}><textarea style={{ ...full, minHeight: 44 }} value={f.notes} onChange={e => set('notes', e.target.value)} /></Field>
     </Modal>
   );
 }
 
-const ACTION = { create: ['new client', 'green'], update: ['updated', 'blue'], unchanged: ['no change', 'grey'], duplicate: ['skipped (duplicate)', 'red'] };
+const ACTION = { create: ['new', 'green'], update: ['updated', 'blue'], unchanged: ['no change', 'grey'], duplicate: ['skipped (duplicate)', 'red'] };
 const fieldName = x => (String(x).startsWith('monthly:') ? `Monthly Billing ${monthLabel(x.slice(8))}` : FIELD_SHORT[x] || x);
-const FIELD_SHORT = { monthly_amount: 'monthly billing', agreement_start: 'agreement start', agreement_end: 'agreement end', lockin_end: 'lock-in end', escalation_date: 'escalation date', escalation_pct: 'escalation %', security_deposit: 'security deposit', group: 'group' };
+const FIELD_SHORT = { monthly_amount: 'monthly billing', item_name: 'item', agreement_start: 'agreement start', agreement_end: 'agreement end', lockin_end: 'lock-in end', escalation_date: 'escalation date', escalation_pct: 'escalation %', security_deposit: 'security deposit', group: 'group' };
 
 export function ImportDialog({ meta, company, onClose, onDone }) {
   const [co, setCo] = useState(company || meta.companies[0].id);
@@ -254,7 +244,7 @@ export function ImportDialog({ meta, company, onClose, onDone }) {
     } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
   }
   return (
-    <Modal wide title="Import clients from Excel" sub="The populated Client Receivables sheet (same headings as the Cashflow Format workbook). Only the hand-kept columns are taken — Monthly Billing, the four dates, Escalation %, Client Sec. Deposit; the monthly figures always come from Zoho."
+    <Modal wide title="Import clients from Excel" sub="The client list (or the populated Client Receivables sheet). Only the hand-kept columns are taken — Monthly Billing, Item Name, the four dates, Escalation %, Client Sec. Deposit and Effective From; the monthly figures always come from Zoho."
       onClose={onClose} footer={<>
         <button type="button" style={S.ghost} onClick={onClose}>Cancel</button>
         <button type="button" style={S.btn} disabled={busy || !file} onClick={() => run(true)}>{busy && !check ? 'Checking…' : 'Check the file'}</button>
@@ -265,18 +255,19 @@ export function ImportDialog({ meta, company, onClose, onDone }) {
         {meta.companies.length > 1 && <Field label="Company"><select style={S.select} value={co} onChange={e => { setCo(e.target.value); setCheck(null); }}>{meta.companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>}
         <Field label="Excel file"><input type="file" accept=".xlsx,.xlsm,.xls" onChange={e => { setFile(e.target.files[0] || null); setCheck(null); }} /></Field>
       </div>
-      <div style={{ ...S.small, marginBottom: 8 }}>Easiest: "Download client list" on Client Receivables, fill in its columns and import it here — its Client ID column puts every row on its own client. Your own sheet works too (rows are matched by client and branch name). Importing again is safe: a client already here is updated, never added twice; rows with nothing filled in are left alone. A field changed here in the app is never overwritten by the file — it is listed as "kept".</div>
+      <div style={{ ...S.small, marginBottom: 8 }}>Easiest: "Download client list" on Client Receivables (one row per client and item), fill in its columns and import it here — its Client ID and Item ID columns put every row on its own client and item. Effective From blank = the terms from the beginning; a date = the changed values apply from that date and earlier months keep the earlier terms. Your own sheet works too (rows matched by client, branch and item name). Importing again is safe: nothing is added twice; rows with nothing filled in are left alone. A value changed here in the app is never overwritten by the file — it is listed as "kept".</div>
       {check && (<>
         <div style={S.ok}>Sheet "{check.sheet}": {check.rows} client row(s) — {check.counts.created} new, {check.counts.updated} to update, {check.counts.unchanged} unchanged{check.counts.duplicate ? `, ${check.counts.duplicate} duplicate(s) skipped` : ''}{check.counts.unlinked ? `, ${check.counts.unlinked} not found in Zoho` : ''}. Nothing is saved until you press Import.</div>
         {check.warnings.map((w, i) => <div key={i} style={S.notice}>{w}</div>)}
         <div style={{ maxHeight: '46vh', overflow: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-            <thead><tr>{['Row', 'Section', 'Client / branch (file)', 'Zoho match', 'Result', 'Fields'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
+            <thead><tr>{['Row', 'Section', 'Client / branch (file)', 'Item', 'Zoho match', 'Result', 'Fields'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
             <tbody>{check.actions.map((a, i) => (
               <tr key={i}>
                 <td style={S.td}>{a.row}</td>
                 <td style={S.td}>{GROUPS.find(g => g[0] === a.group)[1].replace('Client Receivables', 'Clients').replace('Clients (', '(')}</td>
                 <td style={S.td}>{a.client}<div style={S.small}>{a.branch || '(no branch)'}</div></td>
+                <td style={S.td}>{a.item || <span style={S.small}>—</span>}{a.effective ? <div style={S.small}>effective from {dmy(a.effective)}</div> : null}</td>
                 <td style={S.td}>{a.match ? <>{a.match.customer}<div style={S.small}>{a.match.branch || ''}{a.match.customer_how !== 'same name' ? ` · ${a.match.customer_how}` : ''}{a.match.branch_how && a.match.branch_how !== 'same name' ? ` · branch: ${a.match.branch_how}` : ''}</div></> : <Tag tone="amber">not found</Tag>}</td>
                 <td style={S.td}><Tag tone={ACTION[a.action][1]}>{ACTION[a.action][0]}</Tag></td>
                 <td style={S.td}>

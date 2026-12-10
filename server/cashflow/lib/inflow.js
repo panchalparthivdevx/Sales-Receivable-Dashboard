@@ -30,6 +30,7 @@
 
 const M = require('./months');
 const IC = require('./inflowConfig');
+const K = require('./contracts');
 
 const r2 = n => { const v = Math.round((Number(n) || 0) * 100) / 100; return v === 0 ? 0 : v; };   // never −0
 const num = v => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -67,10 +68,13 @@ function categoryOf(d, listRow) {
   return '';
 }
 
+/** The invoice's lines as kept: Zoho item id, item name, line amount before tax (item_total) — for the contracts per item */
+const linesOf = d => (Array.isArray(d && d.line_items) ? d.line_items : []).map(l => ({ id: String(l.item_id || ''), name: String(l.name || '').trim().slice(0, 120), amt: num(l.item_total) }));
+
 function compactInvoice(d, pays = [], cns = [], listRow = {}) {
   const total = num(d.total), tds = num(d.tds_amount), tax = num(d.tax_total);
   return {
-    id: String(d.invoice_id), no: d.invoice_number || '', date: d.date || '', due: d.due_date || '', status: d.status || '', cat: categoryOf(d, listRow),
+    id: String(d.invoice_id), no: d.invoice_number || '', date: d.date || '', due: d.due_date || '', status: d.status || '', cat: categoryOf(d, listRow), lines: linesOf(d),
     cust: String(d.customer_id || listRow.customer_id || ''), cname: d.customer_name || listRow.customer_name || '',
     bid: String(d.branch_id || listRow.branch_id || ''), bname: d.branch_name || listRow.branch_name || '',
     sub: num(d.sub_total), tax, adj: num(d.adjustment), total, tds, gross: r2(total + tds), bal: num(d.balance),
@@ -211,91 +215,30 @@ function claims(doc) {
   return { rows, claim };
 }
 
-// space = Basic Amount of the invoices of the contract's categories (compared with Monthly Billing)
-const blankCell = () => ({ basic: 0, inv: 0, tds: 0, rec: 0, received: 0, credits: 0, wo: 0, out: 0, space: 0, n: 0, space_n: 0, dates: [], invoices: [], space_invoices: [] });
-const CELL_NUM = ['basic', 'inv', 'tds', 'rec', 'received', 'credits', 'wo', 'out', 'space'];
-function addTo(cell, at, key, cat = '') {
-  const space = isSpace(cat);
-  for (const k of CELL_NUM) cell[k] = r2(cell[k] + (k === 'space' ? (space ? at.basic : 0) : at[k]));
+// citem = Basic Amount of the invoice lines of the client's contracted items (compared with Monthly Billing, like for like)
+const blankCell = () => ({ basic: 0, inv: 0, tds: 0, rec: 0, received: 0, credits: 0, wo: 0, out: 0, citem: 0, n: 0, citem_n: 0, dates: [], invoices: [], citem_invoices: [] });
+const CELL_NUM = ['basic', 'inv', 'tds', 'rec', 'received', 'credits', 'wo', 'out', 'citem'];
+function addTo(cell, at, key) {
+  for (const k of CELL_NUM) if (k !== 'citem') cell[k] = r2(cell[k] + at[k]);
   cell.n += 1;
-  if (space) { cell.space_n += 1; cell.space_invoices.push(key); }
   for (const p of at.pays) if (p.amt > 0 || p.wh > 0) cell.dates.push(p.eff);
   cell.invoices.push(key);
 }
 const finishCell = c => ({ ...c, dates: [...new Set(c.dates)].sort() });
 
-// ── Monthly Billing derived from the contract ────────────────────────────────
+// ── Contracts per item (lib/contracts.js) ────────────────────────────────────
 
-const DAY = 86400e3;
-const dayMs = d => Date.UTC(Number(d.slice(0, 4)), Number(d.slice(5, 7)) - 1, Number(d.slice(8, 10)));
-const isoOf = ms => new Date(ms).toISOString().slice(0, 10);
-const nextDay = d => isoOf(dayMs(d) + DAY);
-const prevDay = d => isoOf(dayMs(d) - DAY);
-const daysIn = (a, b) => Math.round((dayMs(b) - dayMs(a)) / DAY) + 1;     // a..b inclusive
-const isLeap = y => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
-/** The same day n years later (29 Feb → 28 Feb in a common year) */
-function addYears(d, n) {
-  const y = Number(d.slice(0, 4)) + n, md = d.slice(5);
-  return md === '02-29' && !isLeap(y) ? `${y}-02-28` : `${y}-${md}`;
-}
-/** Escalations in force on day d: 0 before the escalation date, 1 from it, one more on each anniversary (the user, 5 Dec 2026) */
-function escalationsOn(d, esc) {
-  if (!esc || d < esc) return 0;
-  let n = Number(d.slice(0, 4)) - Number(esc.slice(0, 4));
-  if (addYears(esc, n) > d) n--;
-  return n + 1;
-}
-
-/**
- * The contract amount of one month, from the client's Monthly Billing / Contract Amount (the amount BEFORE the escalation date),
- * the agreement period and the escalation (rules the user chose on 5 Dec 2026):
- *   - only the days inside the agreement start / end count, pro-rata by days of the month (15-Nov start → 16/30 of November);
- *   - from the Escalation Date the amount rises by Escalation %, and again every 12 months after it, each time on the latest amount
- *     (compounding); a month with an escalation inside it is split by days at the old and the new amount.
- * → { amount, src: 'default', base, days, parts: [{ from, to, days, rate, steps }], note } or null (no amount / outside the agreement)
- */
-function contractMonth(manual, m) {
-  const def = manual && manual.monthly_amount;
-  if (def === '' || def === null || def === undefined) return null;
-  const base = num(def);
-  const first = M.monthStart(m), last = M.monthEnd(m), days = Number(last.slice(8));
-  const st = M.isDate(manual.agreement_start) ? manual.agreement_start : '';
-  const en = M.isDate(manual.agreement_end) ? manual.agreement_end : '';
-  const from = st && st > first ? st : first;
-  const to = en && en < last ? en : last;
-  if (from > to) return null;
-  const pct = num(manual.escalation_pct);
-  const esc = pct > 0 && M.isDate(manual.escalation_date) ? manual.escalation_date : '';
-  const parts = [];
-  let total = 0;
-  for (let d = from; d <= to;) {
-    const k = escalationsOn(d, esc);
-    const change = esc ? addYears(esc, k) : null;            // the next escalation after day d (k = 0 → the escalation date itself)
-    const segEnd = change && change <= to ? prevDay(change) : to;
-    const n = daysIn(d, segEnd);
-    const rate = base * Math.pow(1 + pct / 100, esc ? k : 0);
-    total += (rate * n) / days;
-    parts.push({ from: d, to: segEnd, days: n, rate: r2(rate), steps: esc ? k : 0 });
-    d = nextDay(segEnd);
-  }
-  const note = pct > 0 && !esc ? 'Escalation % has no Escalation Date — not applied' : '';
-  return { amount: r2(total), src: 'default', base: r2(base), days, parts, note };
-}
-
-/**
- * "Monthly Billing / Contract Amount / Budgeted Amount" of a client for a month (first column of each month block): an amount set
- * for that month wins (0 included); otherwise the amount worked out from the contract (contractMonth).
- * → { amount, src: 'month' | 'default', … } or null
- */
+/** A contract's item matches an invoice line: same Zoho item id, else (no id kept) the same name */
+const lineMatches = (c, l) => (c.item_id ? String(l.id) === String(c.item_id) : !!c.item_name && norm(l.name) === norm(c.item_name));
+/** "Monthly Billing" of a contract for a month (a contract, or plain terms read as its first terms) */
+const contractMonth = K.contractMonth;
+/** The client's Monthly Billing for a month: one contract → its own figure; several → their total ({ src: 'items' }) */
 function budgetOf(v, m) {
-  const set = v.by_month && v.by_month[m];
-  if (set !== undefined && set !== null && set !== '') return { amount: r2(set), src: 'month' };
-  return contractMonth(v.manual, m);
+  const list = v.contracts.map(c => c.budget[m]).filter(Boolean);
+  if (!list.length) return null;
+  if (v.contracts.length === 1) return list[0];
+  return { amount: r2(sum(list, b => b.amount)), src: 'items', n: list.length };
 }
-
-/** The Zoho Invoice Categories the contract amount covers (Managed Space, Co-working Space, Flexi Desk) */
-const SPACE = new Set(IC.DEFAULTS.space_categories.map(norm));
-const isSpace = cat => SPACE.has(norm(cat));
 
 // ── The whole inflow view ─────────────────────────────────────────────────────
 
@@ -304,12 +247,19 @@ const isSpace = cat => SPACE.has(norm(cat));
  *        rows: {invoice id → latest list row} (optional; supplies the category of invoices read before it was kept) }
  * → summary (the Cashflow Summery sheet), groups (the Client Receivables sheet), bank, others, invoices (for the drill-downs), notices
  */
-function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.intercompany_names, windowStart }) {
+function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.intercompany_names, windowStart, today = M.todayIST() }) {
   const inRange = new Set(months);
   const multi = parts.length > 1;
   const viewRows = [];
   const invoices = {};
-  const notices = { earlier: { count: 0, out: 0, rows: [] }, mismatches: [], pending: 0 };
+  const notices = { earlier: { count: 0, out: 0, rows: [] }, mismatches: [], pending: 0, lines_pending: 0 };
+  /** A contract as the screens get it: terms in force today, the next dated change, its versions, Monthly Billing and item amounts */
+  const contractView = c => ({
+    id: c.id, item_id: c.item_id || '', item_name: c.item_name || '', legacy: !!c.legacy,
+    now: K.termsAt(c, today), upcoming: K.nextChange(c, today),
+    versions: [...(c.versions || [])].sort((a, b) => (a.from || '').localeCompare(b.from || '')).map(v => ({ from: v.from || '', fields: { ...v.fields }, at: v.at || '', by: v.by || '', via: v.via || '' })),
+    by_month: { ...(c.by_month || {}) }, budget: {}, cells: {}, versions_raw: c.versions || [],
+  });
 
   for (const p of parts) {
     const { co } = p;
@@ -328,9 +278,11 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
         client_label: (s && s.client_label) || '', branch_label: (s && s.branch_label) || '',
         links, manual: {}, src: (s && s.src) || {}, notes: (s && s.notes) || '', history: ((s && s.history) || []).slice(-30),
         updated_by: (s && s.updated_by) || '', updated_at: (s && s.updated_at) || '', created_by: (s && s.created_by) || '', cells: {},
-        by_month: (s && s.monthly_by_month) || {}, budget: {},
+        contracts: K.contractsOf(s).map(contractView), budget: {},
       };
-      for (const f of IC.MANUAL_FIELDS) v.manual[f] = s && s[f] !== undefined && s[f] !== null ? s[f] : '';
+      // the terms in force today of a client with one contract (for a client with several, each item line has its own)
+      const one = v.contracts.length === 1 ? v.contracts[0].now : null;
+      for (const f of IC.MANUAL_FIELDS) v.manual[f] = one && one[f] !== undefined && one[f] !== null ? one[f] : '';
       byId.set(id, v);
       return v;
     };
@@ -354,9 +306,20 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
       // category: from the invoice as read, else from the latest list row (invoices read before the category was kept)
       const cat = inv.cat || (p.rows && p.rows[inv.id] && p.rows[inv.id].cat) || '';
       const cell = v.cells[m] || (v.cells[m] = blankCell());
-      addTo(cell, at, key, cat);
+      addTo(cell, at, key);
+      // like for like: the lines of the client's contracted items (one contract per item)
+      if (!Array.isArray(inv.lines)) notices.lines_pending++;
+      for (const c of v.contracts) {
+        const ls = (inv.lines || []).filter(l => lineMatches(c, l));
+        if (!ls.length) continue;
+        const a = r2(sum(ls, l => l.amt));
+        const cc = c.cells[m] || (c.cells[m] = { amt: 0, n: 0, invoices: [] });
+        cc.amt = r2(cc.amt + a); cc.n++; cc.invoices.push(key);
+        cell.citem = r2(cell.citem + a);
+        if (!cell.citem_invoices.includes(key)) { cell.citem_invoices.push(key); cell.citem_n++; }
+      }
       invoices[key] = { key, company: co.id, id: inv.id, no: inv.no, date: inv.date, due: inv.due, status: inv.status, cat, cname: inv.cname, bname: inv.bname, row: v.key,
-        zoho_total: inv.total, zoho_balance: inv.bal, write_off: inv.wo, ref: inv.ref, diff: asOf === FAR ? zohoDiff(inv) : null, at };
+        lines: inv.lines || null, zoho_total: inv.total, zoho_balance: inv.bal, write_off: inv.wo, ref: inv.ref, diff: asOf === FAR ? zohoDiff(inv) : null, at };
     }
     // invoices dated before the reading window, still unpaid today (Zoho's list): not part of the format, shown as a notice
     for (const r of p.pre || []) {
@@ -370,6 +333,10 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
       v.branch = v.branch_label || v.zoho_bname || '';
       v.name_corrected = !!(v.client_label || v.branch_label);
       for (const m of Object.keys(v.cells)) v.cells[m] = finishCell(v.cells[m]);
+      for (const c of v.contracts) {
+        for (const m of months) { const b = K.contractMonth({ versions: c.versions_raw, by_month: c.by_month }, m); if (b) c.budget[m] = b; }
+        delete c.versions_raw;
+      }
       for (const m of months) { const b = budgetOf(v, m); if (b) v.budget[m] = b; }
       // a row made from Zoho is shown while it has invoices in the months shown or the team has kept details for it
       if (v.saved || Object.keys(v.cells).length) viewRows.push(v);
@@ -382,11 +349,11 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
     const totals = {};
     for (const m of months) {
       const t = blankCell();
-      for (const c of clients) { const x = c.cells[m]; if (!x) continue; for (const k of CELL_NUM) t[k] = r2(t[k] + x[k]); t.n += x.n; t.space_n += x.space_n; t.invoices.push(...x.invoices); t.space_invoices.push(...x.space_invoices); }
+      for (const c of clients) { const x = c.cells[m]; if (!x) continue; for (const k of CELL_NUM) t[k] = r2(t[k] + x[k]); t.n += x.n; t.citem_n += x.citem_n; t.invoices.push(...x.invoices); t.citem_invoices.push(...x.citem_invoices); }
       totals[m] = { ...t, dates: [], budget: r2(sum(clients, c => (c.budget[m] ? c.budget[m].amount : 0))) };
     }
-    const contract = r2(sum(clients, c => c.manual.monthly_amount));
-    const deposits = r2(sum(clients, c => c.manual.security_deposit));
+    const contract = r2(sum(clients, c => sum(c.contracts, k => k.now.monthly_amount)));
+    const deposits = r2(sum(clients, c => sum(c.contracts, k => k.now.security_deposit)));
     return { key: g.key, label: g.label, summary_label: g.summary, clients, totals, contract, deposits };
   });
 
@@ -430,5 +397,5 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
 
 module.exports = {
   r2, num, norm, FAR, listSig, categoryOf, compactInvoice, counts, invoiceAt, zohoDiff, monthsBetween, rangeOf,
-  balanceSheetRows, autoMatch, bankView, linkKey, autoId, linksOf, autoGroup, claims, budgetOf, contractMonth, escalationsOn, isSpace, buildInflow,
+  balanceSheetRows, autoMatch, bankView, linkKey, autoId, linksOf, autoGroup, claims, budgetOf, contractMonth, escalationsOn: K.escalationsOn, linesOf, lineMatches, buildInflow,
 };

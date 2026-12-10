@@ -3,30 +3,26 @@ import { Plus, Upload, Download, Search } from 'lucide-react';
 import { S, Tag } from '../../billbooking/ui';
 import { cf, errMsg, inr, dmy, monthLabel, longMonth } from '../cfApi';
 import { C } from '../cfUi';
-import { InflowDrill, asOfText, stick, stickHead, budgetHow, SPACE_SHORT } from './inflowUi';
+import { InflowDrill, asOfText, stick, stickHead, budgetHow } from './inflowUi';
 import { ClientDrawer, AddClientModal, ImportDialog } from './ClientForms';
+import { TermEditor, TERM_FIELDS, fmtTerm, itemText, timelineText } from './ContractEdit';
 
-// ─── Client Receivables: the workbook's sheet — three sections, client details kept by hand (the contract amount first), then per
-// month the Monthly Billing (kept by hand, else the contract amount) and the seven columns from Zoho ───
+// ─── Client Receivables: the workbook's sheet — three sections; per client its item lines (one per Zoho item: Monthly Billing, Item
+// Name, agreement dates, escalation, deposit — each changeable from a date), then per month the Monthly Billing worked out from them,
+// the Basic Amount of the contracted items (like for like) and the seven columns from Zoho ───
 
 const BUDGET_LABEL = 'Monthly Billing/ Contract Amount/ Budgeted Amount';
-// space = Basic Amount of the contract's categories only, so it compares like for like with Monthly Billing (the user, 5 Dec 2026)
+const CITEM_LABEL = 'Basic Amount — contracted items';
 const SUB = [
-  ['budget', BUDGET_LABEL],
-  ['space', `Basic Amount — ${SPACE_SHORT}`],
+  ['budget', BUDGET_LABEL], ['citem', CITEM_LABEL],
   ['basic', 'Basic Amount'], ['inv', 'Invoice Amt.'], ['tds', 'TDS'], ['rec', 'Receivable Amount'],
   ['dates', 'Payment Received Date'], ['received', 'Payment Received Amount'], ['out', 'Outstanding Amount'],
 ];
-// monthly_amount = the client's contract amount (asked for before Agreement Start Date on 5 Dec 2026); a month without its own
-// Monthly Billing shows it in grey (inside the agreement period when its dates are entered)
-const FIXED = [
-  ['monthly_amount', BUDGET_LABEL, 118, 'amount'],
-  ['agreement_start', 'Agreement Start Date', 92, 'date'],
-  ['agreement_end', 'Agreement End Date', 92, 'date'], ['lockin_end', 'Lock-in End Date', 92, 'date'], ['escalation_date', 'Escalation Date', 92, 'date'],
-  ['escalation_pct', 'Escalation %', 74, 'pct'], ['security_deposit', 'Client Sec. Deposit', 104, 'amount'],
-];
+const WIDTH = { monthly_amount: 118, item: 150, agreement_start: 92, agreement_end: 92, lockin_end: 92, escalation_date: 92, escalation_pct: 74, security_deposit: 104 };
+const FIXED = TERM_FIELDS.map(([k, l, kind]) => [k, l, WIDTH[k], kind]);
 const W_BUDGET = 118;
 const amountText = v => inr(Number(String(v).replace(/[₹,\s]/g, '')));
+const base = c => ({ company: c.company, zoho_cname: c.zoho_cname, zoho_bname: c.zoho_bname });
 
 /**
  * A hand-kept amount typed over in place: Enter or leaving the box saves, Escape cancels. The amount is selected when the box opens,
@@ -52,35 +48,42 @@ function InlineAmount({ label, current, display, placeholder = '', canEdit, onSa
     onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { cancelled.current = true; setEdit(false); } }} />;
 }
 
-/** A month's Monthly Billing (empty = the client's contract amount) */
-function BudgetCell({ c, m, canEdit, onSaved, onError }) {
-  const b = c.budget[m];
+/** A month's Monthly Billing of an item line (k; null = the client has no line yet — typing starts one); empty = worked out from the line */
+function BudgetCell({ c, k, m, canEdit, onSaved, onError }) {
+  const b = k ? k.budget[m] : null;
+  const many = c.contracts.length > 1;
   const how = [...budgetHow(b), ...(b && b.src === 'default' && canEdit ? ['Type to set this month\'s own amount.'] : [])].join('\n');
   const display = b ? <span style={b.src === 'default' ? { color: '#5D6C7B' } : { fontWeight: 600 }} title={how}>{inr(b.amount)}</span> : null;
-  return <InlineAmount label={`Monthly Billing ${c.client} ${longMonth(m)}`} current={c.by_month[m] !== undefined && c.by_month[m] !== null ? String(c.by_month[m]) : ''} display={display}
+  const own = k && k.by_month[m] !== undefined && k.by_month[m] !== null ? String(k.by_month[m]) : '';
+  return <InlineAmount label={`Monthly Billing ${c.client}${many ? ` · ${itemText(k)}` : ''} ${longMonth(m)}`} current={own} display={display}
     placeholder={b && b.src === 'default' ? String(b.amount) : ''} canEdit={canEdit} onError={onError}
     onSave={async v => {
-      await cf.saveClient(c.id, { company: c.company, zoho_cname: c.zoho_cname, zoho_bname: c.zoho_bname, monthly_by_month: { [m]: v === '' ? null : v } });
-      onSaved(`${c.client}: Monthly Billing for ${monthLabel(m)} ${v === '' ? 'back to the contract amount' : `set to ${amountText(v)}`}.`);
+      if (k) await cf.saveContract(c.id, k.id, { ...base(c), by_month: { [m]: v === '' ? null : v } });
+      else if (v !== '') await cf.addContract(c.id, { ...base(c), by_month: { [m]: v } });
+      onSaved(`${c.client}${many ? ` · ${itemText(k)}` : ''}: Monthly Billing for ${monthLabel(m)} ${v === '' ? 'worked out from the contract again' : `set to ${amountText(v)}`}.`);
     }} />;
 }
 
-/** The client's Monthly Billing / Contract Amount / Budgeted Amount — every month without its own amount follows it */
-function ContractCell({ c, canEdit, onSaved, onError }) {
-  const v0 = c.manual.monthly_amount;
-  const cur = v0 === '' || v0 === null || v0 === undefined ? '' : String(v0);
-  const dates = c.manual.agreement_start || c.manual.agreement_end;
-  const display = cur !== '' ? <span style={{ fontWeight: 600 }} title={`The amount before the Escalation Date (${SPACE_SHORT} only). Each month without an amount of its own is worked out from it: pro-rata by days inside the agreement period, rising by Escalation % from the Escalation Date and every 12 months after.`}>{inr(Number(cur))}</span> : null;
-  return <InlineAmount label={`${BUDGET_LABEL} ${c.client}`} current={cur} display={display} canEdit={canEdit} onError={onError}
-    onSave={async v => {
-      await cf.saveClient(c.id, { company: c.company, zoho_cname: c.zoho_cname, zoho_bname: c.zoho_bname, monthly_amount: v });
-      onSaved(`${c.client}: Monthly Billing / Contract Amount ${v === '' ? 'cleared' : `set to ${amountText(v)} — months without an amount of their own follow it${dates ? ' inside the agreement period' : ''}`}.`);
-    }} />;
+/** One field of an item line: the value in force today (and a coming change); click → change it (effective from a date) */
+function TermCell({ c, k, field, label, kind, canEdit, onEdit }) {
+  const v = k ? (field === 'item' ? k.item_name : k.now[field]) : '';
+  const up = k && field !== 'item' && k.upcoming && Object.prototype.hasOwnProperty.call(k.upcoming.fields, field) ? k.upcoming : null;
+  const text = field === 'item' ? (k ? itemText(k) : '') : fmtTerm(v, kind);
+  const nameOnly = field === 'item' && k && k.item_name && !k.item_id;
+  const body = <>
+    {text ? <span style={field === 'monthly_amount' ? { fontWeight: 600 } : field === 'item' && !k.item_name ? { color: '#B45309' } : {}}>{text}</span> : (canEdit ? <span style={{ color: '#C9D3CE' }}>+ add</span> : '')}
+    {nameOnly ? <div><Tag tone="amber" title="Not matched to a Zoho item — pick it to compare with the invoices">name only</Tag></div> : null}
+    {up ? <div style={S.small}>from {dmy(up.from)}: {fmtTerm(up.fields[field], kind) || '(cleared)'}</div> : null}
+  </>;
+  const title = k && field !== 'item' ? timelineText(k, field) : '';
+  if (!canEdit) return <span title={title}>{body}</span>;
+  return <button type="button" aria-label={`${label} ${c.client}${c.contracts.length > 1 && k ? ` · ${itemText(k)}` : ''}`} title={title || undefined}
+    style={{ ...C.link, textDecoration: 'none', color: 'inherit', minWidth: 50, minHeight: 18, textAlign: kind === 'amount' || kind === 'pct' ? 'right' : 'left', display: 'block', width: '100%' }}
+    onClick={() => onEdit({ client: c, contract: k, field })}>{body}</button>;
 }
+
 const W_BRANCH = 170, W_CLIENT = 230, W_SUB = 98;
 const H1 = 30;   // first heading row height (the month row) — the second heading row sticks below it
-
-const fixedVal = (v, kind) => (v === '' || v === null || v === undefined ? '' : kind === 'amount' ? inr(v) : kind === 'date' ? dmy(v) : `${v}%`);
 
 export default function ReceivablesTab({ view, meta, rights, filters, onChanged, onTab }) {
   const [q, setQ] = useState('');
@@ -89,12 +92,13 @@ export default function ReceivablesTab({ view, meta, rights, filters, onChanged,
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   const [drill, setDrill] = useState(null);
+  const [editing, setEditing] = useState(null);   // { client, contract, field }
   const [err, setErr] = useState('');
   const M = view.months;
   const allClients = useMemo(() => view.groups.flatMap(g => g.clients), [view]);
   const branches = useMemo(() => [...new Set(allClients.map(c => c.branch).filter(Boolean))].sort(), [allClients]);
   const filtering = !!(q.trim() || branch);
-  const match = c => (!branch || c.branch === branch) && (!q.trim() || `${c.client} ${c.zoho_cname} ${c.branch}`.toLowerCase().includes(q.trim().toLowerCase()));
+  const match = c => (!branch || c.branch === branch) && (!q.trim() || `${c.client} ${c.zoho_cname} ${c.branch} ${c.contracts.map(k => k.item_name).join(' ')}`.toLowerCase().includes(q.trim().toLowerCase()));
   const openClient = allClients.find(c => c.key === open) || null;
   const company = filters.company === 'all' ? null : filters.company;
   const [downloading, setDownloading] = useState(false);
@@ -109,6 +113,7 @@ export default function ReceivablesTab({ view, meta, rights, filters, onChanged,
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     } catch (e) { setErr(errMsg(e)); } finally { setDownloading(false); }
   }
+  const pending = view.notices && view.notices.lines_pending;
 
   return (
     <div>
@@ -116,45 +121,58 @@ export default function ReceivablesTab({ view, meta, rights, filters, onChanged,
         <label><span style={S.label}>Client</span>
           <span style={{ position: 'relative', display: 'inline-block' }}>
             <Search size={12} style={{ position: 'absolute', left: 7, top: 9, color: '#9BA8B0' }} />
-            <input style={{ ...S.input, paddingLeft: 24, width: 200 }} value={q} placeholder="Name contains…" onChange={e => setQ(e.target.value)} />
+            <input style={{ ...S.input, paddingLeft: 24, width: 200 }} value={q} placeholder="Name or item contains…" onChange={e => setQ(e.target.value)} />
           </span></label>
         <label><span style={S.label}>Branch</span>
           <select style={S.select} value={branch} onChange={e => setBranch(e.target.value)}><option value="">All branches</option>{branches.map(b => <option key={b} value={b}>{b}</option>)}</select></label>
-        <span style={{ ...S.small, flex: 1, minWidth: 220 }}>Receivables {asOfText(view)}. The Monthly Billing / Contract Amount and the agreement columns are kept here by hand{rights.plan ? ' (click an amount to type it, or download the client list, fill it in and import it)' : ''}; each month's Monthly Billing is worked out from them (pro-rata by days inside the agreement, rising by Escalation % from the Escalation Date and every 12 months after) unless a month has its own amount, and sits next to the Basic Amount of {SPACE_SHORT} invoices. The other monthly columns come from Zoho invoices, customer payments and credit notes. Click a client to edit it, a month figure to see its invoices.</span>
-        <button type="button" style={S.btn} disabled={downloading} onClick={downloadList} title="Every client as an Excel sheet with the hand-kept columns — fill it in and import it back"><Download size={12} /> {downloading ? 'Preparing…' : 'Download client list'}</button>
+        <span style={{ ...S.small, flex: 1, minWidth: 220 }}>Receivables {asOfText(view)}. Each client has an item line per Zoho item it is billed for: Monthly Billing, Item Name, agreement dates, escalation and deposit, kept here by hand{rights.plan ? ' — click a value to change it (from a date you choose, or as a correction), or download the client list, fill it in and import it' : ''}. Each month's Monthly Billing is worked out from them (pro-rata by days, rising by Escalation % from the Escalation Date and every 12 months after) unless a month has its own amount, next to the Basic Amount of the contracted items' invoice lines. The other monthly columns come from Zoho. Click a client for its details, a month figure for its invoices.</span>
+        <button type="button" style={S.btn} disabled={downloading} onClick={downloadList} title="Every client and item as an Excel sheet with the hand-kept columns — fill it in and import it back"><Download size={12} /> {downloading ? 'Preparing…' : 'Download client list'}</button>
         {rights.plan && <button type="button" style={S.btn} onClick={() => setImporting(true)}><Upload size={12} /> Import from Excel</button>}
         {rights.plan && <button type="button" style={S.primary} onClick={() => setAdding(true)}><Plus size={13} /> Add New Client</button>}
       </div>
+      {pending > 0 && <div style={S.notice}>{pending} invoice{pending === 1 ? ' is' : 's are'} still to be read again for {pending === 1 ? 'its' : 'their'} items — until then {pending === 1 ? 'it is' : 'they are'} not in the "{CITEM_LABEL}" column. The scheduled reading catches up by itself.</div>}
 
       {err && <div style={S.error}>{err} <button type="button" style={{ float: 'right', background: 'none', border: 'none', cursor: 'pointer', color: 'inherit' }} onClick={() => setErr('')}>✕</button></div>}
       {view.groups.map(g => {
         const rows = g.clients.filter(match);
         return <Section key={g.key} g={g} rows={rows} filtering={filtering} months={M} view={view} canEdit={rights.plan}
-          onOpen={c => setOpen(c.key)} onDrill={setDrill} onSaved={msg => { setErr(''); onChanged(msg); }} onError={setErr} />;
+          onOpen={c => setOpen(c.key)} onDrill={setDrill} onEdit={setEditing} onSaved={msg => { setErr(''); onChanged(msg); }} onError={setErr} />;
       })}
 
-      {openClient && <ClientDrawer key={openClient.key} client={openClient} view={view} meta={meta} rights={rights} onClose={() => setOpen(null)} onChanged={onChanged} onDrill={setDrill} />}
+      {openClient && <ClientDrawer key={openClient.key} client={openClient} view={view} meta={meta} rights={rights} onClose={() => setOpen(null)} onChanged={onChanged} onDrill={setDrill} onEdit={setEditing} />}
       {adding && <AddClientModal meta={meta} company={company} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); onChanged('Client added.'); }} />}
       {importing && <ImportDialog meta={meta} company={company} onClose={() => setImporting(false)} onDone={msg => { setImporting(false); onChanged(msg); }} />}
+      {editing && <TermEditor edit={editing} onClose={() => setEditing(null)} onSaved={msg => { setEditing(null); setErr(''); onChanged(msg); }} />}
       <InflowDrill drill={drill} view={view} onClose={() => setDrill(null)} onTab={onTab} />
     </div>
   );
 }
 
-const NUM = ['space', 'basic', 'inv', 'tds', 'rec', 'received', 'out'];
+const NUM = ['citem', 'basic', 'inv', 'tds', 'rec', 'received', 'out'];
 /** Totals of some clients for a month: Monthly Billing and the Zoho columns, and the invoices behind them */
 function sumRows(list, m) {
-  const t = { budget: 0, space: 0, basic: 0, inv: 0, tds: 0, rec: 0, received: 0, out: 0, n: 0, space_n: 0, invoices: [], space_invoices: [] };
+  const t = { budget: 0, citem: 0, basic: 0, inv: 0, tds: 0, rec: 0, received: 0, out: 0, n: 0, citem_n: 0, invoices: [], citem_invoices: [] };
   for (const c of list) {
     const x = c.cells[m];
-    if (x) { for (const k of NUM) t[k] += x[k] || 0; t.n += x.n; t.space_n += x.space_n || 0; t.invoices.push(...x.invoices); t.space_invoices.push(...(x.space_invoices || [])); }
+    if (x) { for (const k of NUM) t[k] += x[k] || 0; t.n += x.n; t.citem_n += x.citem_n || 0; t.invoices.push(...x.invoices); t.citem_invoices.push(...(x.citem_invoices || [])); }
     if (c.budget[m]) t.budget += c.budget[m].amount;
   }
   return t;
 }
+/** Totals of the hand-kept amount columns (contract amount, security deposit) over the item lines, as in force today */
+const sumOf = (list, k) => list.reduce((s, c) => s + c.contracts.reduce((t, x) => t + (Number(x.now[k]) || 0), 0), 0);
 const NO_BRANCH = '(no branch)';
+/** Like for like: the contracted items' Basic Amount and its difference from Monthly Billing */
+function CitemCell({ amt, n, keys, budget, title, onDrill }) {
+  if (!n) return null;
+  const diff = budget ? amt - budget.amount : 0;
+  return <>
+    <button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit' }} title={`${n} invoice(s) with the contracted item(s) — show them`} onClick={() => onDrill({ kind: 'list', title, keys })}>{inr(amt)}</button>
+    {budget && Math.abs(diff) >= 1 ? <div style={{ ...S.small, color: diff < 0 ? '#B45309' : '#5D6C7B' }} title="Basic Amount of the contracted items minus Monthly Billing">{diff < 0 ? '−' : '+'}{inr(Math.abs(diff))} vs billing</div> : null}
+  </>;
+}
 
-function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, onSaved, onError }) {
+function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, onEdit, onSaved, onError }) {
   const [collapsed, setCollapsed] = useState(false);
   // branches: a header row each, carrying the branch's own totals; clients show under an opened branch
   const branches = useMemo(() => {
@@ -169,12 +187,13 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
   const toggle = b => setOpenB(s => { const n = new Set(s); if (n.has(b)) n.delete(b); else n.add(b); return n; });
   // the all-branches total: the group's own totals (= the summary row) unless a filter is on
   const tot = m => (filtering ? sumRows(rows, m) : g.totals[m]);
-  // totals of the hand-kept amount columns (contract amount, security deposit)
-  const sumOf = (list, k) => list.reduce((s, c) => s + (Number(c.manual[k]) || 0), 0);
   const th = { ...S.th, whiteSpace: 'normal', lineHeight: 1.25, verticalAlign: 'bottom' };
   const multi = view.statuses && Object.keys(view.statuses).length > 1;
   const allOpen = branches.length > 0 && branches.every(([b]) => openB.has(b));
   const BR = { background: '#F3F7F5' };
+  const IT = { background: '#FCFDFD' };
+  const fixedTd = (kind, w, extra = {}) => ({ ...S.td, minWidth: w, ...(kind === 'amount' || kind === 'pct' ? C.num : {}), ...extra });
+  const addItem = c => (canEdit ? <button type="button" style={{ ...C.link, fontSize: '0.68rem', display: 'block', marginTop: 2 }} onClick={() => onEdit({ client: c, contract: null, field: 'item' })}>+ item</button> : null);
   return (
     <div style={S.card}>
       <div style={{ ...S.cardHead, padding: '0.6rem 1rem' }}>
@@ -191,12 +210,12 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
               <tr style={{ height: H1 }}>
                 <th rowSpan={2} style={{ ...th, ...stickHead(0), minWidth: W_BRANCH, maxWidth: W_BRANCH }}>Branch Name</th>
                 <th rowSpan={2} style={{ ...th, ...stickHead(W_BRANCH, { borderRight: '2px solid #DFE7E3' }), minWidth: W_CLIENT, maxWidth: W_CLIENT }}>Client Name</th>
-                {FIXED.map(([k, l, w, kind]) => <th key={k} rowSpan={2} style={{ ...th, minWidth: w, maxWidth: w, ...(kind === 'amount' ? C.num : {}), whiteSpace: 'normal', ...(k === 'monthly_amount' ? { background: '#F3F7F5', fontSize: '0.62rem' } : {}) }}>{l}</th>)}
+                {FIXED.map(([k, l, w, kind]) => <th key={k} rowSpan={2} style={{ ...th, minWidth: w, maxWidth: w, ...(kind === 'amount' ? C.num : {}), whiteSpace: 'normal', ...(k === 'monthly_amount' || k === 'item' ? { background: '#F3F7F5', fontSize: '0.62rem' } : {}) }}>{l}</th>)}
                 {months.map(m => <th key={m} colSpan={SUB.length} style={{ ...th, textAlign: 'left', paddingLeft: 12, borderLeft: '2px solid #DFE7E3', background: '#EEF5F1', color: '#1C4942', fontSize: '0.74rem' }}>{monthLabel(m)}</th>)}
               </tr>
               <tr>
                 {months.flatMap(m => SUB.map(([k, l], i) => (
-                  <th key={`${m}-${k}`} style={{ ...th, top: H1, minWidth: k === 'budget' || k === 'space' ? W_BUDGET : W_SUB, maxWidth: (k === 'budget' || k === 'space' ? W_BUDGET : W_SUB) + 10, ...(k !== 'dates' ? C.num : {}), whiteSpace: 'normal', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3', background: '#F3F7F5' } : i === 1 ? { background: '#F3F7F5' } : {}), fontSize: '0.62rem' }}>{l}</th>
+                  <th key={`${m}-${k}`} style={{ ...th, top: H1, minWidth: k === 'budget' || k === 'citem' ? W_BUDGET : W_SUB, maxWidth: (k === 'budget' || k === 'citem' ? W_BUDGET : W_SUB) + 10, ...(k !== 'dates' ? C.num : {}), whiteSpace: 'normal', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3', background: '#F3F7F5' } : i === 1 ? { background: '#F3F7F5' } : {}), fontSize: '0.62rem' }}>{l}</th>
                 )))}
               </tr>
             </thead>
@@ -221,51 +240,69 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                           if (k === 'dates') return <td key={`${m}-${k}`} style={st} />;
                           const v = t[k];
                           if (k === 'budget') return <td key={`${m}-${k}`} style={st}>{v ? inr(v) : ''}</td>;
-                          const sp = k === 'space';
-                          if (sp ? !t.space_n : !t.n) return <td key={`${m}-${k}`} style={st} />;
-                          return <td key={`${m}-${k}`} style={{ ...st, ...(v < -0.5 ? C.neg : {}) }}><button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} title={`${sp ? t.space_n : t.n} invoice(s) of ${b}${sp ? ` (${SPACE_SHORT})` : ''} — show them`}
-                            onClick={() => onDrill({ kind: 'list', month: m, title: `${b} — ${g.label}${sp ? ` — ${SPACE_SHORT}` : ''}`, keys: sp ? t.space_invoices : t.invoices })}>{inr(v)}</button></td>;
+                          const ci = k === 'citem';
+                          if (ci ? !t.citem_n : !t.n) return <td key={`${m}-${k}`} style={st} />;
+                          return <td key={`${m}-${k}`} style={{ ...st, ...(v < -0.5 ? C.neg : {}) }}><button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} title={`${ci ? t.citem_n : t.n} invoice(s) of ${b}${ci ? ' with contracted items' : ''} — show them`}
+                            onClick={() => onDrill({ kind: 'list', month: m, title: `${b} — ${g.label}${ci ? ' — contracted items' : ''}`, keys: ci ? t.citem_invoices : t.invoices })}>{inr(v)}</button></td>;
                         });
                       })}
                     </tr>
-                    {isOpen && list.map(c => (
-                <tr key={c.key}>
-                  <td style={{ ...S.td, ...stick(0), minWidth: W_BRANCH, maxWidth: W_BRANCH, paddingLeft: '1.4rem', color: '#9BA8B0', fontSize: '0.72rem' }}>{c.branch || '—'}{multi ? <div style={S.small}>{c.company_name}</div> : null}</td>
-                  <td style={{ ...S.td, ...stick(W_BRANCH, { borderRight: '2px solid #DFE7E3' }), minWidth: W_CLIENT, maxWidth: W_CLIENT }}>
-                    <button type="button" style={{ ...C.link, textDecoration: 'none', fontWeight: 600, textAlign: 'left' }} onClick={() => onOpen(c)} title="Open the client's details">{c.client}</button>
-                    <div>
-                      {!c.links.length && <Tag tone="amber" title="Not linked to a Zoho customer: no invoices can come in until it is linked">not linked to Zoho</Tag>}
-                      {c.name_corrected && <Tag tone="grey" title={`Zoho: ${c.zoho_cname || '—'}${c.zoho_bname ? ` @ ${c.zoho_bname}` : ''}`}>name corrected</Tag>}
-                      {c.group_set_by === 'auto' && c.group === 'intercompany' && <Tag tone="blue" title="Put in Inter Company because the name matches a group company — change it in the client's details">auto</Tag>}
-                      {c.links.length > 1 && <Tag tone="violet">{c.links.length} Zoho links</Tag>}
-                    </div>
-                  </td>
-                  {FIXED.map(([k, , w, kind]) => (k === 'monthly_amount'
-                    ? <td key={k} style={{ ...S.td, ...C.num, minWidth: w, background: '#FBFDFC' }}><ContractCell c={c} canEdit={canEdit} onSaved={onSaved} onError={onError} /></td>
-                    : <td key={k} style={{ ...S.td, minWidth: w, ...(kind === 'amount' || kind === 'pct' ? C.num : {}) }}>{fixedVal(c.manual[k], kind)}</td>))}
-                  {months.flatMap(m => {
-                    const x = c.cells[m];
-                    return SUB.map(([k], i) => {
-                      const st = { ...S.td, minWidth: W_SUB, ...(k !== 'dates' ? C.num : {}), ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}), ...(k === 'out' ? { fontWeight: 600 } : {}) };
-                      if (k === 'budget') return <td key={`${m}-${k}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC' }}><BudgetCell c={c} m={m} canEdit={canEdit} onSaved={onSaved} onError={onError} /></td>;
-                      if (k === 'space') {
-                        const sst = { ...st, minWidth: W_BUDGET, background: '#FBFDFC' };
-                        if (!x || !x.space_n) return <td key={`${m}-${k}`} style={sst} />;
-                        const bud = c.budget[m];
-                        const diff = bud ? x.space - bud.amount : 0;
-                        return <td key={`${m}-${k}`} style={sst}><button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit' }} title={`${x.space_n} invoice(s) of ${SPACE_SHORT} — show them`}
-                          onClick={() => onDrill({ kind: 'list', month: m, title: `${c.client} — ${SPACE_SHORT}`, keys: x.space_invoices })}>{inr(x.space)}</button>
-                          {bud && Math.abs(diff) >= 1 ? <div style={{ ...S.small, color: diff < 0 ? '#B45309' : '#5D6C7B' }} title="Basic Amount of these categories minus Monthly Billing">{diff < 0 ? '−' : '+'}{inr(Math.abs(diff))} vs billing</div> : null}</td>;
-                      }
-                      if (!x) return <td key={`${m}-${k}`} style={st} />;
-                      const open = () => onDrill({ kind: 'client', client: c, month: m });
-                      if (k === 'dates') return <td key={`${m}-${k}`} style={st} title={x.dates.map(dmy).join(', ')}>{x.dates.length ? <button type="button" style={{ ...C.link, textDecoration: 'none' }} onClick={open}>{dmy(x.dates[0])}{x.dates.length > 1 ? <span style={S.small}> +{x.dates.length - 1}</span> : null}</button> : ''}</td>;
-                      const v = x[k];
-                      return <td key={`${m}-${k}`} style={{ ...st, ...(v < -0.5 ? C.neg : {}) }}><button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} onClick={open} title={`${x.n} invoice(s) — show them`}>{inr(v)}</button>{k === 'out' && x.credits > 0.5 ? <div style={S.small}>after CN {inr(x.credits)}</div> : null}</td>;
-                    });
-                  })}
-                </tr>
-                    ))}
+                    {isOpen && list.map(c => {
+                      const n = c.contracts.length, one = n <= 1 ? (c.contracts[0] || null) : null;
+                      return (
+                        <React.Fragment key={c.key}>
+                          <tr data-client-row={c.key}>
+                            <td style={{ ...S.td, ...stick(0), minWidth: W_BRANCH, maxWidth: W_BRANCH, paddingLeft: '1.4rem', color: '#9BA8B0', fontSize: '0.72rem' }}>{c.branch || '—'}{multi ? <div style={S.small}>{c.company_name}</div> : null}</td>
+                            <td style={{ ...S.td, ...stick(W_BRANCH, { borderRight: '2px solid #DFE7E3' }), minWidth: W_CLIENT, maxWidth: W_CLIENT }}>
+                              <button type="button" style={{ ...C.link, textDecoration: 'none', fontWeight: 600, textAlign: 'left' }} onClick={() => onOpen(c)} title="Open the client's details">{c.client}</button>
+                              <div>
+                                {!c.links.length && <Tag tone="amber" title="Not linked to a Zoho customer: no invoices can come in until it is linked">not linked to Zoho</Tag>}
+                                {c.name_corrected && <Tag tone="grey" title={`Zoho: ${c.zoho_cname || '—'}${c.zoho_bname ? ` @ ${c.zoho_bname}` : ''}`}>name corrected</Tag>}
+                                {c.group_set_by === 'auto' && c.group === 'intercompany' && <Tag tone="blue" title="Put in Inter Company because the name matches a group company — change it in the client's details">auto</Tag>}
+                                {c.links.length > 1 && <Tag tone="violet">{c.links.length} Zoho links</Tag>}
+                              </div>
+                            </td>
+                            {FIXED.map(([k, l, w, kind]) => {
+                              if (n <= 1) return <td key={k} style={fixedTd(kind, w, k === 'monthly_amount' || k === 'item' ? { background: '#FBFDFC' } : {})}><TermCell c={c} k={one} field={k} label={l} kind={kind} canEdit={canEdit} onEdit={onEdit} />{k === 'item' && one ? addItem(c) : null}</td>;
+                              if (k === 'item') return <td key={k} style={fixedTd(kind, w, { background: '#FBFDFC' })}><span style={{ fontWeight: 600 }}>{n} items</span><div style={S.small}>lines below</div>{addItem(c)}</td>;
+                              const s = kind === 'amount' ? sumOf([c], k) : 0;
+                              return <td key={k} style={fixedTd(kind, w, k === 'monthly_amount' ? { background: '#FBFDFC', fontWeight: 600 } : {})} title={kind === 'amount' ? 'All item lines, as in force today' : undefined}>{s ? inr(s) : ''}</td>;
+                            })}
+                            {months.flatMap(m => {
+                              const x = c.cells[m];
+                              return SUB.map(([k], i) => {
+                                const st = { ...S.td, minWidth: W_SUB, ...(k !== 'dates' ? C.num : {}), ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}), ...(k === 'out' ? { fontWeight: 600 } : {}) };
+                                if (k === 'budget') {
+                                  const bst = { ...st, minWidth: W_BUDGET, background: '#FBFDFC' };
+                                  if (n <= 1) return <td key={`${m}-${k}`} style={bst}><BudgetCell c={c} k={one} m={m} canEdit={canEdit} onSaved={onSaved} onError={onError} /></td>;
+                                  const bb = c.budget[m];
+                                  return <td key={`${m}-${k}`} style={{ ...bst, fontWeight: 600 }} title={`All ${n} item lines (each below)`}>{bb ? inr(bb.amount) : ''}</td>;
+                                }
+                                if (k === 'citem') return <td key={`${m}-${k}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC' }}>{x ? <CitemCell amt={x.citem} n={x.citem_n} keys={x.citem_invoices} budget={c.budget[m]} title={`${c.client} — contracted items`} onDrill={onDrill} /> : null}</td>;
+                                if (!x) return <td key={`${m}-${k}`} style={st} />;
+                                const openIt = () => onDrill({ kind: 'client', client: c, month: m });
+                                if (k === 'dates') return <td key={`${m}-${k}`} style={st} title={x.dates.map(dmy).join(', ')}>{x.dates.length ? <button type="button" style={{ ...C.link, textDecoration: 'none' }} onClick={openIt}>{dmy(x.dates[0])}{x.dates.length > 1 ? <span style={S.small}> +{x.dates.length - 1}</span> : null}</button> : ''}</td>;
+                                const v = x[k];
+                                return <td key={`${m}-${k}`} style={{ ...st, ...(v < -0.5 ? C.neg : {}) }}><button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} onClick={openIt} title={`${x.n} invoice(s) — show them`}>{inr(v)}</button>{k === 'out' && x.credits > 0.5 ? <div style={S.small}>after CN {inr(x.credits)}</div> : null}</td>;
+                              });
+                            })}
+                          </tr>
+                          {n > 1 && c.contracts.map(k => (
+                            <tr key={`${c.key}-${k.id}`} data-item-row={`${c.key}|${k.item_name}`} style={IT}>
+                              <td style={{ ...S.td, ...stick(0, IT), minWidth: W_BRANCH, maxWidth: W_BRANCH }} />
+                              <td style={{ ...S.td, ...stick(W_BRANCH, { ...IT, borderRight: '2px solid #DFE7E3' }), minWidth: W_CLIENT, maxWidth: W_CLIENT, paddingLeft: '1.2rem', fontSize: '0.74rem', color: '#5D6C7B' }}>↳ {itemText(k)}</td>
+                              {FIXED.map(([f, l, w, kind]) => <td key={f} style={fixedTd(kind, w, f === 'monthly_amount' || f === 'item' ? { background: '#FBFDFC' } : {})}><TermCell c={c} k={k} field={f} label={l} kind={kind} canEdit={canEdit} onEdit={onEdit} /></td>)}
+                              {months.flatMap(m => SUB.map(([s], i) => {
+                                const st = { ...S.td, minWidth: W_SUB, ...(s !== 'dates' ? C.num : {}), ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) };
+                                if (s === 'budget') return <td key={`${m}-${s}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC' }}><BudgetCell c={c} k={k} m={m} canEdit={canEdit} onSaved={onSaved} onError={onError} /></td>;
+                                if (s === 'citem') { const kc = k.cells[m]; return <td key={`${m}-${s}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC' }}>{kc ? <CitemCell amt={kc.amt} n={kc.n} keys={kc.invoices} budget={k.budget[m]} title={`${c.client} — ${itemText(k)}`} onDrill={onDrill} /> : null}</td>; }
+                                return <td key={`${m}-${s}`} style={st} />;
+                              }))}
+                            </tr>
+                          ))}
+                        </React.Fragment>
+                      );
+                    })}
                   </React.Fragment>
                 );
               })}

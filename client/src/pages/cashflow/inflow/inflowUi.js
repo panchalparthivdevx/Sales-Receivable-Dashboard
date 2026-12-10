@@ -12,12 +12,12 @@ export const asOfText = v => (v.as_of ? `as of ${dmy(v.as_of)}` : `as of today (
 export function budgetHow(b) {
   if (!b) return [];
   if (b.src === 'month') return ['Set for this month.'];
-  const lines = ['Worked out from the contract amount (the column before Agreement Start Date):'];
+  if (b.src === 'items') return [`All ${b.n} item lines added up.`];
+  const lines = ['Worked out from the item line\'s terms:'];
   for (const p of b.parts || []) lines.push(`${dmy(p.from)} to ${dmy(p.to)}: ${inr2(p.rate)}${p.steps ? ` (after ${p.steps} escalation${p.steps > 1 ? 's' : ''})` : ''} × ${p.days}/${b.days} days`);
   if (b.note) lines.push(b.note);
   return lines;
 }
-export const SPACE_SHORT = 'Managed Space / Co-working / Flexi Desk';
 
 /** Sticky first columns for wide month tables */
 export const stick = (left, extra = {}) => ({ position: 'sticky', left, zIndex: 2, background: '#FFFFFF', ...extra });
@@ -39,7 +39,8 @@ export function InvoiceTable({ keys, view, showClient = true }) {
             <tr key={x.key}>
               {showClient && <td style={S.td}>{x.cname}</td>}
               {showClient && <td style={S.td}>{x.bname || '—'}</td>}
-              <td style={S.td} data-col="category">{x.cat || <span style={S.small} title="No Invoice Category is set on this invoice in Zoho">not set</span>}</td>
+              <td style={S.td} data-col="category">{x.cat || <span style={S.small} title="No Invoice Category is set on this invoice in Zoho">not set</span>}
+                {(x.lines || []).map((l, i) => <div key={i} style={{ ...S.small, whiteSpace: 'nowrap' }} data-line={l.name}>{l.name} {inr2(l.amt)}</div>)}</td>
               <td style={S.td}>{x.no}{x.status === 'overdue' && x.at.out > 0.5 ? <div><Tag tone="red">overdue</Tag></div> : null}{x.diff && Math.abs(x.diff) > 1 ? <div><Tag tone="amber" title={`Zoho's balance ${inr2(x.zoho_balance)}`}>differs from Zoho by {inr2(x.diff)}</Tag></div> : null}</td>
               <td style={S.td}>{dmy(x.date)}{x.due ? <div style={S.small}>due {dmy(x.due)}</div> : null}</td>
               <td style={{ ...S.td, ...C.num }}>{inr2(x.at.basic)}</td>
@@ -130,10 +131,16 @@ export function InflowDrill({ drill, view, onClose, onTab }) {
     body = (<>
       <div style={{ ...S.small, marginBottom: 6 }}>
         <div>Monthly Billing / Contract Amount / Budgeted Amount for {longMonth(month)}: <b>{b ? inr2(b.amount) : 'not entered'}</b></div>
-        {budgetHow(b).map((l, i) => <div key={i} style={{ paddingLeft: 10 }}>{l}</div>)}
-        {(() => { const x = c.cells[month]; if (!x || !x.space_n) return b ? <div>Basic Amount of {SPACE_SHORT} invoices this month: none yet.</div> : null;
-          const diff = b ? x.space - b.amount : null;
-          return <div>Basic Amount of {SPACE_SHORT} invoices this month: <b>{inr2(x.space)}</b>{b && Math.abs(diff) >= 1 ? <span style={{ color: diff < 0 ? '#B45309' : undefined }}> ({diff < 0 ? '−' : '+'}{inr2(Math.abs(diff))} against Monthly Billing)</span> : null}</div>; })()}
+        {(c.contracts || []).map(k => {
+          const kb = k.budget[month], kc = k.cells[month];
+          const diff = kb && kc ? kc.amt - kb.amount : null;
+          return (
+            <div key={k.id} style={{ paddingLeft: 10, marginTop: 3 }} data-item-line={k.item_name}>
+              <div><b>{k.item_name || '(item not chosen)'}</b>: {kb ? inr2(kb.amount) : 'no amount this month'} · invoiced {kc ? inr2(kc.amt) : inr2(0)}{diff !== null && Math.abs(diff) >= 1 ? <span style={{ color: diff < 0 ? '#B45309' : undefined }}> ({diff < 0 ? '−' : '+'}{inr2(Math.abs(diff))} against Monthly Billing)</span> : null}</div>
+              {budgetHow(kb).map((l, i) => <div key={i} style={{ paddingLeft: 10 }}>{l}</div>)}
+            </div>
+          );
+        })}
       </div>
       <InvoiceTable keys={(c.cells[month] && c.cells[month].invoices) || []} view={view} showClient={false} />
     </>);
