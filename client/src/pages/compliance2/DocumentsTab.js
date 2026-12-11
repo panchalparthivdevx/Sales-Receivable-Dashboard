@@ -15,15 +15,107 @@ const STATUS = {
 const PAGE = 200;
 const kb = n => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round((n || 0) / 1024))} KB`);
 
+// Documents Management (tab renamed from "Documents" on 11 Dec 2026): under the blue card, a left side bar — "All documents" (the index
+// below, unchanged) and the categories (Financial Statements, GST, TDS, Payroll, Banking, Insurance, Agreements, Loans, Letters, Audit,
+// plus categories added by master / admin users; server/compliance2/docmgmt.js). What each category holds is built one category at a
+// time; until then a category shows that it is ready and where its documents will go (the company's OneDrive folder).
+const readView = () => { try { return sessionStorage.getItem('c2_docmgmt_view') || 'all'; } catch (_) { return 'all'; } };
+
 export default function DocumentsTab({ meta, stamp }) {
   const [d, setD] = useState(null);
+  const [loadErr, setLoadErr] = useState('');
+  const load = useCallback(() => api.docIndex().then(x => { setD(x); setLoadErr(''); }).catch(e => setLoadErr(errMsg(e))), []);
+  useEffect(() => { load(); }, [load, stamp]);
+  const [cats, setCats] = useState(null);
+  const [canAdd, setCanAdd] = useState(false);
+  const [catErr, setCatErr] = useState('');
+  const loadCats = useCallback(() => api.docCategories().then(x => { setCats(x.categories); setCanAdd(!!x.can_add); setCatErr(''); }).catch(e => setCatErr(errMsg(e))), []);
+  useEffect(() => { loadCats(); }, [loadCats, stamp]);
+  const [view, setView] = useState(readView);
+  useEffect(() => { try { sessionStorage.setItem('c2_docmgmt_view', view); } catch (_) { /* optional */ } }, [view]);
+  const cat = view !== 'all' && cats ? cats.find(c => c.id === view) : null;      // a category that no longer exists → All documents
+  return (
+    <div>
+      {d
+        ? <Hero eyebrow="DOCUMENTS" title="Documents" sub="Every document of every company in one place — registration certificates, returns and acknowledgements, challans, workings and other evidence — with the folder each one is filed in." tag={d.simulated ? 'SIMULATED OneDrive (demo)' : d.ready ? `OneDrive · ${d.top}` : 'OneDrive not set up yet'} tagSub={d.ready ? 'Each document is copied into its folder' : 'Documents are kept in the encrypted vault'} />
+        : <Hero eyebrow="DOCUMENTS" title="Documents" sub="Every document of every company in one place — with the folder it is filed in." />}
+      <style>{'.c2 .c2-dm { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 18px; align-items: start; } @media (max-width: 980px) { .c2 .c2-dm { grid-template-columns: 1fr; } .c2 .c2-dm-nav { position: static !important; } }'}</style>
+      <div className="c2-dm">
+        <CategoryNav cats={cats} err={catErr} view={cat ? view : 'all'} setView={setView} total={d ? d.rows.length : null} canAdd={canAdd}
+          onAdded={r => { setCats(r.categories); setView(r.category.id); }} />
+        <div style={{ minWidth: 0 }}>
+          {cat ? <CategoryPage cat={cat} d={d} /> : <DocumentsIndex meta={meta} d={d} loadErr={loadErr} load={load} />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The left side bar: All documents, the categories (numbered) and — for master / admin users — "+ Add category" */
+function CategoryNav({ cats, err, view, setView, total, canAdd, onAdded }) {
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState('');
+  const [aErr, setAErr] = useState('');
+  const [saving, setSaving] = useState(false);
+  const save = async e => {
+    e.preventDefault();
+    setAErr(''); setSaving(true);
+    try { const r = await api.docCategoryAdd({ name }); onAdded(r); setName(''); setAdding(false); } catch (x) { setAErr(errMsg(x)); }
+    setSaving(false);
+  };
+  const item = (id, label, right) => {
+    const on = view === id;
+    return (
+      <button key={id} type="button" aria-current={on ? 'page' : undefined} onClick={() => setView(id)}
+        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left', border: 'none', borderRadius: 8, padding: '9px 11px', marginBottom: 2, cursor: 'pointer', fontFamily: 'inherit', fontSize: 13,
+          background: on ? '#6554C5' : 'transparent', color: on ? '#fff' : '#485570', fontWeight: on ? 600 : 500 }}>
+        <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{label}</span>{right !== undefined && right !== null && <span style={{ fontSize: 11, opacity: 0.8 }}>{right}</span>}
+      </button>
+    );
+  };
+  return (
+    <nav className="c2-dm-nav" aria-label="Document categories" style={{ background: '#fff', border: '1px solid #E4E7EF', borderRadius: 12, padding: 10, position: 'sticky', top: 12 }}>
+      {item('all', 'All documents', total)}
+      <div style={{ ...S.label, margin: '12px 11px 6px' }}>Categories</div>
+      {!cats && (err ? <Note tone="error">{err}</Note> : <div style={{ ...S.muted, padding: '6px 11px' }}>Loading…</div>)}
+      {(cats || []).map(c => item(c.id, `${c.no}. ${c.name}`))}
+      {canAdd && cats && (adding ? (
+        <form onSubmit={save} style={{ padding: '8px 4px 2px', borderTop: '1px solid #EEF0F6', marginTop: 8 }}>
+          <label style={{ display: 'block' }}><span style={S.label}>New category</span>
+            <input autoFocus aria-label="New category name" value={name} maxLength={60} onChange={e => setName(e.target.value)} placeholder="e.g. Board Minutes" style={S.input} /></label>
+          {aErr && <div style={{ color: C.red, fontSize: 12, marginTop: 6 }}>{aErr}</div>}
+          <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+            <Btn small kind="primary" type="submit" disabled={saving || name.trim().length < 2}>{saving ? 'Adding…' : 'Add'}</Btn>
+            <Btn small kind="ghost" type="button" onClick={() => { setAdding(false); setName(''); setAErr(''); }}>Cancel</Btn>
+          </div>
+        </form>
+      ) : <div style={{ borderTop: '1px solid #EEF0F6', marginTop: 8, paddingTop: 8 }}><Btn small kind="ghost" onClick={() => setAdding(true)} style={{ width: '100%', justifyContent: 'center' }}>+ Add category</Btn></div>)}
+      {cats && !canAdd && <p style={{ ...S.small, margin: '10px 11px 2px' }}>Adding a category needs the Master data right.</p>}
+    </nav>
+  );
+}
+
+/** One category: ready, its contents to be built next; where its documents will go in OneDrive */
+function CategoryPage({ cat, d }) {
+  return (
+    <div>
+      <Panel title={`${cat.no}. ${cat.name}`} right={cat.builtin ? null : <Badge tone="lav" title={cat.at ? `Added on ${dt(cat.at)}` : ''}>Added by {cat.by || 'a user'}</Badge>}>
+        <p style={{ fontSize: 14, margin: '0 0 8px' }}><b>This category is ready — what it holds will be built next.</b></p>
+        <p style={{ ...S.muted, margin: 0 }}>Its documents, registers and reports will be set up here as described for {cat.name}. Every document of the module stays listed under <b>All documents</b> as well.</p>
+      </Panel>
+      {!d ? null : d.ready
+        ? <Notice tone="lav"><b>OneDrive:</b> connected — {d.top}. Every document kept in {cat.name} will be copied into the company's own folder there as soon as it is uploaded, like the documents listed under All documents{d.copy_documents ? '' : ' (automatic copying is switched off in Document Folders → Settings; use "Copy waiting documents" under All documents)'}.</Notice>
+        : <Notice>{d.connected ? 'OneDrive is connected, but its folder is not chosen yet' : 'OneDrive is not connected'} in this space — documents are kept in the encrypted vault until it is set up in Document Folders, then copied.</Notice>}
+    </div>
+  );
+}
+
+function DocumentsIndex({ meta, d, loadErr, load }) {
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
   const [f, setF] = useState({ company: '', fy: '', category: '', type: '', status: '', q: '' });
   const [page, setPage] = useState(1);
-  const load = useCallback(() => api.docIndex().then(setD).catch(e => setErr(errMsg(e))), []);
-  useEffect(() => { load(); }, [load, stamp]);
   const set = (k, v) => { setF(x => ({ ...x, [k]: v })); setPage(1); };
 
   const rows = useMemo(() => {
@@ -32,7 +124,7 @@ export default function DocumentsTab({ meta, stamp }) {
     return d.rows.filter(r => (!f.company || r.company === f.company) && (!f.fy || r.fy === f.fy) && (!f.category || r.category === f.category) && (!f.type || r.type === f.type)
       && (!f.status || r.onedrive.status === f.status) && (!q || `${r.name} ${r.file_name} ${r.folder} ${r.linked} ${r.registration} ${r.period}`.toLowerCase().includes(q)));
   }, [d, f]);
-  if (!d) return <div><Hero eyebrow="DOCUMENTS" title="Documents" sub="Every document of every company in one place — with the folder it is filed in." />{err ? <Note tone="error">{err}</Note> : <Empty>Loading…</Empty>}</div>;
+  if (!d) return loadErr ? <Note tone="error">{loadErr}</Note> : <Empty>Loading…</Empty>;
 
   const opts = k => [...new Set(d.rows.map(r => r[k]).filter(Boolean))].sort((a, b) => (k === 'fy' ? b.localeCompare(a) : a.localeCompare(b)));
   const count = s => d.rows.filter(r => r.onedrive.status === s).length;
@@ -62,7 +154,6 @@ export default function DocumentsTab({ meta, stamp }) {
   let lastGroup = '';
   return (
     <div>
-      <Hero eyebrow="DOCUMENTS" title="Documents" sub="Every document of every company in one place — registration certificates, returns and acknowledgements, challans, workings and other evidence — with the folder each one is filed in." tag={d.simulated ? 'SIMULATED OneDrive (demo)' : d.ready ? `OneDrive · ${d.top}` : 'OneDrive not set up yet'} tagSub={d.ready ? 'Each document is copied into its folder' : 'Documents are kept in the encrypted vault'} />
       {err && <Note tone="error">{err}</Note>}
       {msg && <Note tone="ok">{msg}</Note>}
       {!d.ready && <Notice>{d.connected ? <>OneDrive is connected, but the folder is not chosen yet. </> : <>OneDrive is not connected yet. </>}Every document is safe in the module's encrypted vault and can be opened here; the <b>Folder</b> column already shows where each one will be filed. Set up OneDrive in <b>Document Folders</b> (an administrator connects it once and pastes the folder link), then copy the waiting documents from here.</Notice>}

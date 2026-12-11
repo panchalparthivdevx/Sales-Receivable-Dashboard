@@ -188,6 +188,15 @@ Interest for late payment (section 201(1A), `lib/tdsChallans.js` `interest`; the
 
 A monthly TDS deposit task (TDS-DEP) also closes when an active challan with its copy pays the TDS (not an interest-only row) of a transaction dated in the task's month (besides the section-wise allocation register of `/tds`).
 
+## Documents Management → categories (docmgmt.js, lib/docCategories.js)
+
+The tab formerly called "Documents": a left side bar with "All documents" (the index of `/documents-index`, unchanged) and the categories. Built in, in this order: Financial Statements, GST, TDS, Payroll, Banking, Insurance, Agreements, Loans, Letters, Audit; then the added ones. What each category holds is built later, one at a time; its documents go to OneDrive like every other document of the module.
+
+| Route | Right | Notes |
+|---|---|---|
+| GET `/docmgmt/categories` | view | `{ categories: [{ id, no, name, builtin, by?, at? }], can_add }`. |
+| POST `/docmgmt/categories` | master or admin | `{ name }` — 2–60 letters, digits, spaces, & ( ) - . , '; a name already used (any case, built-in too) = 409. Never deleted. Audited `docmgmt_category_added`. Store `<sp>_docmgmt`. |
+
 ## GST workspace → GSTR-1 (gstr1.js, lib/gstr1.js)
 
 Sales invoices and credit notes read from Zoho Books (GET only) for one company. Live space only. Period = `fy` + `from` + `to` (YYYY-MM-DD, a month or a date range inside the year); `registration_ids` (comma list of GST registrations; none = every GSTIN of the company; a non-GST registration answers `not_gst: true`).

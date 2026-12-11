@@ -76,6 +76,8 @@ export const api = {
   docToOneDrive: (id, version) => post(`/documents/${id}/onedrive`, { version }, { timeout: 300000 }),
   // Documents tab — the index of every document (server: index.js documentsIndex)
   docIndex: () => get('/documents-index'), docIndexCopy: () => post('/documents-index/copy', {}, { timeout: 300000 }),
+  // Documents Management → the categories of the left side bar (server/compliance2/docmgmt.js)
+  docCategories: () => get('/docmgmt/categories'), docCategoryAdd: body => post('/docmgmt/categories', body),
   // Workspace — server/compliance2/workspace.js
   ws: () => get('/ws/meta'), prompt: () => get('/ws/prompt'), savePrompt: form => axios.put(`${B}/ws/prompt`, form, cfg()).then(d),
   uploadFile: (form, onUploadProgress) => post('/files', form, { timeout: 300000, onUploadProgress }), files: params => get('/files', params), fileUrl: id => post(`/files/${id}/link-url`, {}),

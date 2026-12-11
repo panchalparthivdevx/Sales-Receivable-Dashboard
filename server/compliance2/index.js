@@ -1542,6 +1542,8 @@ require('./workspace').mount(router, { gate, wrap, audit, upload, store, MAX_MB,
 require('./tdsWorking').mount(router, { gate, wrap, audit, store, isVercel: IS_VERCEL, autoCopyFiles, get zr() { return zohoReader(); }, get readSynced() { return readSyncedFn; }, get tdswOptions() { return tdswOptions; } });
 // ── GST workspace → GSTR-1: sales invoices and credit notes read from Zoho Books (lib/gstr1.js) ──
 require('./gstr1').mount(router, { gate, wrap, audit, store, isVercel: IS_VERCEL, get zr() { return zohoReader(); }, get gstr1Options() { return gstr1Options; } });
+// ── Documents Management: the categories of the tab's left side bar (lib/docCategories.js) ──
+require('./docmgmt').mount(router, { gate, wrap, audit, store });
 
 // ── No deletion in this module ────────────────────────────────────────────────
 // Nothing in Compliance Dashboard Vr.2.0 is deleted (3 Dec 2026, at the user's request): records are edited, closed (a registration's
