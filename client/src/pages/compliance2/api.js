@@ -29,6 +29,9 @@ export const api = {
   tdswSummary: params => get('/tdsw/summary', params), tdswReportRows: params => get('/tdsw/report-rows', params),
   tdswChallans: params => get('/tdsw/challans', params), tdswChallan: body => post('/tdsw/challans', body), tdswCancel: (id, body) => post(`/tdsw/challans/${id}/cancel`, body),
   tdswAdjust: (id, body) => post(`/tdsw/challans/${id}/adjust`, body), tdswAdjustCancel: (id, aid, body) => post(`/tdsw/challans/${id}/adjustments/${aid}/cancel`, body),
+  // GST workspace → GSTR-1 (server/compliance2/gstr1.js): sales invoices and credit notes read from Zoho Books
+  gstr1Meta: entity_id => get('/gstr1/meta', { entity_id }), gstr1Sync: body => post('/gstr1/sync', body, { timeout: 300000 }), gstr1Stop: entity_id => post('/gstr1/sync/stop', { entity_id }),
+  gstr1Report: params => get('/gstr1/report', params), gstr1Docs: params => get('/gstr1/docs', params), gstr1Fields: body => put('/gstr1/fields', body),
   rules: () => get('/rules'),
   newDraft: (id, body) => post(`/rules/${id}/versions`, body),
   editDraft: (id, v, patch) => put(`/rules/${id}/versions/${v}`, { patch }),

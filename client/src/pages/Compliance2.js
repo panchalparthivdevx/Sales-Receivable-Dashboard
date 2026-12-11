@@ -37,6 +37,11 @@ const TABS = [
 const OLD = { approvals: 'team', workload: 'team', rules: 'coverage' };          // tab ids saved by the previous layout
 // the TDS tab shows (and applies) only these filters; the financial year is compulsory there
 const TDS_FILTERS = ['company', 'registration', 'fy', 'owner', 'approver', 'status', 'flags'];
+// the GST workspace shows (and applies) Company, Registration (GST registrations only) and the compulsory financial year — GSTR-1 and the
+// GST filing tasks below it both follow them
+const GST_FILTERS = ['company', 'registration', 'fy'];
+const ONLY = { tds: TDS_FILTERS, gst: GST_FILTERS };
+const isGstReg = r => String(r.type || '').startsWith('GST_');
 const read = (k, d) => { try { const v = JSON.parse(sessionStorage.getItem(k)); return v ?? d; } catch (_) { return d; } };
 const write = (k, v) => { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* optional */ } };
 
@@ -70,7 +75,8 @@ export default function Compliance2() {
   useEffect(() => write('c2_filters', filters), [filters]);
   const params = useMemo(() => clean(filters), [filters]);
   const tdsParams = useMemo(() => clean(pickFilters(filters, TDS_FILTERS)), [filters]);
-  useEffect(() => { if (tab === 'tds' && meta && !filters.fy) setFilters(f => ({ ...f, fy: fyOf(meta.today) })); }, [tab, meta, filters.fy]);
+  const gstParams = useMemo(() => clean(pickFilters(filters, GST_FILTERS)), [filters]);
+  useEffect(() => { if ((tab === 'tds' || tab === 'gst') && meta && !filters.fy) setFilters(f => ({ ...f, fy: fyOf(meta.today) })); }, [tab, meta, filters.fy]);
   const changed = useCallback(() => { setStamp(s => s + 1); api.org().then(setOrg).catch(() => {}); }, []);
   const drill = useCallback(extra => { setFilters(f => ({ ...f, ...extra })); setRegisterView('all'); setTab('register'); }, []);
   const goto = useCallback((id, page) => { setTab(id); if (id === 'reports') setReportPage(page || null); window.scrollTo?.(0, 0); }, []);
@@ -117,12 +123,12 @@ export default function Compliance2() {
               style={{ border: 'none', borderRadius: 9, padding: '10px 13px', fontSize: 13, cursor: 'pointer', fontFamily: 'inherit', background: tab === id ? '#6554C5' : 'transparent', color: tab === id ? '#fff' : '#485570', boxShadow: tab === id ? '0 3px 10px #6554C51a' : 'none', fontWeight: tab === id ? 600 : 500 }}>{label}</button>
           ))}
         </nav>
-        {current[2] && <FilterBar filters={filters} setFilters={setFilters} meta={meta} org={org} users={users} fyOptions={fyOptions} only={tab === 'tds' ? TDS_FILTERS : undefined} fyRequired={tab === 'tds'} />}
+        {current[2] && <FilterBar filters={filters} setFilters={setFilters} meta={meta} org={org} users={users} fyOptions={fyOptions} only={ONLY[tab]} fyRequired={!!ONLY[tab]} regTypes={tab === 'gst' ? isGstReg : undefined} />}
         {tab === 'overview' && <OverviewTab {...common} onDrill={drill} />}
         {tab === 'reports' && <ReportsTab {...common} initialPage={reportPage} />}
         {tab === 'register' && <RegisterTab params={params} stamp={stamp} onOpenTask={setOpenTask} initialView={registerView} />}
         {tab === 'calendar' && <CalendarTab params={params} stamp={stamp} onOpenTask={setOpenTask} today={meta.today} demo={demo} />}
-        {tab === 'gst' && <GstTab {...common} />}
+        {tab === 'gst' && <GstTab {...common} params={gstParams} />}
         {tab === 'tds' && <TdsTab {...common} params={tdsParams} />}
         {tab === 'payroll' && <PayrollTab {...common} />}
         {tab === 'imports' && <ImportsTab {...common} />}

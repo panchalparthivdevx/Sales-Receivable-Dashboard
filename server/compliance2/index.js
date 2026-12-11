@@ -53,13 +53,14 @@ let usersOf = loadUsers;
 // tests inject a simulated OneDrive (deps.graph) and a stand-in for the Microsoft sign-in (deps.msauth)
 let graphOverride = null, msauthOverride = null, fetchOverride = null;
 // TDS working: the read-only Zoho reader (tests inject a stand-in), the central sync data by Zoho organisation (vendors' PAN), pacing options
-let zrOverride = null, liveZr = null, readSyncedFn = async () => null, tdswOptions = {};
+let zrOverride = null, liveZr = null, readSyncedFn = async () => null, tdswOptions = {}, gstr1Options = {};
 const zohoReader = () => zrOverride || liveZr || (liveZr = require('../gstr2b/lib/zohoRead').create({}));
 router.init = (deps = {}) => {
   if (deps.loadUsers) usersOf = deps.loadUsers;
   if (deps.zr) zrOverride = deps.zr;
   if (deps.readSynced) readSyncedFn = deps.readSynced;
   if (deps.tdsWorking) tdswOptions = { ...deps.tdsWorking };
+  if (deps.gstr1) gstr1Options = { ...deps.gstr1 };
   if (deps.fetcher) fetchOverride = deps.fetcher;
   if (deps.graph !== undefined) { graphOverride = deps.graph; liveGraph = null; }
   if (deps.msauth) msauthOverride = deps.msauth;
@@ -1539,6 +1540,8 @@ require('./workspace').mount(router, { gate, wrap, audit, upload, store, MAX_MB,
 
 // ── TDS → Workings: TDS transaction-wise detailed working read from Zoho Books (lib/tdsWorking.js) ──
 require('./tdsWorking').mount(router, { gate, wrap, audit, store, isVercel: IS_VERCEL, autoCopyFiles, get zr() { return zohoReader(); }, get readSynced() { return readSyncedFn; }, get tdswOptions() { return tdswOptions; } });
+// ── GST workspace → GSTR-1: sales invoices and credit notes read from Zoho Books (lib/gstr1.js) ──
+require('./gstr1').mount(router, { gate, wrap, audit, store, isVercel: IS_VERCEL, get zr() { return zohoReader(); }, get gstr1Options() { return gstr1Options; } });
 
 // ── No deletion in this module ────────────────────────────────────────────────
 // Nothing in Compliance Dashboard Vr.2.0 is deleted (3 Dec 2026, at the user's request): records are edited, closed (a registration's

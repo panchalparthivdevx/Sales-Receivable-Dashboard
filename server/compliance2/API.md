@@ -188,6 +188,21 @@ Interest for late payment (section 201(1A), `lib/tdsChallans.js` `interest`; the
 
 A monthly TDS deposit task (TDS-DEP) also closes when an active challan with its copy pays the TDS (not an interest-only row) of a transaction dated in the task's month (besides the section-wise allocation register of `/tds`).
 
+## GST workspace → GSTR-1 (gstr1.js, lib/gstr1.js)
+
+Sales invoices and credit notes read from Zoho Books (GET only) for one company. Live space only. Period = `fy` + `from` + `to` (YYYY-MM-DD, a month or a date range inside the year); `registration_ids` (comma list of GST registrations; none = every GSTIN of the company; a non-GST registration answers `not_gst: true`).
+
+| Route | Right | Notes |
+|---|---|---|
+| GET `/gstr1/meta?entity_id` | view | Fetch status, `can` (fetch, fields), category field mapping, custom fields seen on the documents, GSTINs recorded in Companies & GSTINs. |
+| POST `/gstr1/sync` | prepare, file or master | `{ entity_id, fy, from, to, mode: 'changes' \| 'full' }` starts a fetch; `{ entity_id }` continues it. Steps: organisation + branches, month lists (count-checked), details of new / changed documents, dates of the invoices credit notes name. 80 calls a minute per organisation, shared with the TDS working (`lib/zohoPace.js`). Audited `gstr1_fetch_started`. |
+| POST `/gstr1/sync/stop` | prepare, file or master | Stops the running fetch. |
+| GET `/gstr1/report` | view | Format A (invoices by invoice date), Format B (credit notes by credit note date, positive as Zoho stores them), Net (A − B; Net Count = A + B), per company GSTIN; the acceptance check; left-out (void / draft / cancelled / e-invoice cancelled) and unread counts; checks against Zoho's own figures; field mapping status. No document rows. |
+| GET `/gstr1/docs?...&kind=invoice\|creditnote&gstin` | view | The documents behind one GST No. (`gstin=` empty = GSTIN not known), amounts in the base currency, lines when item tax / P&L head differ, associated invoices with their dates. |
+| PUT `/gstr1/fields` | master or admin | `{ entity_id, invoice_category, creditnote_category }` — Zoho custom field api names seen on the documents (default `cf_invoice_category` for both); blank = not mapped. Audited `gstr1_fields_saved`. |
+
+Company GSTIN of a document = its branch's GSTIN (`/branches` tax_reg_no); no branch → the primary branch; an organisation without branches → the company's only GST registration; otherwise "GSTIN not known" (flagged). Basic Amount = sub-total less a discount given before tax (+ shipping), never from the total (Zoho's total is after the customer's TDS); Invoice / Credit Note Amount = total + that TDS. Supply Type is worked out from the GST treatment and the tax charged (B2B, B2CS / B2CL above ₹1 lakh inter-state, EXPWP / EXPWOP, SEZWP / SEZWOP, DE; credit notes CDNR / CDNUR). Store: `<sp>_gstr1_<entity>_<YYYY_MM>`, `<sp>_gstr1_sync_<entity>`, `<sp>_gstr1_zoho_<entity>`, `<sp>_gstr1_fields`.
+
 ## Team, settings, audit, exports, import, demo
 
 | Method and path | Right | Purpose |

@@ -38,6 +38,7 @@
 'use strict';
 
 const U = require('./util');
+const ZP = require('./zohoPace');
 
 const RATE_PER_MIN = 80;
 const CONCURRENCY = 3;
@@ -70,7 +71,6 @@ const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const num = v => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const str = (v, max = 200) => String(v === undefined || v === null ? '' : v).slice(0, max);
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const K = {
   map: sp => `${sp}_tdsw_map`,
@@ -314,10 +314,63 @@ function buildWorking({ monthDocs, mapping, taxes = {}, types = null, vendors = 
   };
 }
 
+/** One month of one list (L = { path, key, id, date, sort }), complete (see the header): → { rows, complete, count }. Also used by GST → GSTR-1. */
+async function listMonthWith(get, L, ym) {
+  const from = `${ym}-01`, to = monthEnd(ym);
+  const params = { date_start: from, date_end: to };
+  const seen = new Map();
+  let pages = 0, count = null;
+  for (let reading = 0; reading < 3; reading++) {
+    const order = reading % 2 ? 'D' : 'A';
+    for (let page = 1; page <= 60; page++) {
+      const d = await get(L.path, { ...params, sort_column: L.sort, sort_order: order, page, per_page: 200 });
+      const rows = (d && d[L.key]) || [];
+      pages++;
+      for (const r of rows) {
+        const dt = String(r[L.date] || '').slice(0, 10);
+        if (dt < from || dt > to) throw new Error(`Zoho returned ${L.key.replace('_', ' ')} dated outside ${from} … ${to} (the date filter was not applied) — the fetch stopped instead of reading everything`);
+        seen.set(String(r[L.id]), r);
+      }
+      if (!(d && d.page_context && d.page_context.has_more_page) || !rows.length) break;
+      if (page === 60) throw new Error(`${L.path} for ${ym} returned more than 60 pages — stopped instead of reading a partial list`);
+    }
+    if (pages <= 1) break;                                      // one page has no boundary to lose a document at
+    const c = await get(L.path, { ...params, response_option: 2 });
+    const n = Number(c && c.page_context && c.page_context.total);
+    count = Number.isFinite(n) ? n : null;
+    if (count === null || seen.size >= count) break;
+  }
+  // Still short (seen live on 4 Dec 2026: July 2026 journals, Zoho counts 503, three readings gave 462 — many journals share one
+  // date, so pages sorted by date overlap): read the month again DAY BY DAY. A day's list is short, so there is no boundary to lose
+  // a document at; a day with more than one page is read in both orders.
+  if (count !== null && seen.size < count) {
+    const [y, m] = ym.split('-').map(Number);
+    for (let day = 1; day <= U.daysInMonth(y, m); day++) {
+      const date = U.ymd(y, m, day);
+      for (const order of ['A', 'D']) {
+        let more = false;
+        for (let page = 1; page <= 30; page++) {
+          const d = await get(L.path, { date_start: date, date_end: date, sort_column: L.sort, sort_order: order, page, per_page: 200 });
+          const rows = (d && d[L.key]) || [];
+          for (const r of rows) {
+            const dt = String(r[L.date] || '').slice(0, 10);
+            if (dt !== date) throw new Error(`Zoho returned ${L.key.replace('_', ' ')} dated outside ${date} (the date filter was not applied) — the fetch stopped instead of reading everything`);
+            seen.set(String(r[L.id]), r);
+          }
+          more = page > 1 || !!(d && d.page_context && d.page_context.has_more_page);
+          if (!(d && d.page_context && d.page_context.has_more_page) || !rows.length) break;
+        }
+        if (!more) break;                                         // one page that day: nothing to read again
+      }
+    }
+  }
+  return { rows: [...seen.values()], complete: count === null || seen.size >= count, count };
+}
+
+
 // ── Reading from Zoho ─────────────────────────────────────────────────────────
 function create({ zr, readSynced = async () => null, store, log = console, ratePerMin = RATE_PER_MIN, concurrency = CONCURRENCY }) {
   const running = new Map();                                      // entity id → { cancel }
-  let lastCall = 0;
   const gap = Math.ceil(60000 / Math.max(1, ratePerMin));
   const update = (key, def, fn) => store.transaction(async t => { const d = await t.get(key, def); const r = await fn(d); t.set(key, d); return r; });
   const reader = () => { if (!zr) throw U.httpError(503, 'The Zoho Books reader is not available on this server'); return typeof zr === 'function' ? zr() : zr; };
@@ -455,9 +508,7 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
       const pace = async () => {
         if (ctl.cancel) throw Object.assign(new Error('Stopped'), { stopped: true });
         if (st.calls_day.n >= DAILY_BUDGET) throw Object.assign(new Error(`Today's allowance of ${DAILY_BUDGET} Zoho calls for this company is used up — continue tomorrow (India time)`), { limit: true });
-        const target = Math.max(Date.now(), lastCall + gap);
-        lastCall = target;
-        while (Date.now() < target) await sleep(target - Date.now());
+        await ZP.turn(entity.zoho_org_id, gap);                      // the organisation's queue, shared with GST → GSTR-1
         st.calls_day.n++; calls.n++; run.calls++;
       };
       const get = (path, params) => zrr.get(entity.zoho_org_id, path, params, { before: pace });
@@ -616,59 +667,7 @@ function create({ zr, readSynced = async () => null, store, log = console, rateP
     }
   }
 
-  /** One month of one kind, complete (see the header): → { rows, complete, count } */
-  async function listMonth(get, kind, ym) {
-    const L = LISTS[kind];
-    const from = `${ym}-01`, to = monthEnd(ym);
-    const params = { date_start: from, date_end: to };
-    const seen = new Map();
-    let pages = 0, count = null;
-    for (let reading = 0; reading < 3; reading++) {
-      const order = reading % 2 ? 'D' : 'A';
-      for (let page = 1; page <= 60; page++) {
-        const d = await get(L.path, { ...params, sort_column: L.sort, sort_order: order, page, per_page: 200 });
-        const rows = (d && d[L.key]) || [];
-        pages++;
-        for (const r of rows) {
-          const dt = String(r[L.date] || '').slice(0, 10);
-          if (dt < from || dt > to) throw new Error(`Zoho returned ${L.key.replace('_', ' ')} dated outside ${from} … ${to} (the date filter was not applied) — the fetch stopped instead of reading everything`);
-          seen.set(String(r[L.id]), r);
-        }
-        if (!(d && d.page_context && d.page_context.has_more_page) || !rows.length) break;
-        if (page === 60) throw new Error(`${L.path} for ${ym} returned more than 60 pages — stopped instead of reading a partial list`);
-      }
-      if (pages <= 1) break;                                      // one page has no boundary to lose a document at
-      const c = await get(L.path, { ...params, response_option: 2 });
-      const n = Number(c && c.page_context && c.page_context.total);
-      count = Number.isFinite(n) ? n : null;
-      if (count === null || seen.size >= count) break;
-    }
-    // Still short (seen live on 4 Dec 2026: July 2026 journals, Zoho counts 503, three readings gave 462 — many journals share one
-    // date, so pages sorted by date overlap): read the month again DAY BY DAY. A day's list is short, so there is no boundary to lose
-    // a document at; a day with more than one page is read in both orders.
-    if (count !== null && seen.size < count) {
-      const [y, m] = ym.split('-').map(Number);
-      for (let day = 1; day <= U.daysInMonth(y, m); day++) {
-        const date = U.ymd(y, m, day);
-        for (const order of ['A', 'D']) {
-          let more = false;
-          for (let page = 1; page <= 30; page++) {
-            const d = await get(L.path, { date_start: date, date_end: date, sort_column: L.sort, sort_order: order, page, per_page: 200 });
-            const rows = (d && d[L.key]) || [];
-            for (const r of rows) {
-              const dt = String(r[L.date] || '').slice(0, 10);
-              if (dt !== date) throw new Error(`Zoho returned ${L.key.replace('_', ' ')} dated outside ${date} (the date filter was not applied) — the fetch stopped instead of reading everything`);
-              seen.set(String(r[L.id]), r);
-            }
-            more = page > 1 || !!(d && d.page_context && d.page_context.has_more_page);
-            if (!(d && d.page_context && d.page_context.has_more_page) || !rows.length) break;
-          }
-          if (!more) break;                                         // one page that day: nothing to read again
-        }
-      }
-    }
-    return { rows: [...seen.values()], complete: count === null || seen.size >= count, count };
-  }
+  const listMonth = (get, kind, ym) => listMonthWith(get, LISTS[kind], ym);
 
   async function cancel(sp, entityId) {
     const c = running.get(entityId);
@@ -736,4 +735,4 @@ async function saveRemark(store, sp, entityId, key, text, actor) {
   });
 }
 
-module.exports = { create, lookbackOf, buildWorking, taxSection, savePan, PAN_RE, tdsGroups, trimDoc, trimJournal, stubOf, keepRow, periodMonths, fyMonths, sectionFromName, cleanMapping, saveRemark, K, KINDS, TYPE_LABEL, RATE_PER_MIN, DAILY_BUDGET };
+module.exports = { create, listMonthWith, lookbackOf, buildWorking, taxSection, savePan, PAN_RE, tdsGroups, trimDoc, trimJournal, stubOf, keepRow, periodMonths, fyMonths, sectionFromName, cleanMapping, saveRemark, K, KINDS, TYPE_LABEL, RATE_PER_MIN, DAILY_BUDGET };

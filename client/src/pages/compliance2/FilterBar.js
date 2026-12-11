@@ -17,11 +17,12 @@ function fyMonths(fy) {
   return Array.from({ length: 12 }, (_, i) => { const m = ((3 + i) % 12) + 1; const y = i < 9 ? s : s + 1; return [`${y}-${String(m).padStart(2, '0')}`, new Date(y, m - 1, 1).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })]; });
 }
 
-export default function FilterBar({ filters, setFilters, meta, org, users, fyOptions, only, fyRequired }) {
+export default function FilterBar({ filters, setFilters, meta, org, users, fyOptions, only, fyRequired, regTypes }) {
   const f = filters;
   const set = (k, v) => setFilters({ ...f, [k]: v });
   const ents = (org?.entities || []).map(e => [e.id, `${e.short_code} — ${e.legal_name}`]);
-  const regs = (org?.registrations || []).filter(r => !f.entity_ids.length || f.entity_ids.includes(r.entity_id)).map(r => [r.id, `${r.state ? `${r.state} · ` : ''}${r.type.replace('GST_', 'GST ')} ${r.number}`]);
+  // regTypes: a tab may offer only some registration types (the GST tab: GST registrations only)
+  const regs = (org?.registrations || []).filter(r => (!f.entity_ids.length || f.entity_ids.includes(r.entity_id)) && (!regTypes || regTypes(r))).map(r => [r.id, `${r.state ? `${r.state} · ` : ''}${r.type.replace('GST_', 'GST ')} ${r.number}`]);
   const states = [...new Set((org?.registrations || []).map(r => r.state).filter(Boolean))].sort().map(s => [s, s]);
   const people = (users || []).map(u => [u.id, u.name]);
   const any = Object.entries(f).some(([k, v]) => k !== 'fy' && (Array.isArray(v) ? v.length : v));

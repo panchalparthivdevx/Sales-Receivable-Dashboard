@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { api, errMsg } from './api';
 import { S, Btn, Note, StatusBadge, Flags, Empty, dt } from './ui';
-import { Hero, Panel, Notice, DataTable, Filters, FSel, Badge } from './ui2';
+import { Hero, Panel, Notice, DataTable, Filters, FSel, Badge, Pills } from './ui2';
 import { InputCards, ReconEditor, useRecon } from './ReconParts';
+import Gstr1Tab from './Gstr1Tab';
 
 // GST workspace and Provident Fund & PT (V2 + V8): the section's own tasks (from the register, same filters) plus the monthly
 // reconciliation inputs for that section. The TDS tab has its own file (TdsTab.js).
@@ -32,13 +33,53 @@ function useDataset(demo) {
 }
 const DatasetPicker = ({ ws, dataset, setDataset }) => (ws.datasets.length > 1 ? <Filters><FSel label="Reconciliation dataset" value={dataset} onChange={setDataset} options={[['illustrative', 'Illustrative reconciliation (demo)'], ['recorded', 'Team inputs']]} width={260} /></Filters> : null);
 
+// GST workspace: four sections — GSTR-1 (Gstr1Tab.js: sales invoices and credit notes from Zoho Books, Format A / B / Net) opens first;
+// GSTR-2B, GSTR-3B and GST Reports are placeholders for the next phases. The monthly reporting inputs and the GST filing tasks stay
+// below every section, in a part that opens and closes.
+const GST_SUBS = [['gstr1', 'GSTR-1'], ['gstr2b', 'GSTR-2B'], ['gstr3b', 'GSTR-3B'], ['reports', 'GST Reports']];
+const PLACEHOLDER = {
+  gstr2b: ['GSTR-2B', 'The GSTR-2B section will be built here in a later phase.', 'Until then, the GSTR-2B Reco page in the sidebar reconciles purchase bills with the GSTR-2B downloaded from the GST portal.'],
+  gstr3b: ['GSTR-3B', 'The GSTR-3B section will be built here in a later phase.', 'The "GST monthly liability & settlement" inputs below (Monthly reporting inputs & GST filing tasks) keep feeding the existing GST reconciliation reports.'],
+  reports: ['GST Reports', 'GST reports will be built here in a later phase.', 'The existing GST reconciliation reports are in Reports.'],
+};
+const readInputsOpen = () => { try { return sessionStorage.getItem('c2_gst_inputs_open') === '1'; } catch (_) { return false; } };
+
 export function GstTab({ meta, org, ws, demo, params, stamp, onOpenTask, onGotoReport }) {
+  const [sub, setSub] = useState('gstr1');                                // GSTR-1 opens by default every time the tab is opened
+  const [inputsOpen, setInputsOpen] = useState(readInputsOpen);
+  useEffect(() => { try { sessionStorage.setItem('c2_gst_inputs_open', inputsOpen ? '1' : '0'); } catch (_) { /* optional */ } }, [inputsOpen]);
+  const ph = PLACEHOLDER[sub];
+  return (
+    <div>
+      <Hero eyebrow="GST WORKSPACE" title="GST reconciliation workspace" sub="Tax-head liability comparisons, actual ledger utilisation and supplier ITC assessments, alongside every GST filing task." tag="GSTR-1 · GSTR-3B · GSTR-2B" tagSub="Inputs entered once, reports read them" />
+      <Pills items={GST_SUBS} value={sub} onChange={setSub} label="GST sections" />
+      {sub === 'gstr1' && <Gstr1Tab meta={meta} org={org} params={params} />}
+      {ph && (
+        <Panel title={ph[0]}>
+          <p style={{ margin: '0 0 8px', fontSize: 14 }}><b>{ph[1]}</b></p>
+          <p style={{ ...S.muted, margin: 0 }}>{ph[2]}</p>
+          {sub === 'reports' && <div style={{ marginTop: 12 }}><Btn kind="ghost" onClick={() => onGotoReport('gst13b')}>Open the GST reports in Reports →</Btn></div>}
+        </Panel>
+      )}
+      <div style={{ background: '#fff', border: '1px solid #E4E7EF', borderRadius: 12, marginBottom: 16 }}>
+        <button type="button" onClick={() => setInputsOpen(o => !o)} aria-expanded={inputsOpen} aria-controls="c2-gst-inputs"
+          style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'none', border: 'none', padding: '14px 18px', cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left' }}>
+          <span><b style={{ fontSize: 14, color: '#1A1D2E' }}>Monthly reporting inputs &amp; GST filing tasks</b><br /><span style={S.muted}>GST monthly liability &amp; settlement, vendor filing &amp; ITC assessment, and the GST filing tasks for the filters above</span></span>
+          <span style={{ color: '#6656D6', fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap' }}>{inputsOpen ? 'Hide ▴' : 'Show ▾'}</span>
+        </button>
+        {inputsOpen && <div id="c2-gst-inputs" style={{ padding: '0 18px 4px' }}><GstInputs meta={meta} org={org} ws={ws} demo={demo} params={params} stamp={stamp} onOpenTask={onOpenTask} onGotoReport={onGotoReport} /></div>}
+      </div>
+    </div>
+  );
+}
+
+/** The GST workspace's earlier content, unchanged: reconciliation inputs (GST, vendor), the GST filing tasks and the note */
+function GstInputs({ meta, org, ws, demo, params, stamp, onOpenTask, onGotoReport }) {
   const [dataset, setDataset] = useDataset(demo);
   const [recs, reload, err] = useRecon(['GST', 'VENDOR'], dataset, stamp);
   const [edit, setEdit] = useState(null);
   return (
     <div>
-      <Hero eyebrow="GST WORKSPACE" title="GST reconciliation workspace" sub="Tax-head liability comparisons, actual ledger utilisation and supplier ITC assessments, alongside every GST filing task." tag="GSTR-1 · GSTR-3B · GSTR-2B" tagSub="Inputs entered once, reports read them" />
       <DatasetPicker ws={ws} dataset={dataset} setDataset={setDataset} />
       {err && <Note tone="error">{err}</Note>}
       <InputCards types={['GST', 'VENDOR']} ws={ws} org={org} records={recs} canPrepare={meta.actor.rights.prepare} illustrative={dataset === 'illustrative'} onOpen={(type, id) => setEdit({ type, id })} onReports={() => onGotoReport('gst13b')} />
