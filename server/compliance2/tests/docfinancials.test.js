@@ -16,7 +16,7 @@ const GS = require('../lib/graphSim');
 const actor = { id: 'u', name: 'Tester' };
 
 // ── The options ───────────────────────────────────────────────────────────────
-test('options: five sections in the user\'s order; Financials and both supporting sub-categories have Q-1 … Q-4 & H-2, each standalone and consolidated', () => {
+test('options: five sections in the user\'s order; Financials has Q-1 … Q-4 & H-2 each standalone / consolidated; both supporting sub-categories have the four periods, where documents are added with a typed file name', () => {
   assert.deepEqual(DF.TREE.map(s => [s.no, s.label]), [[1, 'Financials'], [2, 'Tax Audit Report'], [3, 'ITR Acknowledgement and STI'], [4, '3CA & 3CD'], [5, 'Other Supporting Documents']]);
   const fin = DF.TREE[0];
   assert.deepEqual(fin.children.map(n => n.label), ['Q-1 Financials', 'Q-2 & H-1 Financials', 'Q-3 Financials', 'Q-4 & H-2 Financials']);
@@ -25,17 +25,26 @@ test('options: five sections in the user\'s order; Financials and both supportin
   assert.deepEqual(other.children.map(n => n.label), ['Documents Submitted to Auditor', 'Misc. Documents']);
   for (const sub of other.children) {
     assert.deepEqual(sub.children.map(n => n.label), fin.children.map(n => n.label), 'the four periods of point 1');
-    for (const p of sub.children) assert.equal(p.children.length, 2);
+    for (const p of sub.children) assert.ok(!p.children && p.titled, 'no standalone / consolidated: documents with a file name');
   }
-  assert.equal(DF.SLOTS.length, 8 + 3 + 16);
-  assert.ok(DF.isSlot('tax_audit') && DF.isSlot('financials.q2h1.consolidated') && DF.isSlot('other.misc.q4h2.standalone'));
+  assert.equal(DF.SLOTS.length, 8 + 3 + 8);
+  assert.ok(DF.isSlot('tax_audit') && DF.isSlot('financials.q2h1.consolidated') && DF.isSlot('other.misc.q4h2') && DF.isSlot('other.auditor.q1'));
   assert.ok(!DF.isSlot('financials') && !DF.isSlot('financials.q1') && !DF.isSlot('other.auditor') && !DF.isSlot('nope'));
-  assert.equal(DF.labelOf('other.auditor.q2h1.standalone'), 'Other Supporting Documents › Documents Submitted to Auditor › Q-2 & H-1 Financials › Standalone Financials');
+  assert.ok(!DF.isSlot('other.misc.q4h2.standalone') && !DF.isSlot('other.auditor.q1.consolidated'), 'the first version\'s options take no new uploads');
+  assert.equal(DF.labelOf('other.auditor.q2h1'), 'Other Supporting Documents › Documents Submitted to Auditor › Q-2 & H-1 Financials');
+  assert.equal(DF.labelOf('other.auditor.q2h1.standalone'), DF.labelOf('other.auditor.q2h1'), 'a first-version upload reads as its period');
   assert.equal(DF.tokenOf('financials.q4h2.consolidated'), 'Financials-Q4-H2-Consolidated');
-  assert.equal(DF.tokenOf('other.misc.q1.standalone'), 'MiscDocs-Q1-Standalone');
+  assert.equal(DF.tokenOf('other.misc.q1'), 'MiscDocs-Q1');
+  // the typed file name: asked only in Other Supporting Documents
+  assert.ok(DF.titled('other.misc.q3') && !DF.titled('financials.q1.standalone') && !DF.titled('tax_audit'));
+  assert.equal(DF.titleFor('other.misc.q3', '  Bank   balance\tconfirmation '), 'Bank balance confirmation');
+  assert.throws(() => DF.titleFor('other.misc.q3', ' x '), /Type the file name/);
+  assert.throws(() => DF.titleFor('other.auditor.q1', ''), /Type the file name/);
+  assert.throws(() => DF.titleFor('other.auditor.q1', 'a'.repeat(121)), /at most 120/);
+  assert.equal(DF.titleFor('financials.q1.standalone', 'ignored'), '', 'not asked elsewhere');
   assert.equal(DF.tokenOf('other'), 'Supporting');
   assert.equal(DF.kindOf('itr'), 'fs_itr');
-  assert.equal(DF.kindOf('other.auditor.q3.standalone'), 'fs_support');
+  assert.equal(DF.kindOf('other.auditor.q3'), 'fs_support');
   // years: the current one (14 Nov 2026 → FY 2026-27) back to FY 2015-16
   const fys = DF.fyList('2026-11-14');
   assert.equal(fys[0], '2026-27'); assert.equal(fys[fys.length - 1], '2015-16'); assert.equal(fys.length, 12);
@@ -73,6 +82,22 @@ test('uploads: same file twice in one option refused; withdrawal needs a reason 
   DF.add(doc, { fy: '2026-27', slot: 'financials.q1.standalone', file: file('F-a', 'a', 'FS Q1.pdf'), actor });
 });
 
+test('Other Supporting Documents: documents named as typed in the bundle; a first-version upload (standalone / consolidated) counted and bundled under its period', () => {
+  const doc = DF.EMPTY();
+  const file = (id, sha, name) => ({ id, sha256: sha.repeat(64).slice(0, 64), original_name: name, size: 10, mime: 'application/pdf', scan: { status: 'clean' } });
+  DF.add(doc, { fy: '2026-27', slot: 'other.misc.q3', file: file('F-1', '1', 'scan0001.pdf'), actor, title: 'Bank balance confirmation' });
+  DF.add(doc, { fy: '2026-27', slot: 'other.misc.q3', file: file('F-2', '2', 'scan0002.PDF'), actor, title: 'Bank balance confirmation' });
+  DF.add(doc, { fy: '2026-27', slot: 'other.misc.q3', file: file('F-3', '3', 'tb.xlsx'), actor, title: 'Trial balance.xlsx' });
+  doc.uploads.push({ id: 'FSU-old', fy: '2026-27', slot: 'other.misc.q3.standalone', file_id: 'F-4', original_name: 'old upload.pdf', sha256: '4'.repeat(64), by: 'Tester', at: '2026-12-12T05:00:00Z', status: 'active' });
+  assert.throws(() => DF.add(doc, { fy: '2026-27', slot: 'other.misc.q3', file: file('F-5', '4', 'again.pdf'), actor, title: 'Again' }), /already uploaded here \(old upload.pdf/, 'the same file as a first-version upload of that period');
+  assert.deepEqual(DF.counts(doc, '2026-27'), { all: 4, other: 4, 'other.misc': 4, 'other.misc.q3': 4 });
+  assert.deepEqual(DF.bundle(doc, '2026-27', 'other.misc').map(x => x.path), [
+    '07_Other_Supporting_Documents/02_Misc_Documents/03_Q-3/Bank balance confirmation.pdf', '07_Other_Supporting_Documents/02_Misc_Documents/03_Q-3/Bank balance confirmation (2).PDF',
+    '07_Other_Supporting_Documents/02_Misc_Documents/03_Q-3/Trial balance.xlsx', '07_Other_Supporting_Documents/02_Misc_Documents/03_Q-3/old upload.pdf']);
+  assert.equal(DF.bundle(doc, '2026-27', 'other.misc.q3').length, 4);
+  assert.equal(DF.nameIn({ title: 'Lease deed / Pune: 2026', original_name: 'x.pdf' }), 'Lease deed _ Pune_ 2026.pdf', 'characters a file name cannot hold are replaced');
+});
+
 test('OneDrive: FY / 01_Financials / 03 … 07 after the planned 01_Standalone and 02_Consolidated, with a clear unique file name', () => {
   const org = ORG.EMPTY();
   const e = ORG.upsert(org, 'entity', { legal_name: 'Synthetic Statements Limited', short_code: 'SYNFS', type: 'PUBLIC', pan: 'ZZZFS7701K', listed: false }, { actor }).record;
@@ -85,8 +110,11 @@ test('OneDrive: FY / 01_Financials / 03 … 07 after the planned 01_Standalone a
   assert.equal(path(route('tax_audit', 'TAR.pdf', '2025-26')), 'FY 2025-26 / 01_Financials / 04_Tax_Audit_Report');
   assert.equal(path(route('itr')), 'FY 2026-27 / 01_Financials / 05_ITR_Acknowledgement_and_STI');
   assert.equal(path(route('form_3ca_3cd')), 'FY 2026-27 / 01_Financials / 06_Form_3CA_and_3CD');
-  assert.equal(path(route('other.auditor.q4h2.consolidated')), 'FY 2026-27 / 01_Financials / 07_Other_Supporting_Documents / 01_Documents_Submitted_to_Auditor / 04_Q-4_and_H-2 / 02_Consolidated');
-  assert.equal(path(route('other.misc.q3.standalone')), 'FY 2026-27 / 01_Financials / 07_Other_Supporting_Documents / 02_Misc_Documents / 03_Q-3 / 01_Standalone');
+  assert.equal(path(route('other.auditor.q4h2')), 'FY 2026-27 / 01_Financials / 07_Other_Supporting_Documents / 01_Documents_Submitted_to_Auditor / 04_Q-4_and_H-2');
+  assert.equal(path(route('other.misc.q3')), 'FY 2026-27 / 01_Financials / 07_Other_Supporting_Documents / 02_Misc_Documents / 03_Q-3');
+  assert.equal(path(route('other.misc.q3.standalone')), path(route('other.misc.q3')), 'a first-version upload goes to its period');
+  const named = FO.routeFile({ file: { id: 'F-00000000000def456', original_name: 'scan0001.pdf' }, link: { module: 'fs_doc', id: 'FSU-2' }, record: { id: 'FSU-2', fy: '2026-27', slot: 'other.auditor.q1', title: 'Debtors confirmation' }, entity: e, org });
+  assert.equal(named.file_name, 'SYNFS_FY2026-27_AuditorDocs-Q1_Debtors-confirmation_def456.pdf', 'the typed file name, not the scanner\'s');
   // keys never clash with the planned folders
   const planned = new Set(FO.plan(org, { fys: ['2026-27'] }).nodes.map(n => n.key));
   for (const n of route('financials.q1.standalone').path.slice(2)) assert.ok(!planned.has(n.key), n.key);
@@ -138,13 +166,21 @@ test.describe('routes', () => {
     ok(await up('1', { ...base, slot: 'tax_audit' }, pdf('tax audit report'), 'Tax Audit Report.pdf'));
     ok(await up('ini', { ...base, slot: 'itr' }, pdf('itr ack'), 'ITR-V.pdf'));
     ok(await up('ini', { ...base, slot: 'itr' }, Buffer.from('Head,Amount\nIncome from business,100\n'), 'STI computation.csv'));
-    const misc = ok(await up('ini', { ...base, slot: 'other.misc.q3.standalone' }, pdf('misc'), 'Confirmation.pdf')).upload;
+    // Other Supporting Documents: a typed file name is needed; the first version's standalone / consolidated options are gone
+    assert.match((await up('ini', { ...base, slot: 'other.misc.q3' }, pdf('misc'), 'Confirmation.pdf')).body.error, /Type the file name/);
+    assert.match((await up('ini', { ...base, slot: 'other.misc.q3', title: ' ' }, pdf('misc'), 'Confirmation.pdf')).body.error, /Type the file name/);
+    assert.match((await up('ini', { ...base, slot: 'other.misc.q3.standalone', title: 'Bank confirmation' }, pdf('misc'), 'Confirmation.pdf')).body.error, /Choose where the file goes/);
+    const misc = ok(await up('ini', { ...base, slot: 'other.misc.q3', title: 'Bank confirmation' }, pdf('misc'), 'Confirmation.pdf')).upload;
+    assert.equal(misc.title, 'Bank confirmation');
+    const aud = ok(await up('ini', { ...base, slot: 'other.auditor.q1', title: 'Debtors confirmation – Q1' }, pdf('debtors'), 'scan0001.pdf')).upload;
+    assert.equal(aud.slot_label, 'Other Supporting Documents › Documents Submitted to Auditor › Q-1 Financials');
     ok(await up('ini', { entity_id: E.id, fy: '2025-26', slot: 'form_3ca_3cd' }, pdf('3cd last year'), '3CD.pdf'));
     ok(await up('ini', { entity_id: F.id, fy: '2026-27', slot: 'tax_audit' }, pdf('other company'), 'Other TAR.pdf'));
 
     let v = ok(await call('c', 'GET', `/docmgmt/fs?entity_id=${E.id}&fy=2026-27`));
-    assert.equal(v.uploads.length, 6, 'this company and year only');
-    assert.deepEqual([v.counts.all, v.counts.financials, v.counts.itr, v.counts.other, v.counts['other.misc'], v.counts.form_3ca_3cd], [6, 2, 2, 1, 1, undefined]);
+    assert.equal(v.uploads.length, 7, 'this company and year only');
+    assert.deepEqual([v.counts.all, v.counts.financials, v.counts.itr, v.counts.other, v.counts['other.misc'], v.counts['other.auditor.q1'], v.counts.form_3ca_3cd], [7, 2, 2, 2, 1, 1, undefined]);
+    assert.equal(v.uploads.find(u => u.id === aud.id).title, 'Debtors confirmation – Q1');
     assert.equal(v.onedrive.ready, true);
 
     // copied into the company's folder, in its option's folder
@@ -154,21 +190,22 @@ test.describe('routes', () => {
     assert.match(v.uploads.find(u => u.id === q1c.id).onedrive.path, /01_Q-1 \/ 02_Consolidated \/ SYNFS_FY2026-27_Financials-Q1-Consolidated_Q1-Consolidated-FS_[0-9a-f]{6}\.pdf$/, 'the same content in its own option\'s folder too');
     const items = Object.values(sim.state().items);
     assert.ok(items.some(i => i.name === '04_Tax_Audit_Report'), 'tax audit folder made');
-    assert.ok(items.some(i => /^SYNFS_FY2026-27_MiscDocs-Q3-Standalone_Confirmation_/.test(i.name)), 'supporting document copied');
+    assert.ok(items.some(i => /^SYNFS_FY2026-27_MiscDocs-Q3_Bank-confirmation_[0-9a-f]{6}\.pdf$/.test(i.name)), 'supporting document copied under its typed name');
+    assert.match(v.uploads.find(u => u.id === aud.id).onedrive.path, /07_Other_Supporting_Documents \/ 01_Documents_Submitted_to_Auditor \/ 01_Q-1 \/ SYNFS_FY2026-27_AuditorDocs-Q1_Debtors-confirmation-–-Q1_[0-9a-f]{6}\.pdf$/);
     // listed under All documents too, with its folder
     const idx = ok(await call('c', 'GET', '/documents-index'));
     const row = idx.rows.find(r => r.name === 'Confirmation.pdf');
     assert.equal(row.category, 'Financial Statements');
-    assert.equal(row.linked, 'Financial Statements · Other Supporting Documents › Misc. Documents › Q-3 Financials › Standalone Financials');
+    assert.equal(row.linked, 'Financial Statements · Other Supporting Documents › Misc. Documents › Q-3 Financials · "Bank confirmation"');
     assert.equal(row.type, 'Supporting document (financial statements)');
 
     // withdrawn: reason needed, uploaders only, kept and greyed, out of the bundle
     assert.equal((await call('c', 'POST', `/docmgmt/fs/${misc.id}/withdraw`, { entity_id: E.id, reason: 'Wrong file' })).status, 403);
     assert.equal((await call('ini', 'POST', `/docmgmt/fs/${misc.id}/withdraw`, { entity_id: E.id, reason: 'no' })).status, 400);
     const w = ok(await call('ini', 'POST', `/docmgmt/fs/${misc.id}/withdraw`, { entity_id: E.id, reason: 'Wrong confirmation uploaded' }));
-    assert.equal(w.upload.status, 'withdrawn'); assert.equal(w.counts.other, undefined);
+    assert.equal(w.upload.status, 'withdrawn'); assert.equal(w.counts['other.misc'], undefined); assert.equal(w.counts.other, 1);
     v = ok(await call('c', 'GET', `/docmgmt/fs?entity_id=${E.id}&fy=2026-27`));
-    assert.equal(v.uploads.length, 6, 'still listed');
+    assert.equal(v.uploads.length, 7, 'still listed');
     assert.equal(v.uploads.find(u => u.id === misc.id).withdrawn.reason, 'Wrong confirmation uploaded');
     assert.match(ok(await call('c', 'GET', '/documents-index')).rows.find(r => r.name === 'Confirmation.pdf').linked, /\(withdrawn\)$/);
 
@@ -180,18 +217,32 @@ test.describe('routes', () => {
     const names = entries.map(x => x.name);
     const R = 'SYNFS_FY2026-27_Financial_Statements';
     assert.deepEqual(names, [`${R}/03_Quarterly_Financials/01_Q-1/01_Standalone/Q1 Standalone FS.pdf`, `${R}/03_Quarterly_Financials/01_Q-1/02_Consolidated/Q1 Consolidated FS.pdf`,
-      `${R}/04_Tax_Audit_Report/Tax Audit Report.pdf`, `${R}/05_ITR_Acknowledgement_and_STI/ITR-V.pdf`, `${R}/05_ITR_Acknowledgement_and_STI/STI computation.csv`, `${R}/00_Index.csv`]);
+      `${R}/04_Tax_Audit_Report/Tax Audit Report.pdf`, `${R}/05_ITR_Acknowledgement_and_STI/ITR-V.pdf`, `${R}/05_ITR_Acknowledgement_and_STI/STI computation.csv`,
+      `${R}/07_Other_Supporting_Documents/01_Documents_Submitted_to_Auditor/01_Q-1/Debtors confirmation – Q1.pdf`, `${R}/00_Index.csv`]);
     assert.equal(entries[2].data.toString(), '%PDF-1.4 synthetic tax audit report', 'the original bytes');
-    const index = entries[5].data.toString('utf8');
-    assert.match(index, /SYNFS — Synthetic Statements Limited/); assert.match(index, /Files,5/); assert.ok(!/Confirmation/.test(index), 'withdrawn file not in the bundle');
+    assert.equal(entries[5].data.toString(), '%PDF-1.4 synthetic debtors', 'named as typed, the uploaded bytes');
+    const index = entries[6].data.toString('utf8');
+    assert.match(index, /SYNFS — Synthetic Statements Limited/); assert.match(index, /Files,6/); assert.ok(!/Confirmation\.pdf|Bank confirmation/.test(index), 'withdrawn file not in the bundle');
+    assert.match(index, /Debtors confirmation – Q1,.*scan0001\.pdf/, 'the index shows the typed name and the uploaded file\'s name');
     const fin = H.unzip((await call('c', 'GET', `/docmgmt/fs/bundle?entity_id=${E.id}&fy=2026-27&scope=financials`)).raw).map(x => x.name);
     assert.equal(fin.length, 3);
     const one = await call('c', 'GET', `/docmgmt/fs/bundle?entity_id=${E.id}&fy=2026-27&scope=financials.q1.consolidated`);
     assert.match(one.headers.get('content-disposition'), /Financial_Statements_Financials-Q1-Consolidated\.zip/);
     assert.deepEqual(H.unzip(one.raw).map(x => x.name), [`${R}/03_Quarterly_Financials/01_Q-1/02_Consolidated/Q1 Consolidated FS.pdf`, `${R}/00_Index.csv`]);
-    assert.match((await call('c', 'GET', `/docmgmt/fs/bundle?entity_id=${E.id}&fy=2026-27&scope=other`)).body.error, /Nothing is uploaded under Other Supporting Documents/);
+    assert.match((await call('c', 'GET', `/docmgmt/fs/bundle?entity_id=${E.id}&fy=2026-27&scope=other.misc`)).body.error, /Nothing is uploaded under Other Supporting Documents › Misc\. Documents/);
+    assert.deepEqual(H.unzip((await call('c', 'GET', `/docmgmt/fs/bundle?entity_id=${E.id}&fy=2026-27&scope=other`)).raw).map(x => x.name).length, 2, 'Other Supporting Documents: the auditor document + index');
     assert.equal((await call('c', 'GET', `/docmgmt/fs/bundle?entity_id=${E.id}&fy=2026-27&scope=bogus`)).status, 400);
     assert.equal(H.unzip((await call('c', 'GET', `/docmgmt/fs/bundle?entity_id=${E.id}&fy=2025-26`)).raw).length, 2, 'last year: 3CD + index');
+
+    // a file uploaded under the first version's standalone / consolidated option of Other Supporting Documents shows under its period
+    const store = require('../lib/store');
+    await store.transaction(async t => {
+      const d = await t.get(DF.KEY('live', E.id), DF.EMPTY());
+      d.uploads.push({ id: 'FSU-first', fy: '2024-25', slot: 'other.auditor.q1.standalone', file_id: 'F-none', original_name: 'first version.pdf', size: 1, sha256: 'a'.repeat(64), by: 'Tester', at: '2026-12-12T05:00:00Z', status: 'active' });
+      t.set(DF.KEY('live', E.id), d);
+    });
+    const old = ok(await call('c', 'GET', `/docmgmt/fs?entity_id=${E.id}&fy=2024-25`));
+    assert.deepEqual([old.uploads[0].slot, old.counts['other.auditor.q1'], old.uploads[0].slot_label], ['other.auditor.q1', 1, 'Other Supporting Documents › Documents Submitted to Auditor › Q-1 Financials']);
 
     // a user limited to the other company sees nothing of this one; the demo space is apart; nothing is deleted; audited
     ok(await call('1', 'PUT', '/settings/access', { user_id: 's', entities: [F.id] }));

@@ -362,11 +362,12 @@ function routeFile({ file, link, record, entity, org }) {
     // Documents Management → Financial Statements: FY / 01_Financials / <section> / … / <slot> (lib/docFinancials.js)
     // (a folder's key is its parent's key + one step — provision.js finds the parent from the key)
     const x = record;
-    if (!U.validFy(x.fy) || !DF.isSlot(x.slot)) return { unrouted: 'The upload has no financial year or upload option' };
+    if (!U.validFy(x.fy) || !DF.isSlot(DF.legacy(x.slot))) return { unrouted: 'The upload has no financial year or upload option' };
     const C = yearCat(x.fy, 'financials');
     let parent = C;
     for (const n of DF.chain(x.slot)) parent = add(`${parent}|DM:${n.id.split('.').pop()}`, parent, n.folder);
-    const base = String(file.original_name || 'file').replace(/\.[A-Za-z0-9]{1,6}$/, '').slice(0, 60);
+    // Other Supporting Documents: the file name typed by the user; elsewhere the uploaded file's own name
+    const base = (x.title || String(file.original_name || 'file').replace(/\.[A-Za-z0-9]{1,6}$/, '')).slice(0, 60);
     return { path, fy: x.fy, category: 'Financial Statements', file_name: nameOf([sc, `FY${x.fy}`, DF.tokenOf(x.slot), base, String(file.id).slice(-6)], ext) };
   }
   return { unrouted: `The folder structure has no place for ${MODULE_LABEL[link.module] || link.module} files` };

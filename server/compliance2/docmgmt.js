@@ -84,7 +84,8 @@ function mount(router, h) {
     const { files } = await S.load(store, sp, ['files']);
     const od = await h.oneDrive(sp);
     const byId = new Map(files.files.map(f => [f.id, f]));
-    const uploads = doc.uploads.filter(u => u.fy === fy).map(u => ({ ...u, slot_label: DF.labelOf(u.slot), onedrive: placeOf(byId.get(u.file_id), od) }))
+    // a first-version Other Supporting Documents option is shown under its period (DF.legacy)
+    const uploads = doc.uploads.filter(u => u.fy === fy).map(u => ({ ...u, slot: DF.legacy(u.slot), slot_label: DF.labelOf(u.slot), onedrive: placeOf(byId.get(u.file_id), od) }))
       .sort((a, b) => String(b.at).localeCompare(String(a.at)));
     res.json({ entity: { id: e.id, short_code: e.short_code, legal_name: e.legal_name }, fy, uploads, counts: DF.counts(doc, fy), onedrive: od });
   }));
@@ -96,18 +97,19 @@ function mount(router, h) {
     const e = await companyOf(store, req, b.entity_id);
     const fy = yearOf(req, b.fy);
     const slot = DF.checkSlot(b.slot);
+    const title = DF.titleFor(slot, b.title);                          // Other Supporting Documents: the typed file name (required)
     const prepared = await DOC.prepare(sp, req.file, { maxMb: h.maxMb(settings) });
     const out = await store.transaction(async t => {
       const { files } = await S.load(t, sp, ['files']);
       const doc = await t.get(DF.KEY(sp, e.id), DF.EMPTY());
       // each upload is a file record of its own (copied into its own option's folder), even when the same content is stored already
       const f = AT.add(files, { prepared, entity_id: e.id, kind: DF.kindOf(slot), actor, sample: sp === 'demo', separate: true });
-      const u = DF.add(doc, { fy, slot, file: f, actor });
+      const u = DF.add(doc, { fy, slot, file: f, actor, title });
       AT.addLink(f, { module: 'fs_doc', id: u.id });
       S.set(t, sp, 'files', files);
       t.set(DF.KEY(sp, e.id), doc);
       await audit(t, req, { action: 'docmgmt_fs_uploaded', object_type: 'fs_doc', object_id: u.id, entity_id: e.id,
-        summary: `Financial Statements FY ${fy} › ${DF.labelOf(slot)}: "${prepared.original_name}" (sha256 ${prepared.sha.slice(0, 12)}…, scan ${prepared.scan.status})` });
+        summary: `Financial Statements FY ${fy} › ${DF.labelOf(slot)}: ${title ? `"${title}" — file ` : ''}"${prepared.original_name}" (sha256 ${prepared.sha.slice(0, 12)}…, scan ${prepared.scan.status})` });
       return { u, f, counts: DF.counts(doc, fy) };
     });
     h.autoCopyFiles(sp, [out.f.id]);                                    // copied to the company's OneDrive folder (live: when copying is on)
@@ -158,7 +160,7 @@ function mount(router, h) {
         if (buf) await put(z.entry(`${root}/${x.path}`, buf));
         rows.push({ u, path: buf ? x.path : u.scan === 'infected' ? '(left out: failed the malware scan)' : '(missing from storage — restore it from the backup)' });
       }
-      const cols = [['Upload option', r => DF.labelOf(r.u.slot)], ['File in this bundle', r => r.path], ['Original file name', r => r.u.original_name], ['Uploaded by', r => r.u.by], ['Uploaded at', r => r.u.at],
+      const cols = [['Upload option', r => DF.labelOf(r.u.slot)], ['File name (as typed)', r => r.u.title || ''], ['File in this bundle', r => r.path], ['Original file name', r => r.u.original_name], ['Uploaded by', r => r.u.by], ['Uploaded at', r => r.u.at],
         ['Bytes', r => r.u.size], ['SHA-256', r => r.u.sha256], ['Malware scan', r => r.u.scan]].map(([label, get]) => ({ label, get }));
       const context = { Company: `${e.short_code} — ${e.legal_name}`, 'Financial year': `FY ${fy}`, Bundle: what, Files: rows.filter(r => !/^\(/.test(r.path)).length, Downloaded: `${U.todayIST()} by ${req.c2.actor.name}` };
       await put(z.entry(`${root}/00_Index.csv`, EXP.csv(cols, rows, context)));

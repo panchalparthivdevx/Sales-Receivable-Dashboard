@@ -18,7 +18,8 @@ const PLACE = {
 const kb = n => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round((n || 0) / 1024))} KB`);
 const PERIOD = /\.(q1|q2h1|q3|q4h2)$/;
 /** What a drop-down / button says: "Upload Q-1 Financials", "Upload Standalone Financials", "Upload Tax Audit Report" */
-const headOf = n => (n.children && PERIOD.test(n.id) ? `Upload ${n.label}` : n.label);
+const headOf = n => (PERIOD.test(n.id) ? `Upload ${n.label}` : n.label);
+const ACCEPT = '.pdf,.xlsx,.xls,.docx,.csv,.txt,.json,.png,.jpg,.jpeg,.zip';
 
 export default function DocFinancials({ cat, stamp, onChange }) {
   const [m, setM] = useState(null);
@@ -126,7 +127,7 @@ function Section({ node, depth, open, toggle, data, m, sel, onUploaded, onDone, 
   const body = !isOpen ? null : (
     <div id={id} style={{ padding: depth === 0 ? '0 14px 14px' : '8px 0 4px 14px' }}>
       {node.children
-        ? node.children.map(c => (c.children
+        ? node.children.map(c => (c.children || c.titled          // a period of Other Supporting Documents is a drop-down too
           ? <div key={c.id} style={{ border: '1px solid #EEF0F6', borderRadius: 9, marginTop: 8 }}><Section node={c} depth={depth + 1} open={open} toggle={toggle} data={data} m={m} sel={sel} onUploaded={onUploaded} onDone={onDone} setErr={setErr} /></div>
           : <Slot key={c.id} node={c} data={data} m={m} sel={sel} onUploaded={onUploaded} onDone={onDone} setErr={setErr} />))
         : <Slot node={node} data={data} m={m} sel={sel} onUploaded={onUploaded} onDone={onDone} setErr={setErr} />}
@@ -136,12 +137,36 @@ function Section({ node, depth, open, toggle, data, m, sel, onUploaded, onDone, 
   return <section aria-label={`${node.no}. ${node.label}`} style={{ background: '#fff', border: '1px solid #E4E7EF', borderRadius: 12, marginBottom: 10 }}>{head}{body}</section>;
 }
 
-/** One upload option: its button (several files at once) and the files uploaded there */
+/**
+ * One upload option: its button (several files at once) and the files uploaded there. In Other Supporting Documents (node.titled) it
+ * is "+ Add Document" instead: type the file name, choose the document, upload — one document at a time.
+ */
 function Slot({ node, data, m, sel, onUploaded, onDone, setErr }) {
   const input = useRef(null);
   const [busy, setBusy] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [title, setTitle] = useState('');
+  const [doc, setDoc] = useState(null);
+  const [formErr, setFormErr] = useState('');
   const files = data.uploads.filter(u => u.slot === node.id);
   const label = `Upload ${node.label}`;
+  const progress = p => setBusy(`Uploading — ${p.total ? Math.round((p.loaded / p.total) * 100) : 0}%`);
+  const closeForm = () => { setAdding(false); setTitle(''); setDoc(null); setFormErr(''); };
+  const addDocument = async e => {
+    e.preventDefault();
+    setFormErr(''); setErr('');
+    const t = title.replace(/\s+/g, ' ').trim();
+    if (t.length < 2) { setFormErr('Type the file name (at least 2 characters).'); return; }
+    if (!doc) { setFormErr('Choose the document to upload.'); return; }
+    if (doc.size > m.max_upload_mb * 1024 * 1024) { setFormErr(`${doc.name} is larger than ${m.max_upload_mb} MB — not uploaded.`); return; }
+    const form = new FormData();
+    form.append('entity_id', sel.entity_id); form.append('fy', sel.fy); form.append('slot', node.id); form.append('title', t); form.append('file', doc);
+    try {
+      await api.fsUpload(form, progress);
+      setBusy(''); closeForm();
+      onUploaded(`"${t}" added to ${node.label}${data.onedrive.ready ? ' — being copied to OneDrive' : ''}.`);
+    } catch (x) { setBusy(''); setFormErr(errMsg(x)); }
+  };
   const pick = async e => {
     const list = [...(e.target.files || [])];
     e.target.value = '';
@@ -165,33 +190,52 @@ function Slot({ node, data, m, sel, onUploaded, onDone, setErr }) {
     if (okCount) onUploaded(`${okCount} file${okCount === 1 ? '' : 's'} uploaded to ${node.label}${data.onedrive.ready ? ' — being copied to OneDrive' : ''}.`);
   };
   const withdraw = async u => {
-    const reason = window.prompt(`Why is "${u.original_name}" withdrawn? (it is kept and stays listed, greyed; it is left out of the download bundles)`);
+    const name = u.title || u.original_name;
+    const reason = window.prompt(`Why is "${name}" withdrawn? (it is kept and stays listed, greyed; it is left out of the download bundles)`);
     if (!reason) return;
-    try { await api.fsWithdraw(u.id, { entity_id: sel.entity_id, reason }); onDone(`"${u.original_name}" withdrawn.`, true); } catch (x) { setErr(errMsg(x)); }
+    try { await api.fsWithdraw(u.id, { entity_id: sel.entity_id, reason }); onDone(`"${name}" withdrawn.`, true); } catch (x) { setErr(errMsg(x)); }
   };
+  const addForm = (
+    <form onSubmit={addDocument} aria-label={`Add document: ${node.label}`} style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end', width: '100%', background: '#FAFAFD', border: '1px solid #EEF0F6', borderRadius: 9, padding: 12 }}>
+      <label style={{ flex: '1 1 260px', minWidth: 0 }}><span style={S.label}>File name *</span>
+        <input autoFocus aria-label="File name" value={title} maxLength={120} onChange={e => setTitle(e.target.value)} placeholder="e.g. Bank balance confirmation – HDFC" style={S.input} /></label>
+      <label style={{ flex: '1 1 260px', minWidth: 0 }}><span style={S.label}>Document *</span>
+        <input type="file" aria-label="Document to upload" accept={ACCEPT} onChange={e => setDoc((e.target.files && e.target.files[0]) || null)} style={{ ...S.input, padding: '0.3rem 0.4rem' }} /></label>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <Btn kind="primary" type="submit" disabled={!!busy}>{busy || '⬆ Upload'}</Btn>
+        <Btn kind="ghost" type="button" disabled={!!busy} onClick={closeForm}>Cancel</Btn>
+      </div>
+      {formErr && <div role="alert" style={{ width: '100%', color: C.red, fontSize: 12 }}>{formErr}</div>}
+      <div style={{ width: '100%', ...S.small }}>PDF, Excel, Word, CSV, images or ZIP · up to {m.max_upload_mb} MB. The file is saved under the name you type (in OneDrive and in the download ZIP).</div>
+    </form>
+  );
   return (
     <div style={{ borderTop: '1px solid #EEF0F6', padding: '10px 2px 6px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-        {m.can_upload
-          ? <>
-            <input ref={input} type="file" multiple hidden onChange={pick} aria-label={`Choose files: ${label}`} accept=".pdf,.xlsx,.xls,.docx,.csv,.txt,.json,.png,.jpg,.jpeg,.zip" />
-            <Btn kind="soft" disabled={!!busy} onClick={() => input.current && input.current.click()}>{busy || `⬆ ${label}`}</Btn>
-            <span style={S.small}>PDF, Excel, Word, CSV, images or ZIP · up to {m.max_upload_mb} MB each · several files at once</span>
-          </>
-          : <b style={{ fontSize: 13, color: '#485570' }}>{node.label}</b>}
+        {node.titled
+          ? (m.can_upload
+            ? (adding ? addForm : <><Btn kind="soft" onClick={() => setAdding(true)}>+ Add Document</Btn><span style={S.small}>Type the file name, then choose the document to upload</span></>)
+            : !files.length && <span style={S.muted}>No document added yet.</span>)
+          : m.can_upload
+            ? <>
+              <input ref={input} type="file" multiple hidden onChange={pick} aria-label={`Choose files: ${label}`} accept={ACCEPT} />
+              <Btn kind="soft" disabled={!!busy} onClick={() => input.current && input.current.click()}>{busy || `⬆ ${label}`}</Btn>
+              <span style={S.small}>PDF, Excel, Word, CSV, images or ZIP · up to {m.max_upload_mb} MB each · several files at once</span>
+            </>
+            : <b style={{ fontSize: 13, color: '#485570' }}>{node.label}</b>}
       </div>
       {files.length > 0 && (
         <div className="c2-scroll" style={{ overflow: 'auto', marginTop: 8 }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, color: '#485570' }}>
-            <thead><tr>{['File', 'Uploaded', 'OneDrive', ''].map(h => <th key={h} scope="col" style={th}>{h}</th>)}</tr></thead>
+            <thead><tr>{[node.titled ? 'Document' : 'File', 'Uploaded', 'OneDrive', ''].map(h => <th key={h} scope="col" style={th}>{h}</th>)}</tr></thead>
             <tbody>
               {files.map(u => {
                 const [pl, tone] = PLACE[u.onedrive.status] || [u.onedrive.status, 'grey'];
                 const off = u.status !== 'active';
                 return (
                   <tr key={u.id} style={{ opacity: off ? 0.55 : 1 }}>
-                    <td style={{ ...td, minWidth: 220 }}><b style={{ textDecoration: off ? 'line-through' : 'none' }}>{u.original_name}</b>{off && <Badge tone="grey">withdrawn</Badge>}
-                      <small style={{ display: 'block', color: C.muted }}>{kb(u.size)}{off ? ` · withdrawn by ${u.withdrawn.by} on ${dt(u.withdrawn.at)}: ${u.withdrawn.reason}` : ''}</small></td>
+                    <td style={{ ...td, minWidth: 220 }}><b style={{ textDecoration: off ? 'line-through' : 'none' }}>{u.title || u.original_name}</b>{off && <Badge tone="grey">withdrawn</Badge>}
+                      <small style={{ display: 'block', color: C.muted }}>{u.title ? `${u.original_name} · ` : ''}{kb(u.size)}{off ? ` · withdrawn by ${u.withdrawn.by} on ${dt(u.withdrawn.at)}: ${u.withdrawn.reason}` : ''}</small></td>
                     <td style={{ ...td, whiteSpace: 'nowrap' }}>{u.by}<small style={{ display: 'block', color: C.muted }}>{dtm(u.at)}</small></td>
                     <td style={td}><Badge tone={tone} title={u.onedrive.reason || u.onedrive.path || ''}>{pl}</Badge>
                       {u.onedrive.web_url && <a href={u.onedrive.web_url} target="_blank" rel="noopener noreferrer" style={{ display: 'block', fontSize: 12, marginTop: 3 }}>Open in OneDrive ↗</a>}

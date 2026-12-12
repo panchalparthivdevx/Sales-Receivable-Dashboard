@@ -1224,7 +1224,7 @@ function recordLookup(sp) {
       const key = DF.KEY(sp, entityId);
       if (!cache.has(key)) cache.set(key, await store.read(key, DF.EMPTY()));
       const u = cache.get(key).uploads.find(x => x.id === id);
-      return u && { record: u, label: `Financial Statements · ${DF.labelOf(u.slot)}${u.status === 'withdrawn' ? ' (withdrawn)' : ''}`, period: `FY ${u.fy}` };
+      return u && { record: u, label: `Financial Statements · ${DF.labelOf(u.slot)}${u.title ? ` · "${u.title}"` : ''}${u.status === 'withdrawn' ? ' (withdrawn)' : ''}`, period: `FY ${u.fy}` };
     }
     return null;
   };
