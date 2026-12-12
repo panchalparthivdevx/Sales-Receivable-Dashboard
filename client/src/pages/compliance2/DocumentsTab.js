@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, errMsg, openFile, openDocument } from './api';
 import { S, C, Btn, Note, Empty, dt, dtm } from './ui';
 import { Hero, Panel, Notice, Stats, Toolbar, Badge, downloadCsv } from './ui2';
+import DocFinancials from './DocFinancials';
 
 // Documents — the index of every document in the module (server: index.js documentsIndex): task documents (returns, acknowledgements,
 // challans, workings … attached to compliance tasks) and evidence files (registration certificates and letters, TDS challans from
@@ -19,6 +20,7 @@ const kb = n => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1
 // below, unchanged) and the categories (Financial Statements, GST, TDS, Payroll, Banking, Insurance, Agreements, Loans, Letters, Audit,
 // plus categories added by master / admin users; server/compliance2/docmgmt.js). What each category holds is built one category at a
 // time; until then a category shows that it is ready and where its documents will go (the company's OneDrive folder).
+// Built so far: 1. Financial Statements (DocFinancials.js, 12 Dec 2026).
 const readView = () => { try { return sessionStorage.getItem('c2_docmgmt_view') || 'all'; } catch (_) { return 'all'; } };
 
 export default function DocumentsTab({ meta, stamp }) {
@@ -44,7 +46,7 @@ export default function DocumentsTab({ meta, stamp }) {
         <CategoryNav cats={cats} err={catErr} view={cat ? view : 'all'} setView={setView} total={d ? d.rows.length : null} canAdd={canAdd}
           onAdded={r => { setCats(r.categories); setView(r.category.id); }} />
         <div style={{ minWidth: 0 }}>
-          {cat ? <CategoryPage cat={cat} d={d} /> : <DocumentsIndex meta={meta} d={d} loadErr={loadErr} load={load} />}
+          {cat ? (cat.id === 'financial_statements' ? <DocFinancials cat={cat} stamp={stamp} onChange={load} /> : <CategoryPage cat={cat} d={d} />) : <DocumentsIndex meta={meta} d={d} loadErr={loadErr} load={load} />}
         </div>
       </div>
     </div>

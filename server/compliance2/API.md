@@ -197,6 +197,18 @@ The tab formerly called "Documents": a left side bar with "All documents" (the i
 | GET `/docmgmt/categories` | view | `{ categories: [{ id, no, name, builtin, by?, at? }], can_add }`. |
 | POST `/docmgmt/categories` | master or admin | `{ name }` — 2–60 letters, digits, spaces, & ( ) - . , '; a name already used (any case, built-in too) = 409. Never deleted. Audited `docmgmt_category_added`. Store `<sp>_docmgmt`. |
 
+### 1. Financial Statements (lib/docFinancials.js, 12 Dec 2026)
+
+For one company and one financial year (FY 2015-16 to the current year), files go into upload options ("slots"): `financials.<q1|q2h1|q3|q4h2>.<standalone|consolidated>`, `tax_audit`, `itr`, `form_3ca_3cd`, `other.<auditor|misc>.<q1|q2h1|q3|q4h2>.<standalone|consolidated>` (27 slots; any number of files each). A file goes through the evidence pipeline (`DOC.prepare`: type check, malware scan, SHA-256, encrypted vault) and gets a file record of its own in `<sp>_files` (kind `fs_*`, link `{ module: 'fs_doc', id }`, `AT.add(..., { separate: true })` — bytes still stored once), so it is listed under All documents and copied to OneDrive: `<Company> / FY / 01_Financials / 03_Quarterly_Financials / 02_Q-2_and_H-1 / 01_Standalone`, `04_Tax_Audit_Report`, `05_ITR_Acknowledgement_and_STI`, `06_Form_3CA_and_3CD`, `07_Other_Supporting_Documents / 01_Documents_Submitted_to_Auditor | 02_Misc_Documents / <period> / <basis>` (`FO.routeFile`, keys `…|C:financials|DM:<step>|DM:<step>`). File name `<SC>_FY<fy>_<token>_<original>_<last 6 of file id>.<ext>`. Store `<sp>_docfs_<entity id>` = `{ uploads: [{ id, fy, slot, file_id, original_name, size, mime, sha256, scan, by, by_id, at, status, withdrawn? }] }`.
+
+| Route | Right | Notes |
+|---|---|---|
+| GET `/docmgmt/fs/meta` | view | `{ companies (visible), fys, tree, can_upload, max_upload_mb }`. |
+| GET `/docmgmt/fs?entity_id&fy` | view (company in scope) | `{ entity, fy, uploads (+ slot_label, onedrive { status, web_url, path, reason }), counts { all, <node id>: n }, onedrive }` — counts are active uploads, a node counting everything below it. |
+| POST `/docmgmt/fs/upload` | prepare, file or master (not auditors) | multipart `entity_id, fy, slot, file`. The same file twice in one slot (while active) = 409. Copied to OneDrive in the background. Audited `docmgmt_fs_uploaded`. |
+| POST `/docmgmt/fs/:id/withdraw` | prepare, file or master | `{ entity_id, reason }` (≥ 5 characters). Kept, listed greyed, left out of counts and bundles; stays in the vault and OneDrive. Audited `docmgmt_fs_withdrawn`. |
+| GET `/docmgmt/fs/bundle?entity_id&fy&scope` | view (company in scope) | ZIP (streamed — not capped online) of the active files: `scope` = `all` or any node id (section, sub-category, period, slot). Folders as in OneDrive under `<SC>_FY<fy>_Financial_Statements/`, plus `00_Index.csv`. Nothing in the scope = 404. Audited `docmgmt_fs_bundle`. |
+
 ## GST workspace → GSTR-1 (gstr1.js, lib/gstr1.js)
 
 Sales invoices and credit notes read from Zoho Books (GET only) for one company. Live space only. Period = `fy` + `from` + `to` (YYYY-MM-DD, a month or a date range inside the year); `registration_ids` (comma list of GST registrations; none = every GSTIN of the company; a non-GST registration answers `not_gst: true`).

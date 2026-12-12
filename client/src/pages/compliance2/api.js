@@ -78,6 +78,9 @@ export const api = {
   docIndex: () => get('/documents-index'), docIndexCopy: () => post('/documents-index/copy', {}, { timeout: 300000 }),
   // Documents Management → the categories of the left side bar (server/compliance2/docmgmt.js)
   docCategories: () => get('/docmgmt/categories'), docCategoryAdd: body => post('/docmgmt/categories', body),
+  // Documents Management → 1. Financial Statements (bundle: download('/docmgmt/fs/bundle', { entity_id, fy, scope }))
+  fsMeta: () => get('/docmgmt/fs/meta'), fsList: params => get('/docmgmt/fs', params),
+  fsUpload: (form, onUploadProgress) => post('/docmgmt/fs/upload', form, { timeout: 300000, onUploadProgress }), fsWithdraw: (id, body) => post(`/docmgmt/fs/${id}/withdraw`, body),
   // Workspace — server/compliance2/workspace.js
   ws: () => get('/ws/meta'), prompt: () => get('/ws/prompt'), savePrompt: form => axios.put(`${B}/ws/prompt`, form, cfg()).then(d),
   uploadFile: (form, onUploadProgress) => post('/files', form, { timeout: 300000, onUploadProgress }), files: params => get('/files', params), fileUrl: id => post(`/files/${id}/link-url`, {}),

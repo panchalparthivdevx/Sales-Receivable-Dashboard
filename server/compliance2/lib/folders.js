@@ -11,6 +11,8 @@
  *   • FY categories 10_Income_Tax … 16_Internal_Controls for the module's other categories (sub-folders made as documents arrive);
  *   • routeFile(): where an evidence file goes (registration certificate, TDS challan from TDS → Returns and Challans, payment
  *     register, reconciliation, payroll import, tax-audit payment).
+ * 12 Dec 2026: Documents Management → Financial Statements files go to FY / 01_Financials / 03_Quarterly_Financials … 07_Other_Supporting_
+ *   Documents (after the planned 01_Standalone / 02_Consolidated; lib/docFinancials.js).
  *
  * Categories (inside every financial year): 01_Financials … 09_Notices_and_Correspondence, exactly as approved. GST has a
  * folder per GSTIN (State_GSTIN), TDS per TAN, PF per establishment code, ESIC per employer code, PT per state and
@@ -28,6 +30,7 @@
 const U = require('./util');
 const V = require('./validate');
 const DE = require('./dueEngine');
+const DF = require('./docFinancials');
 
 const ROOT_NAME = 'Finance & Compliance';
 const CATS = {
@@ -266,7 +269,8 @@ function fileName({ task, doc, version, entity, registration, c }) {
 // ── Where an evidence file goes (files kept outside tasks) ────────────────────
 const SECTION_CAT = { GST: 'gst', 'Provident Fund': 'pf', ESIC: 'esic', 'Professional Tax': 'pt', 'Income Tax': 'income_tax', 'ROC / LLP': 'roc', 'SEBI / exchange': 'sebi', 'FEMA / RBI': 'fema', 'Other statutory': 'other_pay', TDS: 'tds' };
 const SLOT_LABEL = { gst_certificate: 'GSTCertificate', tan_letter: 'TANLetter', pf_letter: 'PFLetter', esic_letter: 'ESICLetter', prc_letter: 'PRCLetter', pec_letter: 'PECLetter' };
-const MODULE_LABEL = { registration: 'Registration certificate / letter', tdsw_challan: 'TDS challan (Returns and Challans)', tds_challan: 'TDS challan (section-wise register)', payment: 'Payment register', recon: 'Reconciliation', import_batch: 'Payroll import', taxaudit_payment: 'Tax-audit payment' };
+const MODULE_LABEL = { registration: 'Registration certificate / letter', tdsw_challan: 'TDS challan (Returns and Challans)', tds_challan: 'TDS challan (section-wise register)', payment: 'Payment register', recon: 'Reconciliation', import_batch: 'Payroll import', taxaudit_payment: 'Tax-audit payment',
+  fs_doc: 'Documents Management → Financial Statements' };
 const isYm = s => /^\d{4}-\d{2}$/.test(String(s || ''));
 const monthOf = ym => DE.monthPeriod(+String(ym).slice(0, 4), +String(ym).slice(5, 7));
 const extOf = name => (String(name || '').match(/\.([A-Za-z0-9]{1,6})$/) || [null, 'bin'])[1].toLowerCase();
@@ -353,6 +357,17 @@ function routeFile({ file, link, record, entity, org }) {
     const TA = add(`${C}|TA`, C, '01_Tax_Audit');
     add(`${TA}|PAY`, TA, 'Payments_Clause_20b_26');
     return { path, fy, category: 'Income Tax', file_name: nameOf([sc, 'TaxAuditPayment', x.paid_date, x.reference], ext) };
+  }
+  if (link.module === 'fs_doc') {
+    // Documents Management → Financial Statements: FY / 01_Financials / <section> / … / <slot> (lib/docFinancials.js)
+    // (a folder's key is its parent's key + one step — provision.js finds the parent from the key)
+    const x = record;
+    if (!U.validFy(x.fy) || !DF.isSlot(x.slot)) return { unrouted: 'The upload has no financial year or upload option' };
+    const C = yearCat(x.fy, 'financials');
+    let parent = C;
+    for (const n of DF.chain(x.slot)) parent = add(`${parent}|DM:${n.id.split('.').pop()}`, parent, n.folder);
+    const base = String(file.original_name || 'file').replace(/\.[A-Za-z0-9]{1,6}$/, '').slice(0, 60);
+    return { path, fy: x.fy, category: 'Financial Statements', file_name: nameOf([sc, `FY${x.fy}`, DF.tokenOf(x.slot), base, String(file.id).slice(-6)], ext) };
   }
   return { unrouted: `The folder structure has no place for ${MODULE_LABEL[link.module] || link.module} files` };
 }

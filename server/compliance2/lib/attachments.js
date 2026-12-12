@@ -15,14 +15,19 @@ const U = require('./util');
 const KINDS = {
   challan: 'Paid challan / payment receipt', bank_proof: 'Bank payment proof', return_file: 'Return / acknowledgement', working: 'Working',
   payroll_source: 'Payroll source file', ecr_source: 'ECR source file', esic_source: 'ESIC member contribution file', notice: 'Notice / source copy',
-  registration_doc: 'Registration certificate / letter', other: 'Other',
+  registration_doc: 'Registration certificate / letter',
+  // Documents Management → Financial Statements (lib/docFinancials.js)
+  fs_financials: 'Financial statements', fs_tax_audit: 'Tax audit report', fs_itr: 'ITR acknowledgement and STI', fs_3ca_3cd: 'Form 3CA & 3CD', fs_support: 'Supporting document (financial statements)',
+  other: 'Other',
 };
 const EMPTY = () => ({ files: [] });
 
 /** Record a prepared upload (documents.prepare) → the file record (existing one when the same content was already stored) */
-function add(doc, { prepared, entity_id, kind, link, actor, sample = false }) {
+function add(doc, { prepared, entity_id, kind, link, actor, sample = false, separate = false }) {
   if (!KINDS[kind]) throw U.httpError(400, `File kind must be one of: ${Object.keys(KINDS).join(', ')}`);
-  let f = doc.files.find(x => x.sha256 === prepared.sha && x.entity_id === entity_id);
+  // separate: a record of its own even for content already stored (Documents Management: each upload is copied into its own
+  // OneDrive folder); the bytes are still stored once (blobs.js)
+  let f = separate ? null : doc.files.find(x => x.sha256 === prepared.sha && x.entity_id === entity_id);
   if (!f) {
     f = { id: U.uid('F-'), sha256: prepared.sha, size: prepared.size, type: prepared.type, mime: prepared.mime, original_name: prepared.original_name, scan: prepared.scan,
       entity_id, kind, links: [], uploaded_by: actor.name, uploaded_by_id: actor.id, at: U.nowIso(), sample, reused: 0 };

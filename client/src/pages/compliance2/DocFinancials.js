@@ -1,0 +1,266 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { api, errMsg, openFile, download } from './api';
+import { S, C, Btn, Note, Empty, dt, dtm } from './ui';
+import { Panel, Notice, Toolbar, Badge, Filters, FSel } from './ui2';
+
+// Documents Management → 1. Financial Statements (12 Dec 2026; server: server/compliance2/docmgmt.js, lib/docFinancials.js).
+// Choose a company and a financial year → the upload options open as drop-downs: 1. Financials (Q-1 … Q-4 & H-2, each standalone /
+// consolidated), 2. Tax Audit Report, 3. ITR Acknowledgement and STI, 4. 3CA & 3CD, 5. Other Supporting Documents (Documents Submitted
+// to Auditor / Misc. Documents, each with the four periods of 1). Every file is kept in the module's encrypted vault and copied to the
+// company's OneDrive folder; "Download" gives a ZIP of everything or of one section. Nothing is deleted: a wrong file is withdrawn.
+
+const SEL_KEY = 'c2_dm_fs_sel';
+const readSel = () => { try { const x = JSON.parse(sessionStorage.getItem(SEL_KEY) || '{}'); return { entity_id: x.entity_id || '', fy: x.fy || '' }; } catch (_) { return { entity_id: '', fy: '' }; } };
+const PLACE = {
+  in_onedrive: ['In OneDrive', 'green'], waiting: ['Waiting to be copied', 'amber'], not_connected: ['Vault only (OneDrive not set up)', 'grey'],
+  failed: ['Copy failed', 'red'], unrouted: ['No folder', 'red'],
+};
+const kb = n => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round((n || 0) / 1024))} KB`);
+const PERIOD = /\.(q1|q2h1|q3|q4h2)$/;
+/** What a drop-down / button says: "Upload Q-1 Financials", "Upload Standalone Financials", "Upload Tax Audit Report" */
+const headOf = n => (n.children && PERIOD.test(n.id) ? `Upload ${n.label}` : n.label);
+
+export default function DocFinancials({ cat, stamp, onChange }) {
+  const [m, setM] = useState(null);
+  const [mErr, setMErr] = useState('');
+  const [sel, setSel] = useState(readSel);
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState('');
+  const [msg, setMsg] = useState('');
+  const [open, setOpen] = useState(() => new Set());
+  const polls = useRef(0);
+
+  useEffect(() => { api.fsMeta().then(setM).catch(e => setMErr(errMsg(e))); }, []);
+  // a remembered company / year the user can no longer choose is dropped
+  const valid = m && m.companies.some(c => c.id === sel.entity_id) && m.fys.includes(sel.fy);
+  useEffect(() => { try { sessionStorage.setItem(SEL_KEY, JSON.stringify(sel)); } catch (_) { /* optional */ } }, [sel]);
+  // the company / year on screen now: an answer for an earlier choice (a slow request, a look-again after an upload) is ignored
+  const selKey = valid ? `${sel.entity_id}|${sel.fy}` : '';
+  const current = useRef(selKey);
+  current.current = selKey;
+  const load = useCallback(() => {
+    if (!valid) { setData(null); return Promise.resolve(null); }
+    const key = `${sel.entity_id}|${sel.fy}`;
+    return api.fsList({ entity_id: sel.entity_id, fy: sel.fy })
+      .then(x => { if (current.current !== key) return null; setData(x); setErr(''); return x; })
+      .catch(e => { if (current.current === key) setErr(errMsg(e)); return null; });
+  }, [valid, sel.entity_id, sel.fy]);
+  useEffect(() => { setData(null); load(); }, [load]);
+  const first = useRef(true);
+  useEffect(() => { if (first.current) { first.current = false; return; } load(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
+  // after an upload the copy to OneDrive runs in the background: look again a few times until nothing is waiting (stops when the
+  // company or year is changed, or the page is left)
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), [selKey]);
+  const follow = useCallback(() => {
+    polls.current = 0;
+    clearTimeout(timer.current);
+    const tick = () => { timer.current = setTimeout(async () => {
+      const x = await load();
+      polls.current += 1;
+      if (x && x.onedrive.ready && x.uploads.some(u => u.status === 'active' && u.onedrive.status === 'waiting') && polls.current < 6) tick();
+    }, 2500); };
+    tick();
+  }, [load]);
+
+  if (!m) return mErr ? <Note tone="error">{mErr}</Note> : <Empty>Loading…</Empty>;
+  const toggle = id => setOpen(s => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const allIds = list => list.flatMap(n => (n.children ? [n.id, ...allIds(n.children)] : []));
+  const company = m.companies.find(c => c.id === sel.entity_id);
+  const done = (text, x) => { setMsg(text); setErr(''); if (x) load(); onChange && onChange(); };
+
+  return (
+    <div>
+      <Panel title={`${cat.no}. ${cat.name}`} right={data ? <span style={S.muted}>{data.counts.all} document{data.counts.all === 1 ? '' : 's'} for FY {data.fy}</span> : null}>
+        <p style={{ ...S.muted, margin: '0 0 12px' }}>Choose the company and the financial year — the upload options open below. Every file is kept in the module&apos;s encrypted vault and copied to the company&apos;s OneDrive folder.</p>
+        <Filters>
+          <FSel label="Company" value={m.companies.some(c => c.id === sel.entity_id) ? sel.entity_id : ''} onChange={v => { setSel(s => ({ ...s, entity_id: v })); setMsg(''); }} width={420} placeholder="Choose the company"
+            options={m.companies.map(c => [c.id, `${c.short_code} — ${c.legal_name}${c.inactive ? ' (inactive)' : ''}`])} />
+          <FSel label="Financial year" value={m.fys.includes(sel.fy) ? sel.fy : ''} onChange={v => { setSel(s => ({ ...s, fy: v })); setMsg(''); }} width={170} placeholder="Choose the year"
+            options={m.fys.map(f => [f, `FY ${f}`])} />
+        </Filters>
+        {!m.companies.length && <Note tone="warn">No company is visible to you yet — companies are added in Companies &amp; GSTINs (or your access is limited in Settings → Access).</Note>}
+      </Panel>
+      {err && <Note tone="error">{err}</Note>}
+      {msg && <Note tone="ok">{msg}</Note>}
+      {!valid ? <Empty>Choose the company and the financial year to see the upload options.</Empty> : !data ? <Empty>Loading…</Empty> : (
+        <>
+          <Toolbar>
+            <Btn kind="ghost" onClick={() => setOpen(new Set(allIds(m.tree)))}>Expand all</Btn>
+            <Btn kind="ghost" onClick={() => setOpen(new Set())}>Collapse all</Btn>
+            <DownloadMenu tree={m.tree} counts={data.counts} onDownload={async scope => {
+              setErr('');
+              try { await download('/docmgmt/fs/bundle', { entity_id: sel.entity_id, fy: sel.fy, scope }, 'Financial_Statements.zip'); } catch (e) { setErr(errMsg(e)); }
+            }} />
+            {!m.can_upload && <span style={S.muted}>You can view and download; uploading needs the Initiator or Master data right.</span>}
+          </Toolbar>
+          {m.tree.map(sec => (
+            <Section key={sec.id} node={sec} depth={0} open={open} toggle={toggle} data={data} m={m} sel={sel}
+              onUploaded={(text) => { done(text, true); follow(); }} onDone={done} setErr={setErr} />
+          ))}
+          <OneDriveLine od={data.onedrive} company={company} fy={data.fy} />
+          <p style={S.small}>Read at {dtm(new Date().toISOString())}. Files are never deleted here — a wrong file is withdrawn (with a reason): it stays listed, greyed, and is left out of the download bundles.</p>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** A drop-down: a section (depth 0), a sub-category or a period (deeper); a node without children is an upload option */
+function Section({ node, depth, open, toggle, data, m, sel, onUploaded, onDone, setErr }) {
+  const isOpen = open.has(node.id);
+  const n = data.counts[node.id] || 0;
+  const id = `c2fs-${node.id.replace(/\./g, '-')}`;
+  const head = (
+    <button type="button" aria-expanded={isOpen} aria-controls={id} onClick={() => toggle(node.id)}
+      style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, width: '100%', textAlign: 'left', border: 'none', cursor: 'pointer', fontFamily: 'inherit',
+        background: depth === 0 ? '#fff' : isOpen ? '#F7F6FE' : '#FAFAFD', color: depth === 0 ? '#1B2452' : '#485570', fontSize: depth === 0 ? 15 : 13, fontWeight: depth === 0 ? 700 : 600,
+        padding: depth === 0 ? '14px 16px' : '10px 12px', borderRadius: depth === 0 ? 12 : 8 }}>
+      <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{depth === 0 ? `${node.no}. ${node.label}` : headOf(node)}</span>
+      <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+        <Badge tone={n ? 'green' : 'grey'}>{n} file{n === 1 ? '' : 's'}</Badge>
+        <span aria-hidden="true" style={{ display: 'inline-block', transition: 'transform .15s', transform: isOpen ? 'rotate(90deg)' : 'none', color: C.lav }}>▶</span>
+      </span>
+    </button>
+  );
+  const body = !isOpen ? null : (
+    <div id={id} style={{ padding: depth === 0 ? '0 14px 14px' : '8px 0 4px 14px' }}>
+      {node.children
+        ? node.children.map(c => (c.children
+          ? <div key={c.id} style={{ border: '1px solid #EEF0F6', borderRadius: 9, marginTop: 8 }}><Section node={c} depth={depth + 1} open={open} toggle={toggle} data={data} m={m} sel={sel} onUploaded={onUploaded} onDone={onDone} setErr={setErr} /></div>
+          : <Slot key={c.id} node={c} data={data} m={m} sel={sel} onUploaded={onUploaded} onDone={onDone} setErr={setErr} />))
+        : <Slot node={node} data={data} m={m} sel={sel} onUploaded={onUploaded} onDone={onDone} setErr={setErr} />}
+    </div>
+  );
+  if (depth > 0) return <>{head}{body}</>;
+  return <section aria-label={`${node.no}. ${node.label}`} style={{ background: '#fff', border: '1px solid #E4E7EF', borderRadius: 12, marginBottom: 10 }}>{head}{body}</section>;
+}
+
+/** One upload option: its button (several files at once) and the files uploaded there */
+function Slot({ node, data, m, sel, onUploaded, onDone, setErr }) {
+  const input = useRef(null);
+  const [busy, setBusy] = useState('');
+  const files = data.uploads.filter(u => u.slot === node.id);
+  const label = `Upload ${node.label}`;
+  const pick = async e => {
+    const list = [...(e.target.files || [])];
+    e.target.value = '';
+    if (!list.length) return;
+    setErr('');
+    const big = list.filter(f => f.size > m.max_upload_mb * 1024 * 1024);
+    if (big.length) { setErr(`${big.map(f => f.name).join(', ')}: larger than ${m.max_upload_mb} MB — not uploaded.`); return; }
+    let okCount = 0;
+    const errors = [];
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      const form = new FormData();
+      form.append('entity_id', sel.entity_id); form.append('fy', sel.fy); form.append('slot', node.id); form.append('file', f);
+      try {
+        await api.fsUpload(form, p => setBusy(`Uploading ${list.length > 1 ? `${i + 1} of ${list.length} ` : ''}— ${p.total ? Math.round((p.loaded / p.total) * 100) : 0}%`));
+        okCount += 1;
+      } catch (x) { errors.push(`${f.name}: ${errMsg(x)}`); }
+    }
+    setBusy('');
+    if (errors.length) setErr(errors.join(' · '));
+    if (okCount) onUploaded(`${okCount} file${okCount === 1 ? '' : 's'} uploaded to ${node.label}${data.onedrive.ready ? ' — being copied to OneDrive' : ''}.`);
+  };
+  const withdraw = async u => {
+    const reason = window.prompt(`Why is "${u.original_name}" withdrawn? (it is kept and stays listed, greyed; it is left out of the download bundles)`);
+    if (!reason) return;
+    try { await api.fsWithdraw(u.id, { entity_id: sel.entity_id, reason }); onDone(`"${u.original_name}" withdrawn.`, true); } catch (x) { setErr(errMsg(x)); }
+  };
+  return (
+    <div style={{ borderTop: '1px solid #EEF0F6', padding: '10px 2px 6px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        {m.can_upload
+          ? <>
+            <input ref={input} type="file" multiple hidden onChange={pick} aria-label={`Choose files: ${label}`} accept=".pdf,.xlsx,.xls,.docx,.csv,.txt,.json,.png,.jpg,.jpeg,.zip" />
+            <Btn kind="soft" disabled={!!busy} onClick={() => input.current && input.current.click()}>{busy || `⬆ ${label}`}</Btn>
+            <span style={S.small}>PDF, Excel, Word, CSV, images or ZIP · up to {m.max_upload_mb} MB each · several files at once</span>
+          </>
+          : <b style={{ fontSize: 13, color: '#485570' }}>{node.label}</b>}
+      </div>
+      {files.length > 0 && (
+        <div className="c2-scroll" style={{ overflow: 'auto', marginTop: 8 }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, color: '#485570' }}>
+            <thead><tr>{['File', 'Uploaded', 'OneDrive', ''].map(h => <th key={h} scope="col" style={th}>{h}</th>)}</tr></thead>
+            <tbody>
+              {files.map(u => {
+                const [pl, tone] = PLACE[u.onedrive.status] || [u.onedrive.status, 'grey'];
+                const off = u.status !== 'active';
+                return (
+                  <tr key={u.id} style={{ opacity: off ? 0.55 : 1 }}>
+                    <td style={{ ...td, minWidth: 220 }}><b style={{ textDecoration: off ? 'line-through' : 'none' }}>{u.original_name}</b>{off && <Badge tone="grey">withdrawn</Badge>}
+                      <small style={{ display: 'block', color: C.muted }}>{kb(u.size)}{off ? ` · withdrawn by ${u.withdrawn.by} on ${dt(u.withdrawn.at)}: ${u.withdrawn.reason}` : ''}</small></td>
+                    <td style={{ ...td, whiteSpace: 'nowrap' }}>{u.by}<small style={{ display: 'block', color: C.muted }}>{dtm(u.at)}</small></td>
+                    <td style={td}><Badge tone={tone} title={u.onedrive.reason || u.onedrive.path || ''}>{pl}</Badge>
+                      {u.onedrive.web_url && <a href={u.onedrive.web_url} target="_blank" rel="noopener noreferrer" style={{ display: 'block', fontSize: 12, marginTop: 3 }}>Open in OneDrive ↗</a>}
+                      {u.onedrive.status === 'failed' && <small style={{ display: 'block', color: C.red }}>{String(u.onedrive.reason).slice(0, 90)}</small>}</td>
+                    <td style={{ ...td, whiteSpace: 'nowrap', textAlign: 'right' }}>
+                      <Btn small kind="ghost" onClick={() => openFile(u.file_id).catch(x => setErr(errMsg(x)))}>Open</Btn>{' '}
+                      {m.can_upload && !off && <Btn small kind="ghost" onClick={() => withdraw(u)}>Withdraw</Btn>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** "Download": everything, or one section / sub-category, as a ZIP with the OneDrive folders */
+function DownloadMenu({ tree, counts, onDownload }) {
+  const [open, setOpen] = useState(false);
+  const [scope, setScope] = useState('all');
+  const [busy, setBusy] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = e => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    const esc = e => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', away); document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
+  }, [open]);
+  const options = [['all', 'All documents', 0], ...tree.flatMap(s => [[s.id, `${s.no}. ${s.label}`, 0], ...(s.children || []).map(c => [c.id, c.label, 1])])];
+  const chosen = (counts[scope] || (scope === 'all' ? counts.all : 0)) > 0 ? scope : 'all';
+  const go = async () => { setBusy(true); await onDownload(chosen); setBusy(false); setOpen(false); };
+  return (
+    <div ref={ref} style={{ position: 'relative' }}>
+      <Btn kind="primary" aria-haspopup="dialog" aria-expanded={open} disabled={!counts.all} onClick={() => setOpen(o => !o)} title={counts.all ? '' : 'Nothing uploaded for this year yet'}>⬇ Download ▾</Btn>
+      {open && (
+        <div role="dialog" aria-label="Download documents" style={{ position: 'absolute', zIndex: 20, top: 'calc(100% + 6px)', left: 0, width: 330, maxWidth: 'calc(100vw - 32px)', background: '#fff', border: '1px solid #E4E7EF', borderRadius: 12, boxShadow: '0 12px 32px rgba(16,24,40,.16)', padding: 12 }}>
+          <div style={{ ...S.label, marginBottom: 8 }}>Download as one ZIP file</div>
+          <fieldset style={{ border: 'none', margin: 0, padding: 0, maxHeight: 320, overflow: 'auto' }}>
+            <legend style={{ position: 'absolute', left: -9999 }}>What to download</legend>
+            {options.map(([id, label, level]) => {
+              const n = id === 'all' ? counts.all : counts[id] || 0;
+              return (
+                <label key={id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 4px', paddingLeft: 4 + level * 18, fontSize: 13, color: n ? '#1A1D2E' : C.faint, cursor: n ? 'pointer' : 'not-allowed', fontWeight: level ? 400 : 600 }}>
+                  <input type="radio" name="c2fs-scope" value={id} checked={chosen === id} disabled={!n} onChange={() => setScope(id)} />
+                  <span style={{ flex: 1 }}>{label}</span><span style={{ fontSize: 11 }}>{n}</span>
+                </label>
+              );
+            })}
+          </fieldset>
+          <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+            <Btn kind="primary" disabled={busy} onClick={go}>{busy ? 'Preparing…' : 'Download ZIP'}</Btn>
+            <Btn kind="ghost" onClick={() => setOpen(false)}>Cancel</Btn>
+          </div>
+          <p style={{ ...S.small, margin: '8px 0 0' }}>Withdrawn files are left out. The ZIP has the same folders as OneDrive, and an index of the files.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function OneDriveLine({ od, company, fy }) {
+  const where = `${company ? company.legal_name : 'the company'} / FY ${fy} / 01_Financials`;
+  if (od.ready) return <Notice tone="lav"><b>OneDrive:</b> {od.simulated ? 'SIMULATED in the demo — ' : 'connected — '}{od.top}. Files are copied into {where} (03_Quarterly_Financials … 07_Other_Supporting_Documents) as soon as they are uploaded{od.copy_documents ? '' : ' — automatic copying is switched off in Document Folders → Settings; use "Copy waiting documents" under All documents'}.</Notice>;
+  return <Notice>{od.connected ? 'OneDrive is connected, but its folder is not chosen yet' : 'OneDrive is not connected'} in this space — files are kept in the encrypted vault and copied to {where} once it is set up in Document Folders.</Notice>;
+}
+
+const th = { ...S.th, background: '#F8F9FD', color: '#7C87A0', fontSize: 10, letterSpacing: 0.7, padding: '8px 10px', whiteSpace: 'nowrap', position: 'static' };
+const td = { ...S.td, padding: '7px 10px', borderColor: '#EDF0F6', verticalAlign: 'top' };
