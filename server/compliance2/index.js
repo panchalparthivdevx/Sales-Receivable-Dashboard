@@ -46,6 +46,7 @@ const TDS = require('./lib/tds');
 const TC = require('./lib/tdsChallans');
 const UP = require('./lib/updates');
 const DF = require('./lib/docFinancials');
+const DC = require('./lib/docCategories');
 const { background } = require('../background');
 
 const router = express.Router();
@@ -1098,6 +1099,8 @@ async function loadFolders(src, sp) {
   if (sp === 'demo' && !mapping.base) mapping.base = { drive_id: 'sim-drive', item_id: 'sim-base', path: 'New folder (SIMULATED)', web_url: '' };
   return mapping;
 }
+/** Folders of the categories users added in Documents Management (22_<Name>, …) — part of the plan of every FY */
+const dmAddedOf = async (src, sp) => DC.addedFolders(await S.get(src, DC.KEY(sp), DC.EMPTY()));
 const folderFys = (mapping, meta, sp) => (mapping.settings?.fys?.length ? mapping.settings.fys : [U.fyOf(S.todayFor(sp, meta))]);
 
 /** Plan → create what is missing → save. One run per space at a time. */
@@ -1113,7 +1116,7 @@ async function runFolders(sp, { entityIds, fys, force, actor, scanFirst } = {}) 
     let scanRes = null;
     if (scanFirst && mapping.root?.item_id) scanRes = await PV.scan({ graph, mapping, org });
     PV.autoLinkFound(mapping, org);                                   // a company added since: its folder found earlier is linked now
-    const planned = FO.plan(org, { fys: fys?.length ? fys : folderFys(mapping, meta, sp), entityIds, trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org) });
+    const planned = FO.plan(org, { fys: fys?.length ? fys : folderFys(mapping, meta, sp), entityIds, trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org), dmAdded: await dmAddedOf(store, sp) });
     const res = await PV.apply({ graph, mapping, planned, force, maxMs: IS_VERCEL ? 240000 : 900000 });
     await store.transaction(async tx => {
       const stored = await loadFolders(tx, sp);
@@ -1295,7 +1298,7 @@ router.get('/folders', gate(), wrap(async (req, res) => {
   const mapping = await loadFolders(store, sp);
   const fys = folderFys(mapping, meta, sp);
   const visible = S.visibleEntities(org, actor).map(e => e.id);
-  const all = FO.plan(org, { fys, entityIds: visible, trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org) });
+  const all = FO.plan(org, { fys, entityIds: visible, trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org), dmAdded: await dmAddedOf(store, sp) });
   const pv = PV.preview(mapping, all);
   const entityId = visible.includes(String(req.query.entity_id)) ? String(req.query.entity_id) : visible[0] || '';
   const fy = fys.includes(req.query.fy) ? req.query.fy : fys[fys.length - 1];
@@ -1319,7 +1322,7 @@ router.post('/folders/preview', gate(), wrap(async (req, res) => {
   const { org, meta } = await S.load(store, sp, ['org', 'meta']);
   const mapping = await loadFolders(store, sp);
   const fys = (req.body?.fys || []).filter(U.validFy);
-  res.json(PV.preview(mapping, FO.plan(org, { fys: fys.length ? fys : folderFys(mapping, meta, sp), entityIds: entityScope(req, req.body?.entity_ids || []), trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org) })));
+  res.json(PV.preview(mapping, FO.plan(org, { fys: fys.length ? fys : folderFys(mapping, meta, sp), entityIds: entityScope(req, req.body?.entity_ids || []), trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org), dmAdded: await dmAddedOf(store, sp) })));
 }));
 
 router.post('/folders/provision', gate('master'), wrap(async (req, res) => {
@@ -1382,7 +1385,7 @@ router.get('/folders/preview-company', gate(), wrap(async (req, res) => {
   if (!name) return bad(res, 400, 'Type the company\'s legal name');
   const fy = U.validFy(req.query.fy) ? req.query.fy : U.fyOf(U.todayIST());
   const fake = { id: 'preview', legal_name: name, short_code: 'NEW', type: 'PRIVATE', status: 'active', data_status: 'approved', flags: {} };
-  const p = FO.plan({ entities: [fake], registrations: [], establishments: [], people: [] }, { fys: [fy], live: true });
+  const p = FO.plan({ entities: [fake], registrations: [], establishments: [], people: [] }, { fys: [fy], live: true, dmAdded: await dmAddedOf(store, req.c2.sp) });
   const depth = key => key.split('|').length;
   res.json({ name: FO.safeName(name), total: p.nodes.length, top: p.nodes.filter(n => n.key !== 'ROOT' && depth(n.key) <= 3).map(n => ({ key: n.key, parent: n.parent, name: n.name })), note: 'GST, TDS, PF, ESIC and PT folders appear once the company\'s registrations are recorded.' });
 }));
@@ -1557,7 +1560,16 @@ async function oneDriveState(sp) {
   const top = mapping.root?.item_id ? (mapping.root.same_as_base ? PV.baseName(mapping) : mapping.root.name) : mapping.base ? PV.baseName(mapping) : '';
   return { connected, ready: connected && !!mapping.root?.item_id, top, copy_documents: mapping.settings.copy_documents !== false, simulated: sp === 'demo' };
 }
-require('./docmgmt').mount(router, { gate, wrap, audit, store, upload, autoCopyFiles, oneDrive: oneDriveState, maxMb: settings => Math.min(MAX_MB(), settings.max_upload_mb || 25) });
+/** A category added in Documents Management: its folder (22_<Name> …) is made for every company now (live, once OneDrive is set up) */
+function dmCategoryFolders(sp, actor) {
+  if (sp !== 'live') return;
+  background((async () => {
+    const mapping = await loadFolders(store, 'live');
+    if (!mapping.base?.item_id || !mapping.root?.item_id || !(await graphFor('live'))) return;
+    await runFolders('live', { actor });
+  })().catch(e => console.error('[compliance2] folders:', e.message)));
+}
+require('./docmgmt').mount(router, { gate, wrap, audit, store, upload, autoCopyFiles, oneDrive: oneDriveState, maxMb: settings => Math.min(MAX_MB(), settings.max_upload_mb || 25), categoryFolders: dmCategoryFolders });
 
 // ── No deletion in this module ────────────────────────────────────────────────
 // Nothing in Compliance Dashboard Vr.2.0 is deleted (3 Dec 2026, at the user's request): records are edited, closed (a registration's

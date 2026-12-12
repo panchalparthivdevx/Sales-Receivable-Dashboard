@@ -194,8 +194,10 @@ The tab formerly called "Documents": a left side bar with "All documents" (the i
 
 | Route | Right | Notes |
 |---|---|---|
-| GET `/docmgmt/categories` | view | `{ categories: [{ id, no, name, builtin, by?, at? }], can_add }`. |
-| POST `/docmgmt/categories` | master or admin | `{ name }` — 2–60 letters, digits, spaces, & ( ) - . , '; a name already used (any case, built-in too) = 409. Never deleted. Audited `docmgmt_category_added`. Store `<sp>_docmgmt`. |
+| GET `/docmgmt/categories` | view | `{ categories: [{ id, no, name, builtin, folder, by?, at? }], can_add }` — `folder` = the FY folder its documents go to. |
+| POST `/docmgmt/categories` | master or admin | `{ name }` — 2–60 letters, digits, spaces, & ( ) - . , '; a name already used (any case, built-in too) = 409. Never deleted. Audited `docmgmt_category_added`. Store `<sp>_docmgmt`. Live: starts a folder run so its folder is made for every company at once. |
+
+Folders (12 Dec 2026, the user's choice "existing + new", made up front): every category's documents are saved in the folder structure, then copied to OneDrive — `<Company> / FY / <folder>`: Financial Statements `01_Financials` (with its option folders), GST `02_GST`, TDS `03_TDS`, Payroll `15_Labour_and_Payroll`, Letters `09_Notices_and_Correspondence`, new `17_Banking`, `18_Insurance`, `19_Agreements`, `20_Loans`, `21_Audit`; added categories `22_<Name>`, `23_…` in the order they were added (`DC.FOLDER_CODE`, `DC.addedFolders`, `FO.dmFolderName`). They are part of `FO.plan` (option `dmAdded`), so "Create folders now" / the office PC's 15-minute run makes them and the Document Folders tree shows them.
 
 ### 1. Financial Statements (lib/docFinancials.js, 12 Dec 2026)
 

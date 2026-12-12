@@ -115,9 +115,21 @@ test('OneDrive: FY / 01_Financials / 03 … 07 after the planned 01_Standalone a
   assert.equal(path(route('other.misc.q3.standalone')), path(route('other.misc.q3')), 'a first-version upload goes to its period');
   const named = FO.routeFile({ file: { id: 'F-00000000000def456', original_name: 'scan0001.pdf' }, link: { module: 'fs_doc', id: 'FSU-2' }, record: { id: 'FSU-2', fy: '2026-27', slot: 'other.auditor.q1', title: 'Debtors confirmation' }, entity: e, org });
   assert.equal(named.file_name, 'SYNFS_FY2026-27_AuditorDocs-Q1_Debtors-confirmation_def456.pdf', 'the typed file name, not the scanner\'s');
-  // keys never clash with the planned folders
-  const planned = new Set(FO.plan(org, { fys: ['2026-27'] }).nodes.map(n => n.key));
-  for (const n of route('financials.q1.standalone').path.slice(2)) assert.ok(!planned.has(n.key), n.key);
+  // every option's folder is in the plan (made up front) with the very key an upload uses — so the first file lands in it
+  const plan = FO.plan(org, { fys: ['2026-27'] });
+  const planned = new Map(plan.nodes.map(n => [n.key, n]));
+  for (const slot of DF.SLOTS) for (const n of route(slot).path) assert.equal(planned.get(n.key)?.name, n.name, `${slot}: ${n.key}`);
+  assert.equal(plan.nodes.filter(n => n.key.includes('|DM:')).length, 1 + 4 + 8 + 3 + 1 + 2 + 8, 'Financial Statements: 27 folders per company and year');
+  // the other categories: existing folders reused, 17–21 new, added categories 22, 23 … (in the order they were added)
+  const F = `E:${e.id}|FY:2026-27`;
+  const fyKids = plan.nodes.filter(n => n.parent === F).map(n => n.name);
+  for (const x of ['02_GST', '03_TDS', '09_Notices_and_Correspondence', '15_Labour_and_Payroll', '17_Banking', '18_Insurance', '19_Agreements', '20_Loans', '21_Audit']) assert.ok(fyKids.includes(x), x);
+  const DC = require('../lib/docCategories');
+  const dm = DC.EMPTY();
+  DC.add(dm, 'Board Minutes', actor); DC.add(dm, 'R&D (Grants)', actor);
+  const withAdded = FO.plan(org, { fys: ['2026-27'], dmAdded: DC.addedFolders(dm) }).nodes.filter(n => n.parent === F).map(n => n.name);
+  assert.deepEqual(withAdded.slice(-3), ['21_Audit', '22_Board_Minutes', '23_R&D_(Grants)']);
+  assert.deepEqual(DC.list(dm).map(c => FO.dmFolderName(c.id, dm)), ['01_Financials', '02_GST', '03_TDS', '15_Labour_and_Payroll', '17_Banking', '18_Insurance', '19_Agreements', '20_Loans', '09_Notices_and_Correspondence', '21_Audit', '22_Board_Minutes', '23_R&D_(Grants)']);
   assert.match(route('financials.q1').unrouted, /no financial year or upload option/);
 });
 
@@ -137,6 +149,22 @@ test.describe('routes', () => {
     const F = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Other Pvt Ltd', short_code: 'SYNOT', type: 'PRIVATE', pan: 'ZZZFO7702K', cin: 'U74999GJ2020PTC770002', listed: false })).record;
     ok(await call('1', 'POST', '/onedrive/base', { url: 'https://devxwork-my.sharepoint.com/my?id=%2Fpersonal%2Fsynthetic%2FDocuments%2FGroup' }));
     ok(await call('1', 'POST', '/folders/provision', {}));
+    // the folders are made before any document is uploaded: the Financial Statements options and the categories' folders
+    const simPath = item => { const all = sim.state().items; const p = []; for (let x = item; x && x.id !== 'sim-base'; x = all[x.parent]) p.unshift(x.name); return p.join(' / '); };
+    const folderPaths = () => Object.values(sim.state().items).filter(i => i.folder).map(simPath);
+    let made = folderPaths();
+    for (const x of ['01_Financials / 03_Quarterly_Financials / 02_Q-2_and_H-1 / 02_Consolidated', '01_Financials / 04_Tax_Audit_Report', '01_Financials / 07_Other_Supporting_Documents / 02_Misc_Documents / 04_Q-4_and_H-2', '17_Banking', '21_Audit']) {
+      assert.ok(made.includes(`Synthetic Statements Limited / FY 2026-27 / ${x}`), x);
+      assert.ok(made.includes(`Synthetic Other Pvt Ltd / FY 2026-27 / ${x}`), `${x} (other company)`);
+    }
+    // each category says where its documents go; a category added now gets its folder (22, 23 …) for every company right away
+    const cats = ok(await call('c', 'GET', '/docmgmt/categories')).categories;
+    assert.deepEqual(cats.map(c => c.folder), ['01_Financials', '02_GST', '03_TDS', '15_Labour_and_Payroll', '17_Banking', '18_Insurance', '19_Agreements', '20_Loans', '09_Notices_and_Correspondence', '21_Audit']);
+    const bm = ok(await call('m', 'POST', '/docmgmt/categories', { name: 'Board Minutes' }));
+    assert.equal(bm.category.folder, '22_Board_Minutes');
+    await waitFor(async () => { made = folderPaths(); return made.includes('Synthetic Statements Limited / FY 2026-27 / 22_Board_Minutes') && made.includes('Synthetic Other Pvt Ltd / FY 2026-27 / 22_Board_Minutes'); });
+    const tree = ok(await call('1', 'GET', `/folders?entity_id=${E.id}&fy=2026-27`)).tree;
+    assert.ok(['22_Board_Minutes', '17_Banking', '03_Quarterly_Financials', '01_Documents_Submitted_to_Auditor'].every(n => tree.some(t => t.name === n && t.status !== 'planned')), 'shown in the Document Folders tree as made');
 
     const meta = ok(await call('c', 'GET', '/docmgmt/fs/meta'));
     assert.deepEqual(meta.companies.map(c => c.short_code), ['SYNFS', 'SYNOT']);

@@ -39,7 +39,8 @@ test('plan: company → FY → the nine approved categories; financial periods; 
   assert.equal(byKey.get(F).name, 'FY 2026-27');
   assert.deepEqual(p.nodes.filter(n => n.parent === F).map(n => n.name), Object.values(FO.CATS));
   const kids = parent => p.nodes.filter(n => n.parent === parent);
-  assert.deepEqual(kids(`${F}|C:financials`).map(n => n.name), ['01_Standalone'], 'consolidated only when the entity prepares them');
+  assert.deepEqual(kids(`${F}|C:financials`).map(n => n.name), ['01_Standalone', '03_Quarterly_Financials', '04_Tax_Audit_Report', '05_ITR_Acknowledgement_and_STI', '06_Form_3CA_and_3CD', '07_Other_Supporting_Documents'],
+    'consolidated only when the entity prepares them; then the Documents Management → Financial Statements folders');
   const st = `${F}|C:financials|B:standalone`;
   assert.deepEqual(kids(st).map(n => n.name), ['01_Monthly', '02_Quarterly', '03_Half_Yearly', '04_Annual']);
   assert.equal(kids(`${st}|PR:monthly`).length, 12);

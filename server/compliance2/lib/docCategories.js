@@ -20,6 +20,15 @@ const DEFAULTS = [
 ];
 const MAX_ADDED = 40;
 
+// Where each category's documents are filed inside a company's FY folder (lib/folders.js CATS codes) — 12 Dec 2026, the user's choice
+// "existing + new": existing folders reused (02_GST, 03_TDS, 15_Labour_and_Payroll, 09_Notices_and_Correspondence; Financial Statements
+// in 01_Financials), 17_Banking … 21_Audit new, and categories added by users 22, 23 … in the order they were added. All created up
+// front by the folder run (Document Folders), like the rest of the structure.
+const FOLDER_CODE = { financial_statements: 'financials', gst: 'gst', tds: 'tds', payroll: 'labour', banking: 'banking', insurance: 'insurance', agreements: 'agreements', loans: 'loans', letters: 'notices', audit: 'audit' };
+const FIRST_ADDED_FOLDER = 22;
+/** The FY folder of every added category: [{ id, code: 'dm_<id>', name: '22_Board_Minutes' }] (fixed by the order of adding — never deleted) */
+const addedFolders = doc => ((doc && doc.added) || []).map((c, i) => ({ id: c.id, code: `dm_${c.id}`, name: `${FIRST_ADDED_FOLDER + i}_${String(c.name).replace(/\s+/g, '_')}` }));
+
 /** Every category in side-bar order, numbered: the built-in ten, then the added ones in the order they were added */
 function list(doc) {
   const all = [...DEFAULTS.map(([id, name]) => ({ id, name, builtin: true })),
@@ -47,4 +56,4 @@ function add(doc, rawName, actor) {
   return c;
 }
 
-module.exports = { KEY, EMPTY, DEFAULTS, MAX_ADDED, list, cleanName, add };
+module.exports = { KEY, EMPTY, DEFAULTS, MAX_ADDED, FOLDER_CODE, FIRST_ADDED_FOLDER, addedFolders, list, cleanName, add };

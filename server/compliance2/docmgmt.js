@@ -22,6 +22,7 @@ const BL = require('./lib/blobs');
 const EXP = require('./lib/exporter');
 const DC = require('./lib/docCategories');
 const DF = require('./lib/docFinancials');
+const FO = require('./lib/folders');
 
 const UPLOADERS = ['prepare', 'file', 'master'];
 
@@ -31,9 +32,12 @@ function mount(router, h) {
   const canUpload = actor => UPLOADERS.some(r => actor.rights[r]) && AC.canWrite(actor);
   const writer = req => { if (!AC.canWrite(req.c2.actor)) throw U.httpError(403, 'Read-only (auditor) access'); };
 
+  // each category with the FY folder its documents are filed in (02_GST, 17_Banking, 22_<added> …: lib/folders.js dmFolderName)
+  const withFolders = doc => DC.list(doc).map(c => ({ ...c, folder: FO.dmFolderName(c.id, doc) }));
+
   router.get('/docmgmt/categories', gate(), wrap(async (req, res) => {
     const doc = await store.read(DC.KEY(req.c2.sp), DC.EMPTY());
-    res.json({ categories: DC.list(doc), can_add: canAdd(req) });
+    res.json({ categories: withFolders(doc), can_add: canAdd(req) });
   }));
 
   router.post('/docmgmt/categories', gate(['master', 'admin']), wrap(async (req, res) => {
@@ -43,9 +47,12 @@ function mount(router, h) {
       const doc = await t.get(DC.KEY(sp), DC.EMPTY());
       const c = DC.add(doc, req.body && req.body.name, actor);
       t.set(DC.KEY(sp), doc);
-      await audit(t, req, { action: 'docmgmt_category_added', object_type: 'docmgmt_category', object_id: c.id, after: c, summary: `Documents Management: category "${c.name}" added` });
-      return { category: DC.list(doc).find(x => x.id === c.id), categories: DC.list(doc) };
+      const list = withFolders(doc);
+      const added = list.find(x => x.id === c.id);
+      await audit(t, req, { action: 'docmgmt_category_added', object_type: 'docmgmt_category', object_id: c.id, after: { ...c, folder: added.folder }, summary: `Documents Management: category "${c.name}" added (folder ${added.folder} in every financial year)` });
+      return { category: added, categories: list };
     });
+    if (h.categoryFolders) h.categoryFolders(sp, actor);              // its folder is made for every company now (live, OneDrive set up)
     res.json(out);
   }));
 

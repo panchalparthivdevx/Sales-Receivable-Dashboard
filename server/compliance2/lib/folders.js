@@ -12,7 +12,10 @@
  *   • routeFile(): where an evidence file goes (registration certificate, TDS challan from TDS → Returns and Challans, payment
  *     register, reconciliation, payroll import, tax-audit payment).
  * 12 Dec 2026: Documents Management → Financial Statements files go to FY / 01_Financials / 03_Quarterly_Financials … 07_Other_Supporting_
- *   Documents (after the planned 01_Standalone / 02_Consolidated; lib/docFinancials.js).
+ *   Documents (after the planned 01_Standalone / 02_Consolidated; lib/docFinancials.js). Later the same day ("all the documents in all
+ *   the categories will be saved in the folders & after that in the OneDrive"; the user chose "existing + new", "create now"): every
+ *   Documents Management category has its FY folder (lib/docCategories.js FOLDER_CODE — 17_Banking … 21_Audit new, added categories
+ *   22, 23 …) and the Financial Statements option folders are planned, so the folder run makes them before any document arrives.
  *
  * Categories (inside every financial year): 01_Financials … 09_Notices_and_Correspondence, exactly as approved. GST has a
  * folder per GSTIN (State_GSTIN), TDS per TAN, PF per establishment code, ESIC per employer code, PT per state and
@@ -31,6 +34,7 @@ const U = require('./util');
 const V = require('./validate');
 const DE = require('./dueEngine');
 const DF = require('./docFinancials');
+const DC = require('./docCategories');
 
 const ROOT_NAME = 'Finance & Compliance';
 const CATS = {
@@ -38,8 +42,17 @@ const CATS = {
   other_pay: '07_Other_Payment_Advice', register: '08_Compliance_Register', notices: '09_Notices_and_Correspondence',
   income_tax: '10_Income_Tax', roc: '11_ROC_and_LLP', sebi: '12_SEBI_and_Exchange', fema: '13_FEMA_and_RBI', state: '14_State_Laws_and_Licences',
   labour: '15_Labour_and_Payroll', internal: '16_Internal_Controls',
+  // Documents Management categories without a folder of their own before (12 Dec 2026; lib/docCategories.js FOLDER_CODE)
+  banking: '17_Banking', insurance: '18_Insurance', agreements: '19_Agreements', loans: '20_Loans', audit: '21_Audit',
 };
 const MORE_CATS = ['income_tax', 'roc', 'sebi', 'fema', 'state', 'labour', 'internal'];
+const DM_CATS = ['banking', 'insurance', 'agreements', 'loans', 'audit'];
+/** The FY folder name of a Documents Management category (built in: its CATS folder; added: 22_<Name>, …) */
+function dmFolderName(catId, dmDoc) {
+  if (DC.FOLDER_CODE[catId]) return CATS[DC.FOLDER_CODE[catId]];
+  const a = DC.addedFolders(dmDoc).find(x => x.id === catId);
+  return a ? safeName(a.name) : '';
+}
 const COMPANY_DOCS = { root: '00_Company_Documents', regs: '01_Registrations', constitution: '02_Incorporation_and_Constitution', licences: '03_Licences_and_Approvals' };
 const GST_DOCS = ['01_GSTR-1', '02_GSTR-1A', '03_GSTR-2B', '04_GSTR-3B', '05_GST_Payments', '06_Supporting_Documents'];
 const FIN_DOCS = ['01_Source_Data', '02_Workings', '03_Review_Drafts', '04_Final_Approved', '05_Signed_and_Audit_Reports'];
@@ -76,7 +89,7 @@ const regFolder = r => (GST_REG_TYPES.includes(r.type) ? `${stateName(r.state)}_
  * Folders that should exist. opts: { fys, entityIds, trigger: 'saved' | 'approved', live }.
  * Returns { nodes: [{ key, parent, name, kind, entity_id }], pending: [{ key?, entity_id, text }] } — parents before children.
  */
-function plan(org, { fys = [], entityIds, trigger = 'saved', live = true, hold = null } = {}) {
+function plan(org, { fys = [], entityIds, trigger = 'saved', live = true, hold = null, dmAdded = [] } = {}) {
   const nodes = [{ key: 'ROOT', parent: null, name: ROOT_NAME, kind: 'root' }];
   const pending = [];
   const add = (key, parent, name, kind, entity_id, extra) => { nodes.push({ key, parent, name: safeName(name), kind, entity_id, ...(extra || {}) }); return key; };
@@ -115,6 +128,10 @@ function plan(org, { fys = [], entityIds, trigger = 'saved', live = true, hold =
           for (const p of byFreq[freq]) { const P = add(`${PR}|P:${p.key}`, PR, periodName(p), 'period', e.id); for (const d of FIN_DOCS) add(`${P}|D:${d}`, P, d, 'doc', e.id); }
         }
       }
+      // Documents Management → Financial Statements: a folder for every upload option, made up front (12 Dec 2026, the user's choice);
+      // the keys are those routeFile gives an upload, so the first file lands in the folder already made
+      const dmTree = (list, parent) => { for (const n of list) { const k = add(`${parent}|DM:${n.id.split('.').pop()}`, parent, n.folder, 'folder', e.id); if (n.children) dmTree(n.children, k); } };
+      dmTree(DF.TREE, fin);
       const regs = org.registrations.filter(r => r.entity_id === e.id && ok(r) && (!r.active_from || r.active_from <= end) && (!r.active_to || r.active_to >= start));
       // 02 GST — one folder per GSTIN (several in one state are separate)
       const gst = cat('gst');
@@ -159,6 +176,8 @@ function plan(org, { fys = [], entityIds, trigger = 'saved', live = true, hold =
       cat('register');
       cat('notices');
       for (const c of MORE_CATS) cat(c);                                  // their sub-folders are made as documents arrive
+      for (const c of DM_CATS) cat(c);                                    // Documents Management: 17_Banking … 21_Audit
+      for (const a of dmAdded) add(`${F}|C:${a.code}`, F, a.name, 'category', e.id);   // categories added by users: 22, 23 …
     }
     for (const r of org.registrations.filter(x => x.entity_id === e.id && x.status !== 'inactive' && !ok(x))) pending.push({ entity_id: e.id, text: `${e.short_code} ${r.type} ${r.number}: not approved yet — its folders follow approval` });
   }
@@ -373,4 +392,4 @@ function routeFile({ file, link, record, entity, org }) {
   return { unrouted: `The folder structure has no place for ${MODULE_LABEL[link.module] || link.module} files` };
 }
 
-module.exports = { ROOT_NAME, CATS, MORE_CATS, COMPANY_DOCS, MODULE_LABEL, CAT_OF, GST_DOCS, FIN_DOCS, OTHER_PAY, TDS_PARTS, safeName, stateName, periodName, regFolder, regDocFolder, plan, route, routeFile, fileName, taskPeriod };
+module.exports = { ROOT_NAME, CATS, MORE_CATS, DM_CATS, dmFolderName, COMPANY_DOCS, MODULE_LABEL, CAT_OF, GST_DOCS, FIN_DOCS, OTHER_PAY, TDS_PARTS, safeName, stateName, periodName, regFolder, regDocFolder, plan, route, routeFile, fileName, taskPeriod };

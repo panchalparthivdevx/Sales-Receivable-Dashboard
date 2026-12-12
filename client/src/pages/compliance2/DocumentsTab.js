@@ -105,6 +105,7 @@ function CategoryPage({ cat, d }) {
         <p style={{ fontSize: 14, margin: '0 0 8px' }}><b>This category is ready — what it holds will be built next.</b></p>
         <p style={{ ...S.muted, margin: 0 }}>Its documents, registers and reports will be set up here as described for {cat.name}. Every document of the module stays listed under <b>All documents</b> as well.</p>
       </Panel>
+      {cat.folder && <Notice tone="lav"><b>Folder:</b> every document of {cat.name} is saved in the module&apos;s folder structure under <b>&lt;Company&gt; / FY &lt;year&gt; / {cat.folder}</b> (made for every company with the rest of the structure — see Document Folders), then copied to OneDrive.</Notice>}
       {!d ? null : d.ready
         ? <Notice tone="lav"><b>OneDrive:</b> connected — {d.top}. Every document kept in {cat.name} will be copied into the company's own folder there as soon as it is uploaded, like the documents listed under All documents{d.copy_documents ? '' : ' (automatic copying is switched off in Document Folders → Settings; use "Copy waiting documents" under All documents)'}.</Notice>
         : <Notice>{d.connected ? 'OneDrive is connected, but its folder is not chosen yet' : 'OneDrive is not connected'} in this space — documents are kept in the encrypted vault until it is set up in Document Folders, then copied.</Notice>}
