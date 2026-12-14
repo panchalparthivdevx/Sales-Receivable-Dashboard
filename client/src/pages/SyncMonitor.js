@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import * as XLSX from 'xlsx';
 import { api } from '../utils/api';
+import { slimWorkbook } from '../utils/slimWorkbook';
 
 const STAGE_LABELS = {
   1: 'Stage 1 — Master Data',
@@ -250,6 +252,7 @@ function ValidationPanel({ v, entities }) {
 function WorkbooksPanel() {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(null);   // key being uploaded
+  const [stage, setStage] = useState('');   // 'Preparing…' | 'Uploading…'
   const [msg, setMsg]   = useState(null);   // { ok, text }
   const inputs = useRef({});
 
@@ -258,17 +261,42 @@ function WorkbooksPanel() {
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  const upload = async (key, file) => {
+  const MAX_UPLOAD = 4 * 1024 * 1024;   // server limit (Vercel refuses ~4.5 MB requests)
+  const mb = n => `${(n / 1048576).toFixed(1)} MB`;
+
+  const upload = async (w, file) => {
     if (!file) return;
+    const key = w.key;
     setBusy(key); setMsg(null);
     try {
-      const r = await api.workbookUpload(key, file);
-      setMsg({ ok: true, text: `${r.name} uploaded — reports now use it.` });
+      // Workbooks with a sheet plan (the salary sheet): send only the sheets and columns
+      // the dashboard reads — the full file is often over the online size limit.
+      let send = file;
+      let note = '';
+      if (w.slim) {
+        setStage('Preparing…');
+        await new Promise(r => setTimeout(r, 30));   // let "Preparing…" paint before the heavy read
+        const full = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+        const s = slimWorkbook(XLSX, full, w.slim);
+        if (!s.kept.length) {
+          throw new Error(`This workbook has none of the sheets the ${w.used_by} reads: ${w.slim.sheets.map(p => `"${p.sheet}"`).join(', ')}`);
+        }
+        const out = XLSX.write(s.wb, { type: 'array', bookType: 'xlsx', compression: true });
+        send = new File([out], file.name, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        note = ` Only what the dashboard reads was sent: ${s.kept.length} sheet${s.kept.length === 1 ? '' : 's'}, ${mb(send.size)} of ${mb(file.size)}.`
+          + (s.missing.length ? ` Not in this file: ${s.missing.map(n => `"${n}"`).join(', ')}.` : '');
+      }
+      if (send.size > MAX_UPLOAD) {
+        throw new Error(`${w.slim ? 'Even after leaving out what the dashboard does not read, this file is' : 'This file is'} ${mb(send.size)} — the online limit is 4 MB.`);
+      }
+      setStage('Uploading…');
+      const r = await api.workbookUpload(key, send);
+      setMsg({ ok: true, text: `${r.name} uploaded — reports now use it.${note}` });
       load();
     } catch (e) {
       setMsg({ ok: false, text: e.response?.data?.error || e.message });
     } finally {
-      setBusy(null);
+      setBusy(null); setStage('');
       if (inputs.current[key]) inputs.current[key].value = '';
     }
   };
@@ -305,10 +333,10 @@ function WorkbooksPanel() {
                     <td style={S.td}>
                       <input type="file" accept=".xlsx" style={{ display: 'none' }}
                         ref={el => { inputs.current[w.key] = el; }}
-                        onChange={e => upload(w.key, e.target.files[0])} />
+                        onChange={e => upload(w, e.target.files[0])} />
                       <button style={{ ...S.btn, ...S.btnGhost, ...S.btnSmall }} disabled={!!busy}
                         onClick={() => inputs.current[w.key]?.click()}>
-                        {busy === w.key ? 'Uploading…' : 'Upload new'}
+                        {busy === w.key ? (stage || 'Uploading…') : 'Upload new'}
                       </button>
                     </td>
                   )}

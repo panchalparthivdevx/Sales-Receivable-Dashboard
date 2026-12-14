@@ -7618,6 +7618,27 @@ const PAYROLL_CAPTIVE_SHEETS = [
   { fy: '2025-26', sheet: 'F.Y. 2025-26' },
 ];
 
+// What an online upload of the salary workbook keeps (Sync Monitor → Excel Files). The
+// browser drops every other sheet, and in the salary sheets every column the reader
+// below never looks at (bank account, PAN, UAN, date of birth, pay components …), so the
+// upload fits Vercel's ~4.5 MB request limit and no bank/PAN details go online.
+// The salary sheets keep all rows above the header row and these columns below it;
+// the captive sheets are read by position, so they are kept whole (values only).
+const PAYROLL_COMMON_COLS = ['Payroll Month', 'Company Name', 'Employee Number', 'Employee Name',
+  'Category( Promoter/ KMP/SMP/Relative)', 'Branch', 'Captive (Y/N)', 'Department', 'Job Title'];
+function payrollSlimPlan() {
+  return {
+    sheets: [
+      ...PAYROLL_GROUP_SHEETS.map(cfg => ({
+        sheet: cfg.sheet,
+        header: 'Employee Number',
+        columns: [...new Set([...PAYROLL_COMMON_COLS, ...Object.values(cfg.cols).flat()])],
+      })),
+      ...PAYROLL_CAPTIVE_SHEETS.map(cfg => ({ sheet: cfg.sheet, columns: null })),
+    ],
+  };
+}
+
 const COMPANY_NORMALIZE = {
   'devx':    'Dev Accelerator Limited',
   'neddle':  'Neddle And Thread Designs LLP',
@@ -16091,7 +16112,7 @@ app.get('/api/cron/pocm', cronAuth, async (req, res) => {
 // stored copy, replaced by uploading a new .xlsx here.
 const WORKBOOK_INFO = {
   branch_seats: { label: 'Branch-wise Total Seats',   used_by: 'Occupancy & capacity',  file: () => BRANCH_SEATS_FILE },
-  payroll:      { label: 'Group Salary Sheet',        used_by: 'Payroll Dashboard',     file: () => payrollWorkbookPath() },
+  payroll:      { label: 'Group Salary Sheet',        used_by: 'Payroll Dashboard',     file: () => payrollWorkbookPath(), slim: payrollSlimPlan },
   loans:        { label: 'Loan Data',                 used_by: 'Loan Module',           file: () => LOAN_FILE },
   rent_module:  { label: 'Rent Recurring Module',     used_by: 'Rent report — Agreed',  file: () => { const p = require('./rent-agreed').pickLocalWorkbook(); return p ? path.join(__dirname, '..', p.f) : null; } },
 };
@@ -16102,13 +16123,15 @@ app.get('/api/admin/workbooks', authMiddleware, adminOnly, (req, res) => {
     mode: db.USE_DB ? 'database' : 'files',
     workbooks: workbooks.KEYS.map(key => {
       const info = WORKBOOK_INFO[key];
+      // slim: sheets/columns the browser keeps before uploading (null = send the file as is)
+      const slim = info.slim ? info.slim() : null;
       if (db.USE_DB) {
         const s = workbooks.stored(key);
-        return { key, label: info.label, used_by: info.used_by, name: s?.name || null, size: s?.size || null, updated_at: s ? new Date(s.mtime).toISOString() : null };
+        return { key, label: info.label, used_by: info.used_by, name: s?.name || null, size: s?.size || null, updated_at: s ? new Date(s.mtime).toISOString() : null, slim };
       }
       const f = info.file();
       const st = f && fs.existsSync(f) ? fs.statSync(f) : null;
-      return { key, label: info.label, used_by: info.used_by, name: st ? path.basename(f) : null, size: st?.size || null, updated_at: st ? st.mtime.toISOString() : null };
+      return { key, label: info.label, used_by: info.used_by, name: st ? path.basename(f) : null, size: st?.size || null, updated_at: st ? st.mtime.toISOString() : null, slim };
     }),
   });
 });
@@ -16123,8 +16146,14 @@ app.post('/api/admin/workbooks/:key', authMiddleware, adminOnly, (req, res, next
   if (!workbooks.KEYS.includes(key)) return res.status(400).json({ error: `Unknown workbook: ${key}` });
   if (!db.USE_DB) return res.status(409).json({ error: 'On the office PC the dashboard reads this Excel file from the project folder — replace the file there.' });
   if (!req.file || !/\.xlsx$/i.test(req.file.originalname)) return res.status(400).json({ error: 'Choose an .xlsx file' });
-  try { XLSX.read(req.file.buffer, { type: 'buffer' }); }
+  let wb;
+  try { wb = XLSX.read(req.file.buffer, { type: 'buffer' }); }
   catch { return res.status(400).json({ error: 'This file could not be read as an Excel workbook' }); }
+  // A workbook with a sheet plan must hold at least one of those sheets
+  const plan = WORKBOOK_INFO[key].slim ? WORKBOOK_INFO[key].slim() : null;
+  if (plan && !plan.sheets.some(p => wb.SheetNames.includes(p.sheet))) {
+    return res.status(400).json({ error: `This workbook has none of the sheets the ${WORKBOOK_INFO[key].used_by} reads (${plan.sheets.map(p => `"${p.sheet}"`).join(', ')})` });
+  }
   try {
     await workbooks.save(key, req.file.originalname, req.file.buffer);
     cache.flushAll();   // reports built from this sheet recompute
