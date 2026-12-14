@@ -7557,13 +7557,66 @@ app.get('/api/kpi/operational-data', cached('operational-data', 3600, async () =
 }));
 
 // ─── Payroll Dashboard ─────────────────────────────────────────────────────────
-// Source: single consolidated workbook "Group Salary Sheet_24-09-26.xlsx".
-//   - "Group Salary Sheet_F.Y. 2026-27" sheet → all reports except Captive
-//   - "Captive F.Y. 2026-27" sheet            → Captive Billing report
-const PAYROLL_BASE     = path.join(__dirname, '..', 'Compliance & Payroll');
-const PAYROLL_WORKBOOK = path.join(PAYROLL_BASE, 'Group Salary Sheet_24-09-26.xlsx');
-const GROUP_SHEET_NAME = 'Group Salary Sheet_F.Y. 2026-27';
-const CAPTIVE_SHEET_NAME = 'Captive F.Y. 2026-27';
+// Source: the newest "Group Salary Sheet*.xlsx" in "Compliance & Payroll" (by file
+// modified time — e.g. "Group Salary Sheet_24-09-26 Vr.2.0.xlsx"). One workbook holds
+// both financial years:
+//   FY 2026-27  "Group Salary Sheet_F.Y. 2026-27" → all reports except Captive
+//               "Captive F.Y. 2026-27"            → Captive Billing report
+//   FY 2025-26  "Group Sheet 2025-26_Niraj"       → all reports except Captive
+//               "F.Y. 2025-26"                    → Captive Billing report
+const PAYROLL_BASE      = path.join(__dirname, '..', 'Compliance & Payroll');
+const PAYROLL_FILE_RE   = /^Group Salary Sheet.*\.xlsx$/i;
+const PAYROLL_FALLBACK  = path.join(PAYROLL_BASE, 'Group Salary Sheet_24-09-26.xlsx');
+function payrollWorkbookPath() {
+  try {
+    const files = fs.readdirSync(PAYROLL_BASE)
+      .filter(f => PAYROLL_FILE_RE.test(f) && !f.startsWith('~$'))
+      .map(f => ({ f, mtime: fs.statSync(path.join(PAYROLL_BASE, f)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime);
+    return files.length ? path.join(PAYROLL_BASE, files[0].f) : PAYROLL_FALLBACK;
+  } catch { return PAYROLL_FALLBACK; }
+}
+function payrollWorkbookAvailable() {
+  return db.USE_DB ? !!workbooks.stored('payroll') : fs.existsSync(payrollWorkbookPath());
+}
+
+// Per-FY salary sheets and their column headers. Each field lists the header(s) to
+// read; a later header in a list is used only when the earlier cell is blank.
+//   FY 2025-26 notes (older payroll layout):
+//   - interns carry their ID in "Intern" and their pay only in "Final Payable"
+//   - "Basic"/"PF - Employer" there are the full-month CTC figures; "BASIC" is the
+//     earned basic, and "PF - Employer" is blank for every Saasjoy row. Employer PF is
+//     therefore taken as equal to the employee PF actually deducted ("PF") — in the
+//     FY 2026-27 sheet the two are equal in every month.
+const PAYROLL_GROUP_SHEETS = [
+  {
+    fy: '2026-27', sheet: 'Group Salary Sheet_F.Y. 2026-27',
+    cols: {
+      emp_number: ['Employee Number'], gross: ['Gross(A)'], net_pay: ['Net Pay(A-B-C)'],
+      total_net_pay: ['Total Net Pay(A-B-C+D+E+F)'], basic: ['Basic'],
+      pf_employer: ['PF - Employer'], esi_employer: ['ESI Employer'],
+      pf_employee: ['PF Employee'], esi_employee: ['ESI Employee'],
+      professional_tax: ['Professional Tax'], professional_tax_extra: ['Statutory deduction- PT'],
+    },
+  },
+  {
+    fy: '2025-26', sheet: 'Group Sheet 2025-26_Niraj',
+    cols: {
+      emp_number: ['Employee Number', 'Intern'], gross: ['GROSS', 'Final Payable'], net_pay: ['NET PAY', 'Final Payable'],
+      total_net_pay: ['NET PAY', 'Final Payable'], basic: ['BASIC'],
+      pf_employer: ['PF'], esi_employer: ['ESI Employer'],
+      pf_employee: ['PF'], esi_employee: ['ESI'],
+      professional_tax: ['PROF TAX'], professional_tax_extra: [],
+    },
+    // A row with no Employee Number / Intern ID (e.g. a new joiner's first month) takes
+    // the number that name carries in that company's other months, else the name itself.
+    id_from_name: true,
+  },
+];
+const PAYROLL_CAPTIVE_SHEETS = [
+  { fy: '2026-27', sheet: 'Captive F.Y. 2026-27' },
+  { fy: '2025-26', sheet: 'F.Y. 2025-26' },
+];
 
 const COMPANY_NORMALIZE = {
   'devx':    'Dev Accelerator Limited',
@@ -7577,11 +7630,18 @@ function normalizeCompany(raw) {
 }
 
 // ── Main payroll data: one row per employee per payroll month ─────────────────
-function readGroupSalaryData() {
-  if (db.USE_DB ? !workbooks.stored('payroll') : !fs.existsSync(PAYROLL_WORKBOOK)) return [];
-  const wb = workbooks.read('payroll', PAYROLL_WORKBOOK);
-  const ws = wb.Sheets[GROUP_SHEET_NAME];
-  if (!ws) return [];
+// Reads every FY sheet in PAYROLL_GROUP_SHEETS that the workbook has; rows are only
+// kept when their payroll month belongs to that sheet's FY.
+function readGroupSalaryData(wb) {
+  const allRows = [];
+  for (const cfg of PAYROLL_GROUP_SHEETS) {
+    const ws = wb.Sheets[cfg.sheet];
+    if (ws) allRows.push(...readGroupSalarySheet(ws, cfg));
+  }
+  return allRows;
+}
+
+function readGroupSalarySheet(ws, cfg) {
   const raw = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null });
 
   // Find header row (row containing "Employee Number")
@@ -7591,28 +7651,54 @@ function readGroupSalaryData() {
   }
   if (hi === -1) return [];
 
+  // First occurrence wins: the FY 2025-26 sheet repeats some headers (e.g. "HRA")
   const colMap = {};
-  raw[hi].forEach((h, i) => { if (h) colMap[String(h).trim()] = i; });
+  raw[hi].forEach((h, i) => { if (h != null) { const k = String(h).trim(); if (k && !(k in colMap)) colMap[k] = i; } });
 
-  const get = (row, key) => {
-    const idx = colMap[key] ?? -1;
-    if (idx < 0 || row[idx] == null) return '';
-    return String(row[idx]).trim();
+  const blank = v => v == null || (typeof v === 'string' && v.trim() === '');
+  const cell = (row, keys) => {
+    for (const k of keys) {
+      const idx = colMap[k];
+      if (idx != null && !blank(row[idx])) return row[idx];
+    }
+    return null;
   };
-  const getNum = (row, key) => {
-    const idx = colMap[key] ?? -1;
-    if (idx < 0 || row[idx] == null) return 0;
-    const v = row[idx];
+  const get = (row, key) => { const v = cell(row, [key]); return v == null ? '' : String(v).trim(); };
+  const toNum = v => {
+    if (v == null) return 0;
     if (typeof v === 'number') return v;
-    const n = parseFloat(String(v).replace(/,/g, ''));
+    const n = parseFloat(String(v).replace(/,/g, ''));   // " -   " (Excel dash) → 0
     return isNaN(n) ? 0 : n;
   };
+  const num = (row, field) => toNum(cell(row, cfg.cols[field] || []));
+  const sumOf = (row, keys) => keys.reduce((s, k) => s + toNum(cell(row, [k])), 0);
 
-  const allRows = [];
+  const nameKey = row => `${get(row, 'Company Name').toLowerCase()}|${get(row, 'Employee Name').toLowerCase().replace(/\s+/g, ' ')}`;
+  const idByName = {};
+  const idsInMonth = new Set();   // "<company>|<month serial>|<id>" already on a numbered row
+  if (cfg.id_from_name) {
+    for (let r = hi + 1; r < raw.length; r++) {
+      const row = raw[r];
+      const id = row && cell(row, cfg.cols.emp_number);
+      if (id == null || !get(row, 'Employee Name')) continue;
+      idByName[nameKey(row)] = String(id).trim();
+      idsInMonth.add(`${get(row, 'Company Name').toLowerCase()}|${get(row, 'Payroll Month')}|${String(id).trim()}`);
+    }
+  }
+  // Borrowed number, unless another row already holds it that month (then the name)
+  const idFromName = row => {
+    const id = idByName[nameKey(row)];
+    if (id && !idsInMonth.has(`${get(row, 'Company Name').toLowerCase()}|${get(row, 'Payroll Month')}|${id}`)) return id;
+    return get(row, 'Employee Name');
+  };
+
+  const rows = [];
   for (let r = hi + 1; r < raw.length; r++) {
     const row = raw[r];
-    const empNum  = get(row, 'Employee Number');
+    if (!row) continue;
+    let empNum    = String(cell(row, cfg.cols.emp_number) ?? '').trim();
     const empName = get(row, 'Employee Name');
+    if (!empNum && empName && cfg.id_from_name) empNum = idFromName(row);
     if (!empNum || !empName || empNum.toLowerCase().startsWith('generated')) continue;
 
     // "Payroll Month" is an Excel date serial — first-of-month
@@ -7622,18 +7708,20 @@ function readGroupSalaryData() {
     const d = XLSX.SSF.parse_date_code(pmRaw);
     if (!d || !d.y) continue;
     const monthKey = `${d.y}-${String(d.m).padStart(2, '0')}`;
+    const rowFy = d.m >= 4 ? `${d.y}-${String(d.y + 1).slice(2)}` : `${d.y - 1}-${String(d.y).slice(2)}`;
+    if (rowFy !== cfg.fy) continue;
 
-    const basic        = getNum(row, 'Basic');
-    const pf_employer  = getNum(row, 'PF - Employer');
-    const esi_employer = getNum(row, 'ESI Employer');
-    const pf_employee  = getNum(row, 'PF Employee');
-    const esi_employee = getNum(row, 'ESI Employee');
-    const professional_tax = getNum(row, 'Professional Tax');
+    const basic        = num(row, 'basic');
+    const pf_employer  = num(row, 'pf_employer');
+    const esi_employer = num(row, 'esi_employer');
+    const pf_employee  = num(row, 'pf_employee');
+    const esi_employee = num(row, 'esi_employee');
+    const professional_tax = num(row, 'professional_tax') + sumOf(row, cfg.cols.professional_tax_extra || []);
     // EPS (AC-10) = 8.33% of basic, capped at ₹1,250 (only when PF is applicable)
     const eps          = pf_employer > 0 ? Math.min(Math.round(basic * 0.0833), 1250) : 0;
     const epf_employer = Math.max(0, pf_employer - eps);   // AC-1 (actual EPF)
 
-    allRows.push({
+    rows.push({
       company: normalizeCompany(get(row, 'Company Name')),
       month: monthKey,
       emp_number:    empNum,
@@ -7643,14 +7731,14 @@ function readGroupSalaryData() {
       captive:       get(row, 'Captive (Y/N)').toLowerCase() === 'yes' ? 'Yes' : 'No', // collapses stray "0"/blank into a clean No
       department:    get(row, 'Department'),
       job_title:     get(row, 'Job Title'),
-      gross:         getNum(row, 'Gross(A)'),
-      net_pay:       getNum(row, 'Net Pay(A-B-C)'),
-      total_net_pay: getNum(row, 'Total Net Pay(A-B-C+D+E+F)'),
+      gross:         num(row, 'gross'),
+      net_pay:       num(row, 'net_pay'),
+      total_net_pay: num(row, 'total_net_pay'),
       basic, pf_employer, esi_employer, pf_employee, esi_employee,
       professional_tax, eps, epf_employer,
     });
   }
-  return allRows;
+  return rows;
 }
 
 // ── Captive salary: one row per captive employee, wide month-by-month layout ──
@@ -7658,11 +7746,38 @@ function readGroupSalaryData() {
 //         | <12 month gross cols> | Total | <12mo % block per company> x N companies | ...
 // The 12-month % blocks are verified against the sheet's own "Total_<Company>" labels
 // and cross-checked (gross × % sums back to the sheet's own quarterly subtotal row).
-function readCaptiveSalaryData() {
-  if (db.USE_DB ? !workbooks.stored('payroll') : !fs.existsSync(PAYROLL_WORKBOOK)) return { employees: [], monthKeys: [], companyOrder: [] };
-  const wb = workbooks.read('payroll', PAYROLL_WORKBOOK);
-  const ws = wb.Sheets[CAPTIVE_SHEET_NAME];
-  if (!ws) return { employees: [], monthKeys: [], companyOrder: [] };
+// The FY 2025-26 sheet has no "Total_<Company>" labels; its block names ("Devx", "Phi",
+// "Saasjoy", "Eezily") sit in the title row above the header instead.
+// Company codes are the dashboard's short names (DevX / Neddle / Saasjoy / Eezily).
+function captiveCompanyCode(label) {
+  const s = String(label || '').trim();
+  const l = s.toLowerCase();
+  if (/devx/.test(l)) return 'DevX';
+  if (/neddle|needle|phi/.test(l)) return 'Neddle';   // Phi Designs = Neddle And Thread Designs
+  if (/saasjoy/.test(l)) return 'Saasjoy';
+  if (/eezily/.test(l)) return 'Eezily';
+  return s;
+}
+
+// Every FY's captive sheet, merged. Each employee entry belongs to one FY sheet (so its
+// department is that year's), and only carries that year's months.
+function readCaptiveSalaryData(wb) {
+  const out = { employees: [], monthKeys: [], companyOrder: [], sources: {} };
+  for (const cfg of PAYROLL_CAPTIVE_SHEETS) {
+    const ws = wb.Sheets[cfg.sheet];
+    if (!ws) continue;
+    const part = readCaptiveSheet(ws);
+    if (!part.employees.length) continue;
+    part.employees.forEach(e => { e.fy = cfg.fy; out.employees.push(e); });
+    part.monthKeys.forEach(m => { if (!out.monthKeys.includes(m)) out.monthKeys.push(m); });
+    part.companyOrder.forEach(c => { if (!out.companyOrder.includes(c)) out.companyOrder.push(c); });
+    out.sources[cfg.fy] = cfg.sheet;
+  }
+  out.monthKeys.sort();
+  return out;
+}
+
+function readCaptiveSheet(ws) {
   const raw = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null });
 
   let hi = -1;
@@ -7689,7 +7804,18 @@ function readCaptiveSalaryData() {
   for (let i = totalIdx + 1; i < header.length; i++) {
     const h = header[i];
     if (typeof h === 'string' && h.startsWith('Total_')) {
-      const name = h.slice(6);
+      const name = captiveCompanyCode(h.slice(6));
+      if (!companyOrder.includes(name)) companyOrder.push(name);
+    }
+  }
+  // No "Total_" labels (FY 2025-26 layout): read the block names from the title row
+  // above the header, one per 12-month block, up to the "Total Percentage" block.
+  if (!companyOrder.length && hi > 0) {
+    const titles = raw[hi - 1] || [];
+    for (let b = totalIdx + 1; b < header.length; b += 12) {
+      const t = titles[b];
+      if (t == null || /total/i.test(String(t))) break;
+      const name = captiveCompanyCode(t);
       if (!companyOrder.includes(name)) companyOrder.push(name);
     }
   }
@@ -7779,8 +7905,10 @@ app.post('/api/payroll/auth', (req, res) => {
 });
 
 app.get('/api/payroll/data', payrollAuth, cached('payroll-data', 3600, async () => {
-  const rows          = readGroupSalaryData();
-  const captiveSalary = readCaptiveSalaryData();
+  if (!payrollWorkbookAvailable()) return { rows: [], captiveSalary: { employees: [], monthKeys: [], companyOrder: [], sources: {} }, pfEsicPt: [] };
+  const wb            = workbooks.read('payroll', payrollWorkbookPath());
+  const rows          = readGroupSalaryData(wb);
+  const captiveSalary = readCaptiveSalaryData(wb);
   const pfEsicPt       = buildPfEsicPt(rows);
   return { rows, captiveSalary, pfEsicPt };
 }));
@@ -15963,7 +16091,7 @@ app.get('/api/cron/pocm', cronAuth, async (req, res) => {
 // stored copy, replaced by uploading a new .xlsx here.
 const WORKBOOK_INFO = {
   branch_seats: { label: 'Branch-wise Total Seats',   used_by: 'Occupancy & capacity',  file: () => BRANCH_SEATS_FILE },
-  payroll:      { label: 'Group Salary Sheet',        used_by: 'Payroll Dashboard',     file: () => PAYROLL_WORKBOOK },
+  payroll:      { label: 'Group Salary Sheet',        used_by: 'Payroll Dashboard',     file: () => payrollWorkbookPath() },
   loans:        { label: 'Loan Data',                 used_by: 'Loan Module',           file: () => LOAN_FILE },
   rent_module:  { label: 'Rent Recurring Module',     used_by: 'Rent report — Agreed',  file: () => { const p = require('./rent-agreed').pickLocalWorkbook(); return p ? path.join(__dirname, '..', p.f) : null; } },
 };

@@ -113,9 +113,18 @@ for (const f of fs.existsSync(SNAP_DIR) ? fs.readdirSync(SNAP_DIR).filter(f => f
 // Excel workbooks read at runtime (server/workbooks.js) — same paths as index.js / rent-agreed.js
 const { pickLocalWorkbook, ROOT } = require('./rent-agreed');
 const rentPick = pickLocalWorkbook();
+// Newest "Group Salary Sheet*.xlsx" by modified time — same pick as index.js payrollWorkbookPath()
+const payrollPick = (() => {
+  const dir = path.join(ROOT, 'Compliance & Payroll');
+  const files = fs.existsSync(dir) ? fs.readdirSync(dir)
+    .filter(f => /^Group Salary Sheet.*\.xlsx$/i.test(f) && !f.startsWith('~$'))
+    .map(f => ({ f, mtime: fs.statSync(path.join(dir, f)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime) : [];
+  return path.join(dir, files.length ? files[0].f : 'Group Salary Sheet_24-09-26.xlsx');
+})();
 const WORKBOOK_FILES = {
   branch_seats: path.join(ROOT, 'Branch wise Total Seat.xlsx'),
-  payroll:      path.join(ROOT, 'Compliance & Payroll', 'Group Salary Sheet_24-09-26.xlsx'),
+  payroll:      payrollPick,
   loans:        path.join(ROOT, 'Loan Module', 'Loan Data Final (1).xlsx'),
   rent_module:  rentPick ? path.join(ROOT, rentPick.f) : null,
 };

@@ -92,12 +92,14 @@ function deptCountsForMonth(scopedAllRows, month) {
   const src = month ? scopedAllRows.filter(r => r.month === month) : scopedAllRows;
   const dMap = {};
   src.forEach(r => {
-    if (!r.department) return;
-    if (!dMap[r.department]) dMap[r.department] = { _all: new Set(), _byCo: {} };
-    const id = r.emp_number || r.name;
-    if (!dMap[r.department]._byCo[r.company]) dMap[r.department]._byCo[r.company] = new Set();
-    dMap[r.department]._byCo[r.company].add(id);
-    dMap[r.department]._all.add(id);
+    // FY 2025-26 sheet leaves Department blank on some rows (all of Saasjoy) — keep
+    // them on their own line so this report's totals still equal the headcount
+    const dept = r.department || 'Department not given';
+    if (!dMap[dept]) dMap[dept] = { _all: new Set(), _byCo: {} };
+    const id = `${r.company}|${r.emp_number || r.emp_name}`;
+    if (!dMap[dept]._byCo[r.company]) dMap[dept]._byCo[r.company] = new Set();
+    dMap[dept]._byCo[r.company].add(id);
+    dMap[dept]._all.add(id);
   });
   const result = {};
   Object.entries(dMap).forEach(([dept, d]) => {
@@ -336,12 +338,19 @@ function PayrollDashboardContent({ token, onLocked }) {
   const currentMonth = useMemo(() =>
     availableMonths.length ? availableMonths[availableMonths.length - 1] : '', [availableMonths]);
 
+  // Latest month of the selected FY — the month the KPI cards and Report 7 open on
+  // (FY 2026-27 → the newest month; FY 2025-26 → Mar 2026)
+  const fyLastMonth = useMemo(() => {
+    const ms = availableMonths.filter(m => !fy || fyOf(m) === fy);
+    return ms.length ? ms[ms.length - 1] : currentMonth;
+  }, [availableMonths, fy, currentMonth]);
+
   const filteredRows = useMemo(() =>
     scopedRows.filter(r => filteredMonths.includes(r.month)), [scopedRows, filteredMonths]);
 
   // ── KPI values ────────────────────────────────────────────────────────────
   const currentMonthRows = useMemo(() =>
-    scopedRows.filter(r => r.month === currentMonth), [scopedRows, currentMonth]);
+    scopedRows.filter(r => r.month === fyLastMonth), [scopedRows, fyLastMonth]);
 
   const totalEmp = currentMonthRows.length;
   const totalGrossMonth = currentMonthRows.reduce((s, r) => s + r.gross, 0);
@@ -416,7 +425,11 @@ function PayrollDashboardContent({ token, onLocked }) {
   const promoterCategories = useMemo(() =>
     [...new Set(rows.map(r => r.category).filter(c => c && c !== 'Employee'))].sort(), [rows]);
 
-  useEffect(() => { if (availableMonths.length)     setR5Months(availableMonths); }, [availableMonths]);
+  // Month filter starts on the selected FY's months (any month can still be picked)
+  useEffect(() => {
+    const ms = availableMonths.filter(m => !fy || fyOf(m) === fy);
+    if (ms.length) setR5Months(ms);
+  }, [availableMonths, fy]);
   useEffect(() => { if (promoterCategories.length)   setR5Categories(promoterCategories); }, [promoterCategories]);
 
   const promoterRows = useMemo(() =>
@@ -475,7 +488,8 @@ function PayrollDashboardContent({ token, onLocked }) {
 
   // ── Report 7: Net Salary Payable (selectable month, company-wise) ─────────
   const [r7Month, setR7Month] = useState('');
-  useEffect(() => { if (currentMonth && !r7Month) setR7Month(currentMonth); }, [currentMonth, r7Month]);
+  // Opens on the selected FY's latest month, and moves with the FY dropdown
+  useEffect(() => { if (fyLastMonth) setR7Month(fyLastMonth); }, [fyLastMonth]);
 
   const r7MonthRows = useMemo(() =>
     scopedRows.filter(r => r.month === r7Month), [scopedRows, r7Month]);
@@ -637,11 +651,11 @@ function PayrollDashboardContent({ token, onLocked }) {
 
       {/* ── KPI row ── */}
       <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
-        <KCard label={`Total Employees — ${monthLabel(currentMonth)}`}
+        <KCard label={`Total Employees — ${monthLabel(fyLastMonth)}`}
           value={totalEmp.toLocaleString('en-IN')}
           sub={selectedCompanies.map(c => `${CO_SHORT[c]} ${currentMonthRows.filter(r=>r.company===c).length}`).join(' · ')}
           icon={Users} color="#1C4942" />
-        <KCard label={`Total Gross Salary — ${monthLabel(currentMonth)}`}
+        <KCard label={`Total Gross Salary — ${monthLabel(fyLastMonth)}`}
           value={INR(totalGrossMonth)}
           sub={selectedCompanies.map(c => `${CO_SHORT[c]} ${INR(currentMonthRows.filter(r=>r.company===c).reduce((s,r)=>s+r.gross,0))}`).join(' · ')}
           icon={IndianRupee} color="#15803D" />
@@ -925,7 +939,7 @@ function PayrollDashboardContent({ token, onLocked }) {
             </thead>
             <tbody>
               {promoterRows.map((r, i) => (
-                <tr key={`${r.emp_number}-${r.month}`} style={{ background: i%2===0?'transparent':'rgba(0,0,0,0.015)' }}>
+                <tr key={`${r.company}-${r.emp_number}-${r.month}-${i}`} style={{ background: i%2===0?'transparent':'rgba(0,0,0,0.015)' }}>
                   <td style={{ ...tdSt, color: '#18191B' }}>{r.emp_name}</td>
                   <td style={{ ...tdSt }}>
                     <span style={{ background: 'rgba(245,158,11,0.15)', color: '#B45309', borderRadius: 4, padding: '1px 7px', fontSize: '0.7rem', fontWeight: 600 }}>{r.category}</span>
@@ -1119,7 +1133,7 @@ function PayrollDashboardContent({ token, onLocked }) {
                   </tbody>
                 </TblWrap>
                 <div style={{ padding: '0.6rem 1.25rem', borderTop: '1px solid #DFE7E3', color: '#9BA8B0', fontSize: '0.7rem' }}>
-                  Source: "Captive F.Y. 2026-27" sheet · Bill to entity = employee's monthly gross × that employee's allocation % for the entity · Only employees with Captive = Yes appear on this sheet
+                  Source: "{raw?.captiveSalary?.sources?.[fy] || 'Captive F.Y. 2026-27'}" sheet · Bill to entity = employee's monthly gross × that employee's allocation % for the entity · Only employees with Captive = Yes appear on this sheet
                 </div>
               </>
             );
@@ -1283,7 +1297,7 @@ function PayrollDashboardContent({ token, onLocked }) {
               <tr><td colSpan={9} style={{ ...tdSt, textAlign: 'center', color: '#9BA8B0' }}>No employees match the filter</td></tr>
             )}
             {empTableRows.slice(0, 200).map((r, i) => (
-              <tr key={`${r.emp_number}-${r.month}`} style={{ background: i%2===0?'transparent':'rgba(0,0,0,0.015)' }}>
+              <tr key={`${r.company}-${r.emp_number}-${r.month}-${i}`} style={{ background: i%2===0?'transparent':'rgba(0,0,0,0.015)' }}>
                 <td style={{ ...tdSt, color: '#18191B' }}>{r.emp_name}</td>
                 <td style={{ ...tdSt, color: '#5D6C7B', fontSize: '0.75rem' }}>{monthLabel(r.month)}</td>
                 <td style={{ ...tdSt, color: '#5D6C7B', fontSize: '0.75rem' }}>{CO_SHORT[r.company] || r.company}</td>
