@@ -28,7 +28,7 @@ const base = c => ({ company: c.company, zoho_cname: c.zoho_cname, zoho_bname: c
  * A hand-kept amount typed over in place: Enter or leaving the box saves, Escape cancels. The amount is selected when the box opens,
  * so typing replaces it (as in Excel) instead of adding digits to it.
  */
-function InlineAmount({ label, current, display, placeholder = '', canEdit, onSave, onError }) {
+export function InlineAmount({ label, current, display, placeholder = '', canEdit, onSave, onError }) {
   const [edit, setEdit] = useState(false);
   const [val, setVal] = useState('');
   const [busy, setBusy] = useState(false);

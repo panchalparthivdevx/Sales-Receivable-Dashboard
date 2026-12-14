@@ -67,8 +67,10 @@ export function ItemPicker({ company, clientId, value, onPick, exclude = [] }) {
  * edit: { client, contract (null = a new line), field }
  */
 export function TermEditor({ edit, onClose, onSaved }) {
+  // edit.save / labels / sub / name: another kind of line (a Rent Expense owner line) saved its own way, with its own field names
   const { client: c, contract: k, field } = edit;
   const kind = KIND[field];
+  const label = { ...LABEL, ...(edit.labels || {}) }[field];
   const cur = k ? (field === 'item' ? '' : k.now[field]) : '';
   const [val, setVal] = useState(blank(cur) ? '' : String(cur));
   const [item, setItem] = useState(k && field === 'item' ? { item_id: k.item_id, item_name: k.item_name } : null);
@@ -87,13 +89,14 @@ export function TermEditor({ edit, onClose, onSaved }) {
       const body = { ...base(c) };
       if (isItem) Object.assign(body, item);
       else { body.fields = { [field]: val.trim() }; if (correction) body.correction = true; else if (from) body.from = from; }
-      if (k) await cf.saveContract(c.id, k.id, body);
+      if (edit.save) await edit.save(body);
+      else if (k) await cf.saveContract(c.id, k.id, body);
       else await cf.addContract(c.id, body);
-      onSaved(`${c.client}${k ? ` · ${itemText(k)}` : ''}: ${LABEL[field]} ${isItem ? `set to ${item.item_name}` : `${val.trim() === '' ? 'cleared' : `set to ${fmtTerm(val.trim().replace(/[₹,\s]/g, ''), kind)}`}${correction ? ' (correction, from the beginning)' : from ? ` from ${dmy(from)}` : ''}`}.`);
+      onSaved(`${edit.name || `${c.client}${k ? ` · ${itemText(k)}` : ''}`}: ${label} ${isItem ? `set to ${item.item_name}` : `${val.trim() === '' ? 'cleared' : `set to ${fmtTerm(val.trim().replace(/[₹,\s]/g, ''), kind)}`}${correction ? ' (correction, from the beginning)' : from ? ` from ${dmy(from)}` : ''}`}.`);
     } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
   }
   return (
-    <Modal title={`${LABEL[field]}`} sub={`${c.client}${c.branch ? ` — ${c.branch}` : ''}${k ? ` · ${itemText(k)}` : ' · new item line'}`} onClose={onClose}
+    <Modal title={label} sub={edit.sub || `${c.client}${c.branch ? ` — ${c.branch}` : ''}${k ? ` · ${itemText(k)}` : ' · new item line'}`} onClose={onClose}
       footer={<><button type="button" style={S.ghost} onClick={onClose}>Cancel</button><button type="button" style={S.primary} disabled={busy || !ready} onClick={save}>{busy ? 'Saving…' : 'Save'}</button></>}>
       {err && <div style={S.error}>{err}</div>}
       {isItem ? (
@@ -104,8 +107,8 @@ export function TermEditor({ edit, onClose, onSaved }) {
       ) : (
         <>
           {tl.length > 0 && <div style={{ ...S.small, marginBottom: 8 }}>{tl.map((t, i) => <div key={i}>{t.from ? `From ${dmy(t.from)}` : 'From the beginning'}: <b>{fmtTerm(t.value, kind) || '(cleared)'}</b>{t.by ? ` — ${t.by}${t.at ? `, ${dtm(t.at)}` : ''}` : ''}</div>)}</div>}
-          <Field label={`New ${LABEL[field]}`}>
-            <input style={full} autoFocus onFocus={e => { if (kind !== 'date') e.target.select(); }} aria-label={`New ${LABEL[field]}`} type={kind === 'date' ? 'date' : 'text'} inputMode={kind === 'date' ? undefined : 'decimal'} value={val} placeholder={kind === 'pct' ? 'e.g. 5' : kind === 'amount' ? 'e.g. 100000' : ''} onChange={e => setVal(e.target.value)} />
+          <Field label={`New ${label}`}>
+            <input style={full} autoFocus onFocus={e => { if (kind !== 'date') e.target.select(); }} aria-label={`New ${label}`} type={kind === 'date' ? 'date' : 'text'} inputMode={kind === 'date' ? undefined : 'decimal'} value={val} placeholder={kind === 'pct' ? 'e.g. 5' : kind === 'amount' ? 'e.g. 100000' : ''} onChange={e => setVal(e.target.value)} />
           </Field>
           {field === 'monthly_amount' && <div style={{ ...S.small, marginTop: 4 }}>The first amount is the amount before the Escalation Date. A changed amount is the amount in force from its date; later escalations apply to it.</div>}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 10, alignItems: 'end' }}>

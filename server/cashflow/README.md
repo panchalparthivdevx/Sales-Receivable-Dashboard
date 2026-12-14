@@ -4,7 +4,7 @@ The monthly management cash flow in the user's own format (the workbook "Cashflo
 
 The page opens on the **Cashflow Summary**. Tabs:
 - **Inflow:** Cashflow Summary, Bank Balances, Client Receivables, Other Inflows (below).
-- **Outflow, Phase 1:** Overview, Brokerage Charges, Rent Expense, Electricity Charges (the rest of this file). The outflow rows of the summary follow once the user shares the Outflow format.
+- **Outflow, Phase 1:** Overview, Brokerage Charges, Rent Expense (the Client Receivables layout since 14 Dec 2026 — below), Electricity Charges (the rest of this file). The outflow rows of the summary follow once the user shares the Outflow format.
 
 ## Inflow (the "Cashflow Format" workbook)
 
@@ -56,9 +56,23 @@ Stored on the client row as `contracts: [{ id, item_id, item_name, versions: [{ 
 
 **Kept per company:** `inflow_<co>` (clients, other inflows, bank mappings, imports — manual, never touched by a refresh), `inv_<co>_<YYYY-MM>`, `invi_<co>`, `istatus_<co>`, `bacc_<co>`, `bal_<co>`, `cust_<co>`, `br_<co>`, `items_<co>`; settings in `config.inflow` (opening month). Rights: the module tick shows everything; **Plan** adds / edits clients, imports and other inflows; **Configure** maps bank accounts, sets the opening month and refreshes.
 
+## Rent Expense — the Client Receivables layout (since 14 Dec 2026)
+
+The **Rent Expense** tab was rebuilt in the Client Receivables layout at the user's request and **replaces** the Phase 1 rent tab (its budgets, initiations and stored entries are kept, no longer shown on that tab; the Overview still counts rent). Code: `lib/rent.js` (engine), `lib/rentList.js` (owner list download / import), `rentRoutes.js` (`/api/cashflow/rent/*`), client `cashflow/RentTab.js`. It reads no Zoho of its own: the bills are the ones the outflow reading keeps (`bd_<co>_<YYYY-MM>`), the chart of accounts `coa_<co>`.
+
+- **Two tables, never mixed:** **Rent** (bill lines on the "Office Rent" account tree — Settings → Categories) first, **Maintenance (CAM)** ("Property Maintenance" tree) below.
+- **Branch → Office No. → Owner.** A line = kind × owner (Zoho vendor) × branch × office. An office with several owners has an **office total** row; every branch a **branch total** row (collapsed by default, "Expand all branches"); "Total — all branches" at the bottom. An owner leasing several offices has a line under each office (never combined).
+- **Office number**: from the bill line ("BINORI B SQUARE III Office No. 1001"), else the owner's name ("… (1001)", "… 206 & 207", "(SURAT 301 & 302)"); a line without one takes the owner's only office named on their other lines (KUNAL … (404 & 405) billing "405" → 405). Floors ("11th"), years and 5-digit numbers are never office numbers. Else **"Office not stated"** until the team sets it (click the office cell, or "Office No." in the owner list) — kept as `office_label`, Zoho unchanged. Checked 14 Dec on the PC's bills: Rent 233 lines, 30 branches, 122 offices, 45 with several owners; CAM 37 lines; ~100 lines without an office number (whole-floor landlords, co-owner groups at Notus / Ishan / The First C 2nd Floor).
+- **One bill, several parts**: each (kind, office) gets its share — its lines with their GST over all lines — which also splits the bill's TDS (line TDS, else by Basic), payments, vendor credits and Zoho's balance; the shares add up to the bill.
+- **Per month** (the bill's date): Monthly Rent / CAM (the line's terms — the same `lib/contracts.js` dated changes, pro-rata and compounding escalation as Client Receivables — or a month's own amount typed in its cell), Basic Amount, Bill Amt. (Basic + GST), TDS, Payable Amount (Zoho's net), Payment Date, Payment Amount, Outstanding **as of** the "Payables as of" date. A payment made before the bill's date (an advance) counts from the day Zoho applied it. Any bill whose outstanding differs from Zoho's balance is listed; bills dated before the opening month still unpaid are a notice (Rent / CAM), not in the months.
+- **Terms of a line** (Monthly amount, Agreement Start / End, Lock-in End, Escalation Date / %, Security Deposit): click to change — a value that already had one needs its **effective date** or "Correction", a first entry does not; a dated change can be taken back in the owner pop-up. Stored per line in `rent_<co>.rows[id].contract`; the line id is a hash of kind × owner × branch × office as read (`r` + 18 hex).
+- **Owner pop-up** (click the owner): how many offices they lease, each line (branch, office, Rent / CAM) with its monthly amount and its **outstanding on every bill read** (also before the opening month), totals per kind, the terms and their changes.
+- **Download owner list / Import from Excel**: one sheet "Rent Expense" — a "Rent" section then a "Maintenance (CAM)" section; Branch Name, Office No., Owner, the terms, Effective From (blank = from the beginning), the last billed amount, **Row ID (do not change)**. A row lands on its line by Row ID (else kind + branch + owner + office); an Office No. typed there becomes the line's office number; untouched rows change nothing; values changed in the app are never overwritten (reported as kept).
+- Rights: the module tick sees everything and downloads the list; **Plan** changes terms, office numbers, a month's amount, and imports.
+
 ## Outflow, Phase 1
 
-Phase 1 covers three outflow categories, each with its own tab: **Brokerage Charges**, **Rent Expense** and **Electricity Charges**, plus the monthly overview. The other outflow categories follow once the user shares the Outflow format.
+Phase 1 covers three outflow categories, each with its own tab: **Brokerage Charges**, **Rent Expense** and **Electricity Charges**, plus the monthly overview. The other outflow categories follow once the user shares the Outflow format. (Since 14 Dec 2026 the Rent Expense tab shows the layout above; the rules below still drive the Overview and the other two tabs.)
 
 ## Where the figures come from
 

@@ -30,6 +30,7 @@ const IC = require('./lib/inflowConfig');
 const SY = require('./lib/sync');
 const ISY = require('./lib/inflowSync');
 const inflowRoutes = require('./inflowRoutes');
+const rentRoutes = require('./rentRoutes');
 const ZR = require('../gstr2b/lib/zohoRead');
 
 const router = express.Router();
@@ -485,6 +486,8 @@ inflowRoutes.mount(router, {
   gate, wrap, bad, byName, newId, audit, companyOf, companiesOf, need, today, upload, background,
   stepSeconds: async () => Number(IS_VERCEL ? (await cfgNow()).settings.step_seconds_online : (await cfgNow()).settings.step_seconds_pc) || 230,
 });
+// Rent Expense in the Client Receivables layout (14 Dec 2026) — rentRoutes.js
+rentRoutes.mount(router, { gate, wrap, bad, byName, audit, companyOf, need, today, upload });
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 // eslint-disable-next-line no-unused-vars

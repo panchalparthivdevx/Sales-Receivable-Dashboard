@@ -48,6 +48,14 @@ export const cf = {
   clientList:    (company)             => axios.get(`${B}/inflow/client-list`, { params: { company }, responseType: 'blob' })
     .then(r => ({ blob: r.data, name: (/filename="([^"]+)"/.exec(r.headers['content-disposition'] || '') || [])[1] || 'Client list.xlsx' }))
     .catch(async e => { const b = e.response && e.response.data; if (b && typeof b.text === 'function') { try { e.response.data = JSON.parse(await b.text()); } catch { /* not JSON */ } } throw e; }),
+  // Rent Expense (the Client Receivables layout for rent and CAM bills — server/cashflow/rentRoutes.js)
+  rentView:      (params)              => axios.get(`${B}/rent/view`, { params }).then(d),
+  rentSave:      (id, body)            => axios.put(`${B}/rent/rows/${id}`, body).then(d),
+  rentDelVersion: (id, from, company)  => axios.delete(`${B}/rent/rows/${id}/versions/${from}`, { params: { company } }).then(d),
+  rentImport:    (company, file, dry)  => { const f = new FormData(); f.append('company', company); if (dry) f.append('dry_run', '1'); f.append('file', file); return axios.post(`${B}/rent/import`, f).then(d); },
+  rentList:      (company)             => axios.get(`${B}/rent/list`, { params: { company }, responseType: 'blob' })
+    .then(r => ({ blob: r.data, name: (/filename="([^"]+)"/.exec(r.headers['content-disposition'] || '') || [])[1] || 'Rent Expense owner list.xlsx' }))
+    .catch(async e => { const b = e.response && e.response.data; if (b && typeof b.text === 'function') { try { e.response.data = JSON.parse(await b.text()); } catch { /* not JSON */ } } throw e; }),
   addClient:     (body)                => axios.post(`${B}/inflow/clients`, body).then(d),
   saveClient:    (id, body)            => axios.put(`${B}/inflow/clients/${encodeURIComponent(id)}`, body).then(d),
   delClient:     (id, company)         => axios.delete(`${B}/inflow/clients/${encodeURIComponent(id)}`, { params: { company } }).then(d),

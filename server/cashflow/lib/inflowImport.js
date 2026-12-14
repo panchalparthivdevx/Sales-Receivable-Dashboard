@@ -345,4 +345,4 @@ function applyImport(doc, parsed, { customers = [], branches = [], items = [], p
   return { actions, counts };
 }
 
-module.exports = { parseWorkbook, applyImport, findCustomer, findBranch, toDate, toAmount };
+module.exports = { parseWorkbook, applyImport, findCustomer, findBranch, toDate, toAmount, toPct };

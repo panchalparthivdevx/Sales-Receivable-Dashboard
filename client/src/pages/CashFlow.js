@@ -12,10 +12,11 @@ import InflowSummary from './cashflow/inflow/InflowSummary';
 import BankTab from './cashflow/inflow/BankTab';
 import ReceivablesTab from './cashflow/inflow/ReceivablesTab';
 import OtherInflowsTab from './cashflow/inflow/OtherInflowsTab';
+import RentTab from './cashflow/RentTab';
 
 // ─── Management Cash Flow ───
 // Inflow (the user's "Cashflow Format" workbook): Cashflow Summary (default), Bank Balances, Client Receivables, Other Inflows.
-// Outflow, Phase 1: Overview, Brokerage Charges, Rent Expense, Electricity Charges.
+// Outflow, Phase 1: Overview, Brokerage Charges, Rent Expense (the Client Receivables layout since 14 Dec 2026 — RentTab), Electricity Charges.
 // Server: server/cashflow (reads Zoho Books only). Every figure opens what is behind it.
 
 const INFLOW_TABS = [['summary', 'Cashflow Summary'], ['bank', 'Bank Balances'], ['receivables', 'Client Receivables'], ['others', 'Other Inflows']];
@@ -37,7 +38,10 @@ export default function CashFlow() {
   const [audit, setAudit] = useState(null);
 
   const isInflow = INFLOW_TABS.some(([k]) => k === tab);
-  const isOutflow = OUTFLOW_KEYS.includes(tab);
+  const isRent = tab === 'rent';                 // its own view, with the inflow tabs' filters (opening month, up to, as of)
+  const isOutflow = OUTFLOW_KEYS.includes(tab) && !isRent;
+  const [rview, setRview] = useState(null);
+  const [rloading, setRloading] = useState(false);
 
   const loadMeta = useCallback(() => cf.meta().then(m => {
     setMeta(m);
@@ -65,6 +69,14 @@ export default function CashFlow() {
   }, [filters]);
   const inflowKey = filters ? `${filters.company}|${filters.from}|${filters.to}|${filters.asOf}` : '';
   useEffect(() => { if (isInflow) loadInflow(); }, [inflowKey, isInflow]); // eslint-disable-line react-hooks/exhaustive-deps
+  const loadRent = useCallback(async () => {
+    if (!filters) return;
+    setRloading(true);
+    try { setRview(await cf.rentView({ company: filters.company === 'all' ? undefined : filters.company, from: filters.from, to: filters.to || undefined, as_of: filters.asOf || undefined })); setError(''); }
+    catch (e) { setError(errMsg(e)); }
+    finally { setRloading(false); }
+  }, [filters]);
+  useEffect(() => { if (isRent) loadRent(); }, [inflowKey, isRent]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // keep the open drawer on the fresh figures after a change
   const openObj = useMemo(() => {
@@ -82,7 +94,7 @@ export default function CashFlow() {
   const catLabel = k => meta.categories.find(c => c.key === k)?.label || k;
   const setF = patch => setFilters(f => ({ ...f, ...patch }));
   const months = fyMonths(filters.fy);
-  const statuses = view?.statuses || meta.status || {};
+  const statuses = (isRent ? rview?.statuses : view?.statuses) || meta.status || {};
   const istatuses = iview?.statuses || meta.inflow?.status || {};
   const waiting = Object.values(statuses).reduce((s, x) => s + (x?.remaining || 0), 0);
   const iwaiting = Object.values(istatuses).reduce((s, x) => s + (x?.remaining || 0), 0);
@@ -92,6 +104,7 @@ export default function CashFlow() {
   const openBudget = b => (b.advance ? setOpen({ type: 'advance', pid: b.advance.pid, obj: b.advance }) : setOpen({ type: 'budget', id: b.id, obj: b }));
   const changed = async () => { await loadView(); };
   const inflowChanged = async msg => { if (msg) setOk(msg); await loadInflow(); };
+  const rentChanged = async msg => { if (msg) setOk(msg); await loadRent(); };
 
   // opening month: from the reading window's first month up to the current month; last month: up to three years on
   const startM = meta.inflow?.start_month || meta.current_month;
@@ -103,7 +116,7 @@ export default function CashFlow() {
     try {
       const r = await cf.refresh({ company, reload_accounts: reloadAccounts });
       setOk(`Reading Zoho for about ${Math.round(r.seconds / 60)} minute(s) in the background (bills, then invoices and bank balances) — the figures update as they come in. Press Reload in a minute.`);
-      setTimeout(() => { loadMeta(); if (isInflow) loadInflow(); if (isOutflow) loadView(); }, 15000);
+      setTimeout(() => { loadMeta(); if (isInflow) loadInflow(); if (isOutflow) loadView(); if (isRent) loadRent(); }, 15000);
     } catch (e) { setError(errMsg(e)); }
   }
   async function copyBudgets(cat) {
@@ -129,7 +142,7 @@ export default function CashFlow() {
         </div>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           <span style={S.small}>{running ? 'Reading Zoho…' : lastStep ? `Zoho read ${dtm(lastStep)}` : 'Zoho not read yet'}{isInflow ? (iwaiting ? ` · ${iwaiting} invoice(s) waiting` : '') : (waiting ? ` · ${waiting} bill(s) waiting` : '')}</span>
-          <button type="button" style={S.ghost} onClick={() => { loadMeta(); if (isInflow) loadInflow(); if (isOutflow) loadView(); }}><RefreshCw size={12} /> Reload</button>
+          <button type="button" style={S.ghost} onClick={() => { loadMeta(); if (isInflow) loadInflow(); if (isOutflow) loadView(); if (isRent) loadRent(); }}><RefreshCw size={12} /> Reload</button>
           {rights.config && <button type="button" style={S.btn} onClick={() => refresh()}><RefreshCw size={12} /> Refresh from Zoho</button>}
           {rights.plan && isOutflow && <button type="button" style={S.primary} onClick={() => setForm({ category: ['brokerage', 'rent', 'electricity'].includes(tab) ? tab : 'rent', planned_month: filters.month, company: filters.company === 'all' ? meta.companies[0].id : filters.company })}><Plus size={13} /> Budget line</button>}
         </div>
@@ -144,7 +157,7 @@ export default function CashFlow() {
         ) : (
           <div><span style={S.label}>Company</span><div style={{ ...S.input, background: '#F9F9F9', color: '#5D6C7B' }} title={`Zoho organisation ${meta.companies[0].org_id}`}>{meta.companies[0].name}</div></div>
         )}
-        {isInflow && <>
+        {(isInflow || isRent) && <>
           <label><span style={S.label}>Opening month</span>
             <select style={S.select} value={filters.from} title="Bank balances are the opening balances of this month (Zoho closing balance of the day before)" onChange={e => setF({ from: e.target.value, to: filters.to && filters.to < e.target.value ? '' : filters.to })}>
               {fromOptions.map(m => <option key={m} value={m}>{monthLabel(m)}{m === meta.current_month ? ' (this month)' : ''}</option>)}
@@ -154,12 +167,12 @@ export default function CashFlow() {
               <option value="">12 months on (automatic)</option>
               {toOptions.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}
             </select></label>
-          <div><span style={S.label}>Receivables as of</span>
+          <div><span style={S.label}>{isRent ? 'Payables as of' : 'Receivables as of'}</span>
             <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-              <input type="date" aria-label="Receivables as of date" style={S.input} value={filters.asOf} max={meta.today} onChange={e => setF({ asOf: e.target.value })} />
+              <input type="date" aria-label={isRent ? 'Payables as of date' : 'Receivables as of date'} style={S.input} value={filters.asOf} max={meta.today} onChange={e => setF({ asOf: e.target.value })} />
               {filters.asOf ? <button type="button" style={{ ...S.ghost, padding: '0.3rem 0.45rem' }} title="Back to today" onClick={() => setF({ asOf: '' })}><X size={12} /> today</button> : <span style={S.small}>today (all Zoho records)</span>}
             </div></div>
-          {iloading && <span style={S.small}>Loading…</span>}
+          {(isRent ? rloading : iloading) && <span style={S.small}>Loading…</span>}
         </>}
         {isOutflow && <>
           <label><span style={S.label}>Financial year</span>
@@ -208,7 +221,9 @@ export default function CashFlow() {
 
       {isOutflow && !view && <div style={S.center}>{loading ? 'Loading…' : 'No data.'}</div>}
       {view && tab === 'overview' && <Overview view={view} categories={meta.categories} onOpenPart={openPart} onOpenBudget={openBudget} onTab={setTab} />}
-      {view && meta.categories.some(c => c.key === tab) && (
+      {isRent && !rview && <div style={S.center}>{rloading ? 'Loading…' : 'No data.'}</div>}
+      {rview && isRent && <RentTab view={rview} meta={meta} rights={rights} filters={filters} onChanged={rentChanged} />}
+      {view && !isRent && meta.categories.some(c => c.key === tab) && (
         <CategoryTab key={tab} cat={tab} catLabel={catLabel(tab)} view={view} meta={meta} filters={filters} rights={rights}
           onOpenPart={openPart} onOpenBudget={openBudget} copyBudgets={copyBudgets}
           onAddBudget={cat => setForm({ category: cat, planned_month: filters.month, company: filters.company === 'all' ? meta.companies[0].id : filters.company })} />

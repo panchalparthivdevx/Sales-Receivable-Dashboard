@@ -1,0 +1,186 @@
+/**
+ * Management Cash Flow — Rent Expense routes (/api/cashflow/rent/*), the Client Receivables layout for rent and maintenance (CAM)
+ * bills (14 Dec 2026; lib/rent.js). Mounted by index.js with its gate / audit / company helpers.
+ *   module ticked   the tables, the owner pop-up, the drill-downs, the owner list download
+ *   cf_plan         change a line's terms (from a date, or a correction), its office number, a month's own amount; import
+ * Zoho Books is only read (the bills are the ones the outflow reading already keeps). Manual entries live in rent_<company>.
+ */
+
+'use strict';
+
+const store = require('./lib/store');
+const M = require('./lib/months');
+const IN = require('./lib/inflow');
+const K = require('./lib/contracts');
+const CL = require('./lib/classify');
+const R = require('./lib/rent');
+const RL = require('./lib/rentList');
+
+const docDef = () => ({ rows: {}, imports: [] });
+const fail = (status, message) => Object.assign(new Error(message), { status });
+const CAM_ROOTS = ['Property Maintenance'];
+
+function mount(router, h) {
+  const { gate, wrap, bad, byName, audit, companyOf, need, today } = h;
+  const now = () => new Date().toISOString();
+
+  /** The Rent Expense view of one company: its bills (as the outflow reading keeps them), the chart of accounts, the team's entries */
+  async function viewOf(req, q) {
+    const co = companyOf(req, q.company && q.company !== 'all' ? q.company : req.cfg.companies[0].id);
+    const icfg = await need().inflow.inflowCfg();
+    const t = today();
+    const rg = IN.rangeOf({ from: q.from, to: q.to, start: icfg.start_month, today: t });
+    const asOf = M.isDate(q.as_of) ? q.as_of : IN.FAR;
+    const [bills, coaDoc, doc, status] = await Promise.all([need().sync.loadBills(co.id), store.read(`coa_${co.id}`, null), store.read(`rent_${co.id}`, docDef()), store.read(`status_${co.id}`, {})]);
+    const roots = { rent: { account_roots: (req.cfg.categories.rent && req.cfg.categories.rent.account_roots) || ['Office Rent'] }, cam: { account_roots: CAM_ROOTS } };
+    const accKind = CL.accountCategories((coaDoc && coaDoc.rows) || [], roots);
+    const v = R.buildRent({ bills, accKind, doc, months: rg.months, from: rg.from, asOf, today: t, company: co });
+    return { co, doc, view: { ...v, months: rg.months, from: rg.from, to: rg.to, as_of: asOf === IN.FAR ? '' : asOf, today: t, coa_ready: !!coaDoc, statuses: { [co.id]: status },
+      roots: { rent: roots.rent.account_roots, cam: CAM_ROOTS }, fields: K.LABEL } };
+  }
+  router.get('/rent/view', gate(), wrap(async (req, res) => { res.json((await viewOf(req, req.query)).view); }));
+
+  /** The saved row of a line (made from what the screen sends, checked against its id) */
+  function rowFor(doc, id, body) {
+    const row = doc.rows[id];
+    if (row && !row.deleted) return row;
+    const b = body.line || {};
+    const kind = R.KINDS.includes(b.kind) ? b.kind : '';
+    const vid = String(b.vid || ''), branch = String(b.branch || ''), office = String(b.office_auto || '');
+    if (!kind || !/^\d{1,25}$/.test(vid) || R.rowId(kind, vid, branch, office) !== id) throw fail(400, 'Unknown line');
+    return { id, kind, vid, owner: String(b.owner || '').slice(0, 200), branch, office_auto: office, office_label: '', src: {}, history: [],
+      contract: { versions: [], by_month: {}, src_by_month: {} }, created_at: now() };
+  }
+  const ROW_ID = /^r[0-9a-f]{18}$/;
+
+  async function saveLine(req, co, id, fn) {
+    if (!ROW_ID.test(id)) throw fail(400, 'Unknown line');
+    const out = await store.update(`rent_${co.id}`, docDef(), doc => {
+      doc.rows = doc.rows || {};
+      const row = rowFor(doc, id, req.body || {});
+      row.contract = row.contract || { versions: [], by_month: {}, src_by_month: {} };
+      const changes = fn(row) || [];
+      if (!changes.length) return { out: { row, changed: [] }, doc };
+      row.history = [...(row.history || []), ...changes].slice(-60);
+      row.updated_by = byName(req); row.updated_at = now();
+      if (!row.created_by) row.created_by = byName(req);
+      doc.rows[id] = row;
+      return { out: { row, changed: changes.map(c => c.field) }, doc };
+    });
+    if (out.changed.length) await audit(byName(req), 'rent_line_changed', `${co.name} · ${R.KIND_LABEL[out.row.kind]} · ${out.row.owner} · ${out.row.branch} ${out.row.office_label || out.row.office_auto || '(office not stated)'}: ${out.changed.join(', ')}`, co.id);
+    return out;
+  }
+
+  // a line's terms (from a date, or a correction), a month's own amount, its office number
+  router.put('/rent/rows/:id', gate('plan'), wrap(async (req, res) => {
+    const co = companyOf(req);
+    const body = req.body || {};
+    const terms = cleanTerms(body.fields || {});
+    const byMonth = cleanByMonth(body.by_month);
+    const from = M.isDate(body.from) ? body.from : '';
+    if (body.from && !from) throw fail(400, 'The effective date is not a date');
+    const office = body.office_label !== undefined ? String(body.office_label || '').trim().slice(0, 60) : undefined;
+    const out = await saveLine(req, co, String(req.params.id), row => {
+      const ch = [], at = now(), by = byName(req);
+      if (office !== undefined && office !== (row.office_label || '')) {
+        ch.push({ at, by, field: 'Office No.', from: row.office_label || row.office_auto || null, to: office || `(as read: ${row.office_auto || 'not stated'})` });
+        row.office_label = office; row.src = { ...(row.src || {}), office_label: 'manual' };
+      }
+      for (const x of K.applyTerms(row.contract, terms, { from, correction: !!body.correction, by, at }).changes) {
+        ch.push({ at, by, field: K.LABEL[x.field] || x.field, from: x.from_value, to: x.to, effective: x.effective || 'from the beginning' });
+      }
+      if (byMonth) {
+        const c = row.contract;
+        c.by_month = { ...(c.by_month || {}) }; c.src_by_month = { ...(c.src_by_month || {}) };
+        for (const [m, v] of Object.entries(byMonth)) {
+          const cur = c.by_month[m] === undefined ? null : c.by_month[m];
+          if (cur === v) continue;
+          ch.push({ at, by, field: `Monthly amount ${M.label(m)}`, from: cur, to: v === null ? '(worked out from the terms)' : v });
+          if (v === null) delete c.by_month[m]; else c.by_month[m] = v;
+          c.src_by_month[m] = 'manual';
+        }
+      }
+      return ch;
+    });
+    res.json({ row: out.row, changed: out.changed });
+  }));
+
+  // a dated change taken back
+  router.delete('/rent/rows/:id/versions/:from', gate('plan'), wrap(async (req, res) => {
+    const co = companyOf(req);
+    const from = String(req.params.from);
+    if (!M.isDate(from)) throw fail(400, 'Only a dated change can be taken back');
+    const out = await saveLine(req, co, String(req.params.id), row => {
+      const v = (row.contract.versions || []).find(x => x.from === from);
+      if (!v) throw fail(404, 'No change from that date');
+      row.contract.versions = row.contract.versions.filter(x => x !== v);
+      K.check(row.contract);
+      return [{ at: now(), by: byName(req), field: `Change from ${from} taken back`, from: Object.entries(v.fields).map(([k, x]) => `${K.LABEL[k] || k} ${x}`).join(', '), to: null }];
+    });
+    res.json({ ok: true, changed: out.changed });
+  }));
+
+  // the owner list (Excel) to fill in and import back
+  router.get('/rent/list', gate(), wrap(async (req, res) => {
+    const { co, view } = await viewOf(req, { company: req.query.company });
+    const t = today();
+    const buf = RL.listWorkbook({ view, company: co, today: t });
+    const name = `Rent Expense owner list - ${co.name} - ${t}.xlsx`.replace(/[^\w .()-]/g, '');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    res.send(buf);
+  }));
+
+  router.post('/rent/import', gate('plan'), h.upload.single('file'), wrap(async (req, res) => {
+    const co = companyOf(req);
+    if (!req.file) return bad(res, 400, 'Choose the Excel file');
+    if (!/\.(xlsx|xlsm|xls)$/i.test(req.file.originalname || '')) return bad(res, 400, 'An Excel workbook (.xlsx) is needed');
+    const dry = String(req.body.dry_run || req.query.dry_run || '') === '1';
+    const parsed = RL.parseList(req.file.buffer);
+    const { view } = await viewOf(req, { company: co.id });
+    const file = Buffer.from(req.file.originalname || 'file', 'latin1').toString('utf8').slice(0, 120);
+    let report;
+    await store.update(`rent_${co.id}`, docDef(), doc => {
+      report = RL.applyList(doc, parsed, { view, by: byName(req), at: now(), file });
+      if (dry) return store.update.SKIP;
+      doc.imports = [...(doc.imports || []), { at: now(), by: byName(req), file, counts: report.counts }].slice(-20);
+      return doc;
+    });
+    if (!dry) await audit(byName(req), 'rent_import', `${co.name} · ${file}: ${Object.entries(report.counts).map(([k, v]) => `${k} ${v}`).join(', ')}`, co.id);
+    res.json({ dry_run: dry, sheet: parsed.sheet, rows: parsed.rows.length, warnings: parsed.warnings, ...report });
+  }));
+}
+
+/** Contract fields of a line (the same checks as a client's) */
+function cleanTerms(body) {
+  const out = {};
+  const has = k => Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined;
+  for (const f of ['monthly_amount', 'security_deposit']) if (has(f)) {
+    if (body[f] === '' || body[f] === null) out[f] = '';
+    else { const n = Number(String(body[f]).replace(/[₹,\s]/g, '')); if (!Number.isFinite(n) || n < 0) throw fail(400, `${K.LABEL[f]} must be an amount (0 or more)`); out[f] = Math.round(n * 100) / 100; }
+  }
+  for (const f of ['agreement_start', 'agreement_end', 'lockin_end', 'escalation_date']) if (has(f)) {
+    if (body[f] === '' || body[f] === null) out[f] = '';
+    else { if (!M.isDate(body[f])) throw fail(400, `${K.LABEL[f]} must be a date`); out[f] = body[f]; }
+  }
+  if (has('escalation_pct')) {
+    if (body.escalation_pct === '' || body.escalation_pct === null) out.escalation_pct = '';
+    else { const n = Number(body.escalation_pct); if (!Number.isFinite(n) || n < 0 || n > 100) throw fail(400, 'Escalation % must be between 0 and 100'); out.escalation_pct = Math.round(n * 100) / 100; }
+  }
+  return out;
+}
+function cleanByMonth(obj) {
+  if (obj === undefined) return undefined;
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw fail(400, 'The amount must be given per month');
+  const out = {};
+  for (const [m, v] of Object.entries(obj).slice(0, 120)) {
+    if (!M.isMonth(m)) throw fail(400, `"${m}" is not a month`);
+    if (v === '' || v === null) { out[m] = null; continue; }
+    const n = Number(String(v).replace(/[₹,\s]/g, ''));
+    if (!Number.isFinite(n) || n < 0) throw fail(400, `The amount for ${M.label(m)} must be an amount (0 or more)`);
+    out[m] = Math.round(n * 100) / 100;
+  }
+  return out;
+}
+
+module.exports = { mount, cleanTerms };
