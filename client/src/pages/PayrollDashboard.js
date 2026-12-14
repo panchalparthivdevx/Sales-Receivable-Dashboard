@@ -1,6 +1,9 @@
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Users, IndianRupee, RefreshCw, ChevronDown, ChevronRight, Search, Lock } from 'lucide-react';
 import { api } from '../utils/api';
+import {
+  personKeyFn, deptResolver, buildYearComparison, buildMovement, buildIncrements, incSummary, INC_BANDS, monthName,
+} from '../utils/payrollCompare';
 
 // ── Constants ──────────────────────────────────────────────────────────────────
 const COMPANIES = ['Dev Accelerator Limited', 'Neddle And Thread Designs LLP', 'Saasjoy Solutions Pvt Ltd', 'Eezily Network Pvt Ltd'];
@@ -190,6 +193,662 @@ function MultiSelectDropdown({ label, options, selected, onChange }) {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// Reports 11 & 12 — previous FY vs latest FY (calculations: utils/payrollCompare.js)
+// ══════════════════════════════════════════════════════════════════════════════
+const PREV_C = '#1C4942', PREV_BG = '#EAF4EF';                // previous-FY columns
+const CUR_C  = '#15803D', CUR_BG  = 'rgba(21,128,61,0.06)';   // latest-FY columns
+
+const pctOf = (a, b) => (a > 0 ? ((b - a) / a) * 100 : null);
+const fmtNum = (n, digits = 0) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const fmtPct = (p, digits = 1) => (p == null ? '—' : `${p > 0.05 ? '+' : p < -0.05 ? '−' : ''}${fmtNum(Math.abs(p), digits)}%`);
+const fmtSigned = (n, digits = 0) => (Math.abs(n) < 0.05 ? '0' : `${n > 0 ? '+' : '−'}${fmtNum(Math.abs(n), digits)}`);
+const INR0 = n => `₹${Math.round(n || 0).toLocaleString('en-IN')}`;
+const INRsigned = n => (Math.round(n) === 0 ? '₹0' : `${n > 0 ? '+' : '−'}₹${Math.abs(Math.round(n)).toLocaleString('en-IN')}`);
+const deltaColor = n => (n == null || Math.abs(n) < 0.05 ? '#5D6C7B' : n > 0 ? '#15803D' : '#DC2626');
+
+const ctlSelect   = { background: '#F9F9F9', color: '#18191B', border: '1px solid #DFE7E3', borderRadius: 6, padding: '0.3rem 0.6rem', fontSize: '0.75rem' };
+const barSt       = { display: 'flex', gap: 8, padding: '0.65rem 1.25rem', borderBottom: '1px solid #DFE7E3', flexWrap: 'wrap', alignItems: 'center' };
+const noteSt      = { padding: '0.6rem 1.25rem', borderTop: '1px solid #DFE7E3', color: '#5D6C7B', fontSize: '0.7rem', lineHeight: 1.6 };
+const totalRowSt  = { background: 'rgba(28,73,66,0.04)', borderTop: '2px solid #DFE7E3' };
+const totalLblTd  = { ...tdSt, color: '#5D6C7B', fontWeight: 700, fontSize: '0.72rem', textTransform: 'uppercase' };
+const grpTh = (c, bg) => ({ ...thSt, textAlign: 'center', color: c, background: bg });
+const subTh = (c, bg) => ({ ...thSt, textAlign: 'right', color: c, background: bg });
+const zebra = i => ({ background: i % 2 === 0 ? 'transparent' : 'rgba(0,0,0,0.015)' });
+
+function ChipTabs({ value, onChange, options }) {
+  return (
+    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+      {options.map(o => (
+        <button key={o.v} onClick={() => onChange(o.v)}
+          style={{ background: value === o.v ? '#1C4942' : '#F9F9F9', color: value === o.v ? '#fff' : '#5D6C7B',
+                   border: '1px solid', borderColor: value === o.v ? '#1C4942' : '#DFE7E3',
+                   borderRadius: 6, padding: '0.3rem 0.75rem', fontSize: '0.72rem', cursor: 'pointer', fontWeight: 600 }}>
+          {o.l}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function MiniStat({ label, prev, cur, change, changeColor, sub }) {
+  return (
+    <div style={{ flex: '1 1 220px', background: '#F9F9F9', border: '1px solid #DFE7E3', borderRadius: 10, padding: '0.75rem 1rem' }}>
+      <div style={{ color: '#5D6C7B', fontSize: '0.68rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 6 }}>{label}</div>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' }}>
+        {prev != null && <><span style={{ color: PREV_C, fontWeight: 600, fontSize: '0.92rem' }}>{prev}</span><span style={{ color: '#9BA8B0' }}>→</span></>}
+        <span style={{ color: '#18191B', fontWeight: 700, fontSize: '1.08rem' }}>{cur}</span>
+        {change != null && <span style={{ color: changeColor || '#5D6C7B', fontWeight: 700, fontSize: '0.78rem' }}>{change}</span>}
+      </div>
+      {sub && <div style={{ color: '#9BA8B0', fontSize: '0.7rem', marginTop: 4 }}>{sub}</div>}
+    </div>
+  );
+}
+
+// Lines of a year-on-year table (department or company) + their total line
+function YoyGroupTable({ lines, head, labelOf, subOf, countDigits, P, C }) {
+  const tot = lines.reduce((t, e) => {
+    ['prev', 'cur'].forEach(s => { t[s].count += e[s].count; t[s].gross += e[s].gross; t[s].empMonths += e[s].empMonths; });
+    return t;
+  }, { prev: { count: 0, gross: 0, empMonths: 0 }, cur: { count: 0, gross: 0, empMonths: 0 } });
+  const cells = (e, strong) => {
+    const perP = e.prev.empMonths ? e.prev.gross / e.prev.empMonths : 0;
+    const perC = e.cur.empMonths ? e.cur.gross / e.cur.empMonths : 0;
+    const dCount = e.cur.count - e.prev.count;
+    const w = strong ? 700 : 400;
+    return (
+      <>
+        <td style={{ ...numTd, color: PREV_C, fontWeight: w }}>{e.prev.count ? fmtNum(e.prev.count, countDigits) : '—'}</td>
+        <td style={{ ...numTd, color: CUR_C, fontWeight: w }}>{e.cur.count ? fmtNum(e.cur.count, countDigits) : '—'}</td>
+        <td style={{ ...numTd, color: deltaColor(dCount), fontWeight: 700 }}>{fmtSigned(dCount, countDigits)}</td>
+        <td style={{ ...numTd, color: PREV_C, fontWeight: w }}>{INR(e.prev.gross)}</td>
+        <td style={{ ...numTd, color: CUR_C, fontWeight: w }}>{INR(e.cur.gross)}</td>
+        <td style={{ ...numTd, color: deltaColor(pctOf(e.prev.gross, e.cur.gross)), fontWeight: 700 }}>{e.prev.gross > 0 && e.cur.gross > 0 ? fmtPct(pctOf(e.prev.gross, e.cur.gross)) : '—'}</td>
+        <td style={{ ...numTd, color: PREV_C }}>{INR(perP)}</td>
+        <td style={{ ...numTd, color: CUR_C }}>{INR(perC)}</td>
+        <td style={{ ...numTd, color: deltaColor(pctOf(perP, perC)), fontWeight: 600 }}>{perP > 0 && perC > 0 ? fmtPct(pctOf(perP, perC)) : '—'}</td>
+      </>
+    );
+  };
+  return (
+    <TblWrap>
+      <thead>
+        <tr>
+          <th rowSpan={2} style={{ ...thSt, textAlign: 'left', verticalAlign: 'middle' }}>{head}</th>
+          <th colSpan={3} style={grpTh('#18191B', '#F9F9F9')}>Employees</th>
+          <th colSpan={3} style={grpTh('#18191B', '#F9F9F9')}>Gross Salary</th>
+          <th colSpan={3} style={grpTh('#18191B', '#F9F9F9')}>Avg Gross / Employee / Month</th>
+        </tr>
+        <tr>
+          {[0, 1, 2].map(k => (
+            <React.Fragment key={k}>
+              <th style={subTh(PREV_C, PREV_BG)}>{P}</th>
+              <th style={subTh(CUR_C, CUR_BG)}>{C}</th>
+              <th style={subTh('#18191B', '#F9F9F9')}>Change</th>
+            </React.Fragment>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {lines.length === 0 && (
+          <tr><td colSpan={10} style={{ ...tdSt, textAlign: 'center', color: '#9BA8B0' }}>No months with data in both years for this selection</td></tr>
+        )}
+        {lines.map((e, i) => (
+          <tr key={e.label} style={zebra(i)}>
+            <td style={{ ...tdSt, color: '#18191B', whiteSpace: 'normal', minWidth: 190 }}>
+              {labelOf(e)}
+              {subOf && subOf(e) && <div style={{ color: '#9BA8B0', fontSize: '0.66rem', marginTop: 2 }}>{subOf(e)}</div>}
+            </td>
+            {cells(e, false)}
+          </tr>
+        ))}
+        {lines.length > 0 && (
+          <tr style={totalRowSt}>
+            <td style={totalLblTd}>Total</td>
+            {cells({ ...tot }, true)}
+          </tr>
+        )}
+      </tbody>
+    </TblWrap>
+  );
+}
+
+function EmployeeComparisonReport({ rows, prevFy, curFy, quarter, companies, keyOf, deptInfo }) {
+  const [view, setView]   = useState('month');
+  const [basis, setBasis] = useState('avg');
+  const [showNames, setShowNames] = useState(false);
+
+  const cmp = useMemo(() => buildYearComparison(rows, { prevFy, curFy, quarter, companies, basis, keyOf, deptOf: deptInfo.deptOf }),
+    [rows, prevFy, curFy, quarter, companies, basis, keyOf, deptInfo]);
+  const move = useMemo(() => buildMovement(rows, { prevFy, curFy, companies, companyList: COMPANIES, keyOf }),
+    [rows, prevFy, curFy, companies, keyOf]);
+  // A single month picked for Department/Company-wise can drop out with the Quarter filter
+  useEffect(() => {
+    if (basis !== 'avg' && !cmp.likeMonths.some(m => m.mm === basis)) setBasis('avg');
+  }, [cmp.likeMonths, basis]);
+
+  const P = `FY ${prevFy}`, C = `FY ${curFy}`;
+  const { like } = cmp;
+  const n = like.prev.months;
+  const avgP = n ? like.prev.empMonths / n : 0, avgC = n ? like.cur.empMonths / n : 0;
+  const perP = like.prev.empMonths ? like.prev.gross / like.prev.empMonths : 0;
+  const perC = like.cur.empMonths ? like.cur.gross / like.cur.empMonths : 0;
+  const basisMonth = cmp.likeMonths.find(m => m.mm === basis);
+  const basisText = basis === 'avg'
+    ? `average of ${cmp.likeRange} in each year`
+    : basisMonth ? `${monthLabel(basisMonth.prevMonth)} vs ${monthLabel(basisMonth.curMonth)}` : '';
+  const countDigits = basis === 'avg' ? 1 : 0;
+
+  const mvTot = move ? move.lines.reduce((t, l) => ({
+    opening: t.opening + l.opening, closing: t.closing + l.closing, stayed: t.stayed + l.stayed,
+    left: t.left + l.left.length, joined: t.joined + l.joined.length, movedIn: t.movedIn + l.movedIn.length, movedOut: t.movedOut + l.movedOut.length,
+  }), { opening: 0, closing: 0, stayed: 0, left: 0, joined: 0, movedIn: 0, movedOut: 0 }) : null;
+
+  return (
+    <Section title={`11. Employee Comparison — ${P} vs ${C}`}
+      sub={`Same months in both years${cmp.likeRange ? ` (${cmp.likeRange})` : ''} · respects the Quarter and Company filters above (not the FY box)`}>
+      {/* Summary tiles */}
+      <div style={{ display: 'flex', gap: 10, padding: '0.9rem 1.25rem', flexWrap: 'wrap', borderBottom: '1px solid #DFE7E3' }}>
+        <MiniStat label={`Employees · avg / month${cmp.likeRange ? ` (${cmp.likeRange})` : ''}`}
+          prev={fmtNum(avgP, 1)} cur={fmtNum(avgC, 1)} change={n ? fmtPct(pctOf(avgP, avgC)) : null} changeColor={deltaColor(avgC - avgP)} />
+        <MiniStat label={`Gross salary${cmp.likeRange ? ` (${cmp.likeRange})` : ''}`}
+          prev={INR(like.prev.gross)} cur={INR(like.cur.gross)} change={n ? fmtPct(pctOf(like.prev.gross, like.cur.gross)) : null}
+          changeColor={deltaColor(like.cur.gross - like.prev.gross)} />
+        <MiniStat label="Avg gross / employee / month"
+          prev={INR(perP)} cur={INR(perC)} change={n ? fmtPct(pctOf(perP, perC)) : null} changeColor={deltaColor(perC - perP)} />
+        {move && mvTot && (
+          <MiniStat label={`Headcount ${monthLabel(move.openMonth)} → ${monthLabel(move.closeMonth)}`}
+            prev={fmtNum(mvTot.opening)} cur={fmtNum(mvTot.closing)} change={fmtSigned(mvTot.closing - mvTot.opening)}
+            changeColor={deltaColor(mvTot.closing - mvTot.opening)}
+            sub={`${mvTot.left} left · ${mvTot.joined} joined`} />
+        )}
+      </div>
+
+      <div style={barSt}>
+        <ChipTabs value={view} onChange={setView} options={[
+          { v: 'month', l: 'Month-wise' }, { v: 'dept', l: 'Department-wise' },
+          { v: 'company', l: 'Company-wise' }, { v: 'move', l: 'Joiners & Leavers' },
+        ]} />
+        {(view === 'dept' || view === 'company') && cmp.likeMonths.length > 0 && (
+          <>
+            <span style={{ color: '#DFE7E3', margin: '0 4px' }}>|</span>
+            <span style={{ color: '#5D6C7B', fontSize: '0.72rem' }}>Compare:</span>
+            <select value={basis} onChange={e => setBasis(e.target.value)} style={ctlSelect}>
+              <option value="avg">Average of {cmp.likeRange} (each year)</option>
+              {cmp.likeMonths.map(m => <option key={m.mm} value={m.mm}>{monthLabel(m.prevMonth)} vs {monthLabel(m.curMonth)}</option>)}
+            </select>
+          </>
+        )}
+      </div>
+
+      {/* ── Month-wise ── */}
+      {view === 'month' && (
+        <>
+          <TblWrap>
+            <thead>
+              <tr>
+                <th rowSpan={2} style={{ ...thSt, textAlign: 'left', verticalAlign: 'middle' }}>Month</th>
+                <th colSpan={3} style={grpTh('#18191B', '#F9F9F9')}>Employees</th>
+                <th colSpan={3} style={grpTh('#18191B', '#F9F9F9')}>Gross Salary</th>
+                <th colSpan={3} style={grpTh('#18191B', '#F9F9F9')}>Avg Gross / Employee</th>
+              </tr>
+              <tr>
+                {[0, 1, 2].map(k => (
+                  <React.Fragment key={k}>
+                    <th style={subTh(PREV_C, PREV_BG)}>{P}</th>
+                    <th style={subTh(CUR_C, CUR_BG)}>{C}</th>
+                    <th style={subTh('#18191B', '#F9F9F9')}>Change</th>
+                  </React.Fragment>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {cmp.months.map((m, i) => {
+                const both = m.hasPrev && m.hasCur;
+                const pp = m.prev.count ? m.prev.gross / m.prev.count : 0;
+                const pc = m.cur.count ? m.cur.gross / m.cur.count : 0;
+                return (
+                  <tr key={m.mm} style={zebra(i)}>
+                    <td style={{ ...tdSt, color: '#18191B' }}>
+                      {monthName(m.mm)}
+                      {!m.hasCur && <span style={{ color: '#9BA8B0', fontSize: '0.68rem', marginLeft: 6 }}>{C} not yet</span>}
+                    </td>
+                    <td style={{ ...numTd, color: PREV_C }}>{m.hasPrev ? fmtNum(m.prev.count) : '—'}</td>
+                    <td style={{ ...numTd, color: CUR_C }}>{m.hasCur ? fmtNum(m.cur.count) : '—'}</td>
+                    <td style={{ ...numTd, color: deltaColor(m.cur.count - m.prev.count), fontWeight: 700 }}>{both ? fmtSigned(m.cur.count - m.prev.count) : '—'}</td>
+                    <td style={{ ...numTd, color: PREV_C }}>{m.hasPrev ? INR(m.prev.gross) : '—'}</td>
+                    <td style={{ ...numTd, color: CUR_C }}>{m.hasCur ? INR(m.cur.gross) : '—'}</td>
+                    <td style={{ ...numTd, color: deltaColor(pctOf(m.prev.gross, m.cur.gross)), fontWeight: 700 }}>{both && m.prev.gross > 0 ? fmtPct(pctOf(m.prev.gross, m.cur.gross)) : '—'}</td>
+                    <td style={{ ...numTd, color: PREV_C }}>{m.hasPrev ? INR(pp) : '—'}</td>
+                    <td style={{ ...numTd, color: CUR_C }}>{m.hasCur ? INR(pc) : '—'}</td>
+                    <td style={{ ...numTd, color: deltaColor(pctOf(pp, pc)), fontWeight: 600 }}>{both && pp > 0 && pc > 0 ? fmtPct(pctOf(pp, pc)) : '—'}</td>
+                  </tr>
+                );
+              })}
+              {n > 0 && (
+                <tr style={totalRowSt}>
+                  <td style={totalLblTd}>{cmp.likeRange} (both years)</td>
+                  <td style={{ ...numTd, color: PREV_C, fontWeight: 700 }}>{fmtNum(avgP, 1)}</td>
+                  <td style={{ ...numTd, color: CUR_C, fontWeight: 700 }}>{fmtNum(avgC, 1)}</td>
+                  <td style={{ ...numTd, color: deltaColor(avgC - avgP), fontWeight: 700 }}>{fmtSigned(avgC - avgP, 1)}</td>
+                  <td style={{ ...numTd, color: PREV_C, fontWeight: 700 }}>{INR(like.prev.gross)}</td>
+                  <td style={{ ...numTd, color: CUR_C, fontWeight: 700 }}>{INR(like.cur.gross)}</td>
+                  <td style={{ ...numTd, color: deltaColor(pctOf(like.prev.gross, like.cur.gross)), fontWeight: 700 }}>{fmtPct(pctOf(like.prev.gross, like.cur.gross))}</td>
+                  <td style={{ ...numTd, color: PREV_C, fontWeight: 700 }}>{INR(perP)}</td>
+                  <td style={{ ...numTd, color: CUR_C, fontWeight: 700 }}>{INR(perC)}</td>
+                  <td style={{ ...numTd, color: deltaColor(pctOf(perP, perC)), fontWeight: 700 }}>{fmtPct(pctOf(perP, perC))}</td>
+                </tr>
+              )}
+            </tbody>
+          </TblWrap>
+          <div style={noteSt}>
+            Employees = payroll rows in the month (same count as Report 1). Total line: employees = average per month, gross = total of
+            the {cmp.likeRange || '—'} months, which both years have — months {C} has not reached yet are left out of the total.
+          </div>
+        </>
+      )}
+
+      {/* ── Department-wise ── */}
+      {view === 'dept' && (
+        <>
+          <YoyGroupTable lines={cmp.byDept} head="Department" P={P} C={C} countDigits={countDigits}
+            labelOf={e => e.label}
+            subOf={e => {
+              const names = deptInfo.mergedNames[e.label] || [];
+              return names.length > 1 || (names.length === 1 && names[0] !== e.label) ? `Sheet names: ${names.join(', ')}` : '';
+            }} />
+          <div style={noteSt}>
+            Basis: {basisText}{basis === 'avg' ? ' (employees = average per month, gross = total of those months)' : ''}.
+            Departments were renamed and partly reorganised in {C} (e.g. "Operations" became Facility Management / Community Experience),
+            so only spelling variants and clear renames are put together — each line lists the sheet names it holds.
+            Where {P} leaves a department blank (all of Saasjoy, some others), the person's department from their other months is used.
+          </div>
+        </>
+      )}
+
+      {/* ── Company-wise ── */}
+      {view === 'company' && (
+        <>
+          <YoyGroupTable lines={COMPANIES.map(co => cmp.byCompany.find(e => e.label === co)).filter(Boolean)}
+            head="Company" P={P} C={C} countDigits={countDigits} labelOf={e => CO_SHORT[e.label] || e.label} />
+          <div style={noteSt}>Basis: {basisText}{basis === 'avg' ? ' (employees = average per month, gross = total of those months)' : ''}.</div>
+        </>
+      )}
+
+      {/* ── Joiners & Leavers ── */}
+      {view === 'move' && move && (
+        <>
+          <TblWrap>
+            <thead>
+              <tr>
+                <th style={{ ...thSt, textAlign: 'left' }}>Company</th>
+                <th style={subTh(PREV_C, PREV_BG)}>{monthLabel(move.openMonth)}</th>
+                <th style={{ ...thSt, textAlign: 'right' }}>Left</th>
+                <th style={{ ...thSt, textAlign: 'right' }}>Joined</th>
+                <th style={{ ...thSt, textAlign: 'right' }}>Moved in</th>
+                <th style={{ ...thSt, textAlign: 'right' }}>Moved out</th>
+                <th style={subTh(CUR_C, CUR_BG)}>{monthLabel(move.closeMonth)}</th>
+                <th style={{ ...thSt, textAlign: 'right' }}>Net Change</th>
+                <th style={{ ...thSt, textAlign: 'right' }}>Still Here</th>
+              </tr>
+            </thead>
+            <tbody>
+              {move.lines.map((l, i) => (
+                <tr key={l.company} style={zebra(i)}>
+                  <td style={{ ...tdSt, color: '#18191B' }}>{CO_SHORT[l.company]}</td>
+                  <td style={{ ...numTd, color: PREV_C, fontWeight: 600 }}>{l.opening}</td>
+                  <td style={{ ...numTd, color: l.left.length ? '#DC2626' : '#9BA8B0' }}>{l.left.length ? `−${l.left.length}` : '—'}</td>
+                  <td style={{ ...numTd, color: l.joined.length ? '#15803D' : '#9BA8B0' }}>{l.joined.length ? `+${l.joined.length}` : '—'}</td>
+                  <td style={{ ...numTd, color: l.movedIn.length ? '#15803D' : '#9BA8B0' }}>{l.movedIn.length ? `+${l.movedIn.length}` : '—'}</td>
+                  <td style={{ ...numTd, color: l.movedOut.length ? '#DC2626' : '#9BA8B0' }}>{l.movedOut.length ? `−${l.movedOut.length}` : '—'}</td>
+                  <td style={{ ...numTd, color: CUR_C, fontWeight: 600 }}>{l.closing}</td>
+                  <td style={{ ...numTd, color: deltaColor(l.closing - l.opening), fontWeight: 700 }}>{fmtSigned(l.closing - l.opening)}</td>
+                  <td style={{ ...numTd, color: '#5D6C7B' }}>{l.opening ? `${l.stayed} (${fmtNum((l.stayed / l.opening) * 100, 0)}%)` : '—'}</td>
+                </tr>
+              ))}
+              {mvTot && (
+                <tr style={totalRowSt}>
+                  <td style={totalLblTd}>Total</td>
+                  <td style={{ ...numTd, color: PREV_C, fontWeight: 700 }}>{mvTot.opening}</td>
+                  <td style={{ ...numTd, color: '#DC2626', fontWeight: 700 }}>{mvTot.left ? `−${mvTot.left}` : '—'}</td>
+                  <td style={{ ...numTd, color: '#15803D', fontWeight: 700 }}>{mvTot.joined ? `+${mvTot.joined}` : '—'}</td>
+                  <td style={{ ...numTd, color: '#5D6C7B', fontWeight: 700 }}>{mvTot.movedIn ? `+${mvTot.movedIn}` : '—'}</td>
+                  <td style={{ ...numTd, color: '#5D6C7B', fontWeight: 700 }}>{mvTot.movedOut ? `−${mvTot.movedOut}` : '—'}</td>
+                  <td style={{ ...numTd, color: CUR_C, fontWeight: 700 }}>{mvTot.closing}</td>
+                  <td style={{ ...numTd, color: deltaColor(mvTot.closing - mvTot.opening), fontWeight: 700 }}>{fmtSigned(mvTot.closing - mvTot.opening)}</td>
+                  <td style={{ ...numTd, color: '#5D6C7B', fontWeight: 700 }}>{mvTot.opening ? `${mvTot.stayed + mvTot.movedOut} (${fmtNum(((mvTot.stayed + mvTot.movedOut) / mvTot.opening) * 100, 0)}%)` : '—'}</td>
+                </tr>
+              )}
+            </tbody>
+          </TblWrap>
+          <div style={{ padding: '0.6rem 1.25rem', borderTop: '1px solid #DFE7E3' }}>
+            <button onClick={() => setShowNames(s => !s)}
+              style={{ background: 'none', border: 'none', color: '#1C4942', fontSize: '0.75rem', fontWeight: 600, cursor: 'pointer', padding: 0 }}>
+              {showNames ? 'Hide names' : 'Show names'}
+            </button>
+            {showNames && move.lines.map(l => (
+              <div key={l.company} style={{ marginTop: 8, fontSize: '0.74rem', color: '#18191B', lineHeight: 1.6 }}>
+                <b>{CO_SHORT[l.company]}</b>
+                {[['Left', l.left, r => r.emp_name], ['Joined', l.joined, r => r.emp_name],
+                  ['Moved in', l.movedIn, r => r.emp_name], ['Moved out', l.movedOut, r => `${r.emp_name} (to ${CO_SHORT[r.company] || r.company})`]]
+                  .filter(([, list]) => list.length).map(([lbl, list, f]) => (
+                    <div key={lbl} style={{ color: '#5D6C7B' }}>
+                      <span style={{ fontWeight: 600 }}>{lbl} ({list.length}):</span> {list.map(f).sort().join(', ')}
+                    </div>
+                  ))}
+              </div>
+            ))}
+          </div>
+          <div style={noteSt}>
+            {monthLabel(move.openMonth)} = last month of {P}; {monthLabel(move.closeMonth)} = latest month of {C}. Left = on the
+            {' '}{monthLabel(move.openMonth)} payroll but not on {monthLabel(move.closeMonth)}'s; Joined = the other way round. Someone who
+            changed employee number or moved to another group company counts as the same person (matched by name); a move shows under
+            Moved in / Moved out. "Still Here" = on both payrolls in the same company (the Total line also counts moves).
+          </div>
+        </>
+      )}
+    </Section>
+  );
+}
+
+// Per-group increment totals (department / company)
+function groupIncrements(list, keyOf) {
+  const g = {};
+  list.forEach(e => { const k = keyOf(e); (g[k] || (g[k] = [])).push(e); });
+  return Object.entries(g).map(([label, l]) => ({ label, ...incSummary(l) }));
+}
+
+function IncrementReport({ rows, prevFy, curFy, companies, keyOf, deptInfo }) {
+  const [view, setView]     = useState('employee');
+  const [search, setSearch] = useState('');
+  const [dept, setDept]     = useState('All');
+  const [band, setBand]     = useState('All');
+  const [status, setStatus] = useState('All');
+  const [sortBy, setSortBy] = useState('pct');
+
+  const inc = useMemo(() => buildIncrements(rows, { prevFy, curFy, keyOf, deptOf: deptInfo.deptOf }),
+    [rows, prevFy, curFy, keyOf, deptInfo]);
+  const scoped = useMemo(() => inc.list.filter(e => companies.includes(e.company)), [inc, companies]);
+  const sum    = useMemo(() => incSummary(scoped), [scoped]);
+  const depts  = useMemo(() => [...new Set(scoped.map(e => e.dept))].sort(), [scoped]);
+  const byDept = useMemo(() => groupIncrements(scoped, e => e.dept).sort((a, b) => b.count - a.count), [scoped]);
+  const byCo   = useMemo(() => groupIncrements(scoped, e => e.company)
+    .sort((a, b) => COMPANIES.indexOf(a.label) - COMPANIES.indexOf(b.label)), [scoped]);
+  const shown = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const order = {
+      pct:    (a, b) => b.pct - a.pct || b.diff - a.diff,
+      amount: (a, b) => b.diff - a.diff || b.pct - a.pct,
+      ctc:    (a, b) => b.newCtc - a.newCtc,
+      name:   (a, b) => a.name.localeCompare(b.name),
+    }[sortBy];
+    return scoped
+      .filter(e => !q || e.name.toLowerCase().includes(q) || String(e.emp_number).toLowerCase().includes(q))
+      .filter(e => dept === 'All' || e.dept === dept)
+      .filter(e => band === 'All' || e.band === band)
+      .filter(e => status === 'All' || (status === 'current' ? e.current : !e.current))
+      .sort(order);
+  }, [scoped, search, dept, band, status, sortBy]);
+
+  const P = `FY ${prevFy}`, C = `FY ${curFy}`;
+  const inCo = x => companies.includes(x.company);
+  const nc = inc.notCompared;
+  const interns = nc.intern.filter(inCo);
+  const madePermanent = interns.filter(x => x.permanent);
+  const noCtc = nc.noCtc.filter(inCo);
+  const usualOld = (() => {   // the month most FY-end salaries come from (normally March)
+    const c = {};
+    scoped.forEach(e => { c[e.oldMonth] = (c[e.oldMonth] || 0) + 1; });
+    return Object.entries(c).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+  })();
+  const shownCompanies = COMPANIES.filter(c => companies.includes(c));
+
+  const title = `12. Salary Increment — ${P} → ${C}`;
+  if (!inc.hasCtc) {
+    return (
+      <Section title={title} sub="Monthly CTC before and after the increment, employee-wise">
+        <div style={{ padding: '1.5rem', textAlign: 'center', color: '#5D6C7B', fontSize: '0.82rem', lineHeight: 1.6 }}>
+          This report needs the CTC columns of the salary sheet, which the stored copy does not have yet.<br />
+          Upload the salary sheet again: Sync Monitor → Excel Files → Group Salary Sheet → Upload new.
+        </div>
+      </Section>
+    );
+  }
+
+  const incTd = e => ({ ...numTd, fontWeight: 700, color: !e.changed ? '#9BA8B0' : e.diff > 0 ? '#15803D' : '#DC2626' });
+  const groupHeadCells = (
+    <>
+      <th style={{ ...thSt, textAlign: 'right' }}>Employees</th>
+      <th style={{ ...thSt, textAlign: 'right' }}>Got Increment</th>
+      <th style={subTh(PREV_C, PREV_BG)}>{P} CTC / Month</th>
+      <th style={subTh(CUR_C, CUR_BG)}>{C} CTC / Month</th>
+      <th style={{ ...thSt, textAlign: 'right' }}>Increment / Month</th>
+      <th style={{ ...thSt, textAlign: 'right' }}>Increment % (on total)</th>
+      <th style={{ ...thSt, textAlign: 'right' }}>Avg % (who got one)</th>
+      <th style={{ ...thSt, textAlign: 'right' }}>Yearly Impact</th>
+    </>
+  );
+  const groupCells = (g, strong) => (
+    <>
+      <td style={{ ...numTd, fontWeight: strong ? 700 : 400 }}>{g.count}</td>
+      <td style={{ ...numTd, color: '#5D6C7B', fontWeight: strong ? 700 : 400 }}>{g.got}{g.count ? ` (${fmtNum((g.got / g.count) * 100)}%)` : ''}</td>
+      <td style={{ ...numTd, color: PREV_C, fontWeight: strong ? 700 : 400 }}>{INR0(g.oldSum)}</td>
+      <td style={{ ...numTd, color: CUR_C, fontWeight: strong ? 700 : 400 }}>{INR0(g.newSum)}</td>
+      <td style={{ ...numTd, color: deltaColor(g.diffSum), fontWeight: 700 }}>{INRsigned(g.diffSum)}</td>
+      <td style={{ ...numTd, color: deltaColor(g.pctOnTotal), fontWeight: 700 }}>{fmtPct(g.pctOnTotal)}</td>
+      <td style={{ ...numTd, color: '#5D6C7B', fontWeight: strong ? 700 : 400 }}>{g.got ? fmtPct(g.avgPctGot) : '—'}</td>
+      <td style={{ ...numTd, color: deltaColor(g.diffSum), fontWeight: strong ? 700 : 400 }}>{INRsigned(g.diffSum * 12)}</td>
+    </>
+  );
+
+  return (
+    <Section title={title}
+      sub={`Monthly CTC at the end of ${P} vs the latest month of ${C}, for employees on both payrolls · respects the Company filter above`}>
+      {/* Summary tiles */}
+      <div style={{ display: 'flex', gap: 10, padding: '0.9rem 1.25rem', flexWrap: 'wrap', borderBottom: '1px solid #DFE7E3' }}>
+        <MiniStat label="Employees compared" cur={fmtNum(sum.count)} sub={`on the ${P} and ${C} payrolls`} />
+        <MiniStat label="Got an increment" cur={fmtNum(sum.got)}
+          change={sum.count ? `${fmtNum((sum.got / sum.count) * 100)}% of them` : null}
+          sub={`${fmtNum(sum.count - sum.got - sum.decreased)} no change${sum.decreased ? ` · ${sum.decreased} decrease${sum.decreased > 1 ? 's' : ''}` : ''}`} />
+        <MiniStat label="Average increment" cur={sum.got ? `${fmtNum(sum.avgPctGot, 1)}%` : '—'}
+          sub={sum.got ? `of those who got one · middle value ${fmtNum(sum.medianPctGot, 1)}%` : ''} />
+        <MiniStat label="Increment cost" cur={`${INRsigned(sum.diffSum)} / month`}
+          change={fmtPct(sum.pctOnTotal)} changeColor={deltaColor(sum.pctOnTotal)}
+          sub={`${INRsigned(sum.diffSum * 12)} a year · on ${INR0(sum.oldSum)} monthly CTC`} />
+      </div>
+
+      <div style={barSt}>
+        <ChipTabs value={view} onChange={setView} options={[
+          { v: 'employee', l: 'Employee-wise' }, { v: 'dept', l: 'Department-wise' },
+          { v: 'company', l: 'Company-wise' }, { v: 'band', l: 'Increment Bands' },
+        ]} />
+      </div>
+
+      {/* ── Employee-wise ── */}
+      {view === 'employee' && (
+        <>
+          <div style={barSt}>
+            <div style={{ position: 'relative' }}>
+              <Search size={13} style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', color: '#5D6C7B' }} />
+              <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search name / number…"
+                style={{ ...ctlSelect, padding: '0.3rem 0.6rem 0.3rem 1.6rem', width: 180 }} />
+            </div>
+            <select value={dept} onChange={e => setDept(e.target.value)} style={ctlSelect}>
+              <option value="All">All Departments</option>
+              {depts.map(d => <option key={d} value={d}>{d}</option>)}
+            </select>
+            <select value={band} onChange={e => setBand(e.target.value)} style={ctlSelect}>
+              <option value="All">All Increments</option>
+              {INC_BANDS.map(b => <option key={b} value={b}>{b}</option>)}
+            </select>
+            <select value={status} onChange={e => setStatus(e.target.value)} style={ctlSelect}>
+              <option value="All">On payroll + left</option>
+              <option value="current">On payroll ({monthLabel(inc.latestMonth)})</option>
+              <option value="left">Left during {C}</option>
+            </select>
+            <span style={{ color: '#5D6C7B', fontSize: '0.72rem' }}>Sort:</span>
+            <select value={sortBy} onChange={e => setSortBy(e.target.value)} style={ctlSelect}>
+              <option value="pct">Increment % (high → low)</option>
+              <option value="amount">Increment ₹ (high → low)</option>
+              <option value="ctc">{C} CTC (high → low)</option>
+              <option value="name">Name (A → Z)</option>
+            </select>
+            <span style={{ color: '#9BA8B0', fontSize: '0.72rem', marginLeft: 4 }}>{shown.length} employees</span>
+          </div>
+          <TblWrap>
+            <thead>
+              <tr>
+                <th style={{ ...thSt, textAlign: 'left' }}>Employee</th>
+                <th style={{ ...thSt, textAlign: 'left' }}>Company</th>
+                <th style={{ ...thSt, textAlign: 'left' }}>Department</th>
+                <th style={subTh(PREV_C, PREV_BG)}>{P} CTC / Month{usualOld ? <div style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>{monthLabel(usualOld)}</div> : null}</th>
+                <th style={subTh(CUR_C, CUR_BG)}>{C} CTC / Month<div style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>{monthLabel(inc.latestMonth)}</div></th>
+                <th style={{ ...thSt, textAlign: 'right' }}>Increment / Month</th>
+                <th style={{ ...thSt, textAlign: 'right' }}>Increment %</th>
+                <th style={{ ...thSt, textAlign: 'left' }}>Effective From</th>
+                <th style={{ ...thSt, textAlign: 'left' }}>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.length === 0 && (
+                <tr><td colSpan={9} style={{ ...tdSt, textAlign: 'center', color: '#9BA8B0' }}>No employees match the filter</td></tr>
+              )}
+              {shown.map((e, i) => (
+                <tr key={e.key} style={zebra(i)}>
+                  <td style={{ ...tdSt, color: '#18191B' }}>
+                    <div style={{ fontWeight: 600 }}>{e.name}</div>
+                    <div style={{ color: '#9BA8B0', fontSize: '0.68rem' }}>
+                      {e.emp_number}{e.prevNumber ? ` · earlier ${e.prevNumber}` : ''}{e.job_title ? ` · ${e.job_title}` : ''}
+                    </div>
+                  </td>
+                  <td style={{ ...tdSt, color: '#5D6C7B', fontSize: '0.75rem' }}>
+                    {CO_SHORT[e.company] || e.company}
+                    {e.prevCompany !== e.company && <div style={{ color: '#9BA8B0', fontSize: '0.66rem' }}>from {CO_SHORT[e.prevCompany] || e.prevCompany}</div>}
+                  </td>
+                  <td style={{ ...tdSt, color: '#5D6C7B', fontSize: '0.75rem', whiteSpace: 'normal', minWidth: 140 }}>{e.dept}</td>
+                  <td style={{ ...numTd, color: PREV_C }}
+                    title={e.estimated ? 'Worked out from the salary paid — this sheet has no CTC column for this company' : undefined}>
+                    {e.estimated ? '≈ ' : ''}{INR0(e.oldCtc)}
+                    {e.oldMonth !== usualOld && <div style={{ color: '#9BA8B0', fontSize: '0.66rem' }}>{monthLabel(e.oldMonth)}</div>}
+                  </td>
+                  <td style={{ ...numTd, color: CUR_C }}>
+                    {INR0(e.newCtc)}
+                    {e.newMonth !== inc.latestMonth && <div style={{ color: '#9BA8B0', fontSize: '0.66rem' }}>{monthLabel(e.newMonth)}</div>}
+                  </td>
+                  <td style={incTd(e)}>{e.changed ? INRsigned(e.diff) : '—'}</td>
+                  <td style={incTd(e)}>{e.changed ? fmtPct(e.pct) : 'No change'}</td>
+                  <td style={{ ...tdSt, color: '#5D6C7B', fontSize: '0.75rem' }}
+                    title={e.revisions.length > 1 ? e.revisions.map(r => `${monthLabel(r.month)}: ${INR0(r.from)} → ${INR0(r.to)}`).join('\n') : undefined}>
+                    {e.effective ? monthLabel(e.effective) : '—'}
+                    {e.revisions.length > 1 && <div style={{ color: '#9BA8B0', fontSize: '0.66rem' }}>revised {e.revisions.length} times</div>}
+                  </td>
+                  <td style={{ ...tdSt, fontSize: '0.72rem' }}>
+                    {e.current
+                      ? <span style={{ color: '#1C4942' }}>On payroll</span>
+                      : <span style={{ color: '#B45309' }}>Left after {monthLabel(e.lastMonth)}</span>}
+                  </td>
+                </tr>
+              ))}
+              {shown.length > 0 && (() => {
+                const s = incSummary(shown);
+                return (
+                  <tr style={totalRowSt}>
+                    <td colSpan={3} style={totalLblTd}>Total · {s.count} employees · {s.got} got an increment</td>
+                    <td style={{ ...numTd, color: PREV_C, fontWeight: 700 }}>{INR0(s.oldSum)}</td>
+                    <td style={{ ...numTd, color: CUR_C, fontWeight: 700 }}>{INR0(s.newSum)}</td>
+                    <td style={{ ...numTd, color: deltaColor(s.diffSum), fontWeight: 700 }}>{INRsigned(s.diffSum)}</td>
+                    <td style={{ ...numTd, color: deltaColor(s.pctOnTotal), fontWeight: 700 }}>{fmtPct(s.pctOnTotal)}</td>
+                    <td colSpan={2} style={{ ...tdSt, color: '#5D6C7B', fontSize: '0.7rem' }}>% on total CTC</td>
+                  </tr>
+                );
+              })()}
+            </tbody>
+          </TblWrap>
+        </>
+      )}
+
+      {/* ── Department-wise / Company-wise ── */}
+      {(view === 'dept' || view === 'company') && (
+        <TblWrap>
+          <thead>
+            <tr><th style={{ ...thSt, textAlign: 'left' }}>{view === 'dept' ? 'Department' : 'Company'}</th>{groupHeadCells}</tr>
+          </thead>
+          <tbody>
+            {(view === 'dept' ? byDept : byCo).map((g, i) => (
+              <tr key={g.label} style={zebra(i)}>
+                <td style={{ ...tdSt, color: '#18191B', whiteSpace: 'normal', minWidth: 170 }}>{view === 'dept' ? g.label : (CO_SHORT[g.label] || g.label)}</td>
+                {groupCells(g, false)}
+              </tr>
+            ))}
+            {sum.count > 0 && (
+              <tr style={totalRowSt}>
+                <td style={totalLblTd}>Total</td>
+                {groupCells(sum, true)}
+              </tr>
+            )}
+          </tbody>
+        </TblWrap>
+      )}
+
+      {/* ── Increment bands ── */}
+      {view === 'band' && (
+        <TblWrap>
+          <thead>
+            <tr>
+              <th style={{ ...thSt, textAlign: 'left' }}>Increment</th>
+              {shownCompanies.map(c => <th key={c} style={{ ...thSt, textAlign: 'right' }}>{CO_SHORT[c]}</th>)}
+              <th style={{ ...thSt, textAlign: 'right', color: '#18191B' }}>Employees</th>
+              <th style={{ ...thSt, textAlign: 'right' }}>% of Employees</th>
+              <th style={{ ...thSt, textAlign: 'right' }}>Increment / Month</th>
+            </tr>
+          </thead>
+          <tbody>
+            {INC_BANDS.map((b, i) => {
+              const inBand = scoped.filter(e => e.band === b);
+              const s = incSummary(inBand);
+              return (
+                <tr key={b} style={zebra(i)}>
+                  <td style={{ ...tdSt, color: '#18191B' }}>{b}</td>
+                  {shownCompanies.map(c => {
+                    const k = inBand.filter(e => e.company === c).length;
+                    return <td key={c} style={{ ...numTd, color: k ? '#5D6C7B' : '#DFE7E3' }}>{k || '—'}</td>;
+                  })}
+                  <td style={totalTd}>{inBand.length || '—'}</td>
+                  <td style={{ ...numTd, color: '#5D6C7B' }}>{scoped.length ? `${fmtNum((inBand.length / scoped.length) * 100, 1)}%` : '—'}</td>
+                  <td style={{ ...numTd, color: deltaColor(s.diffSum), fontWeight: 600 }}>{inBand.length ? INRsigned(s.diffSum) : '—'}</td>
+                </tr>
+              );
+            })}
+            <tr style={totalRowSt}>
+              <td style={totalLblTd}>Total</td>
+              {shownCompanies.map(c => <td key={c} style={{ ...numTd, fontWeight: 700 }}>{scoped.filter(e => e.company === c).length}</td>)}
+              <td style={totalTd}>{scoped.length}</td>
+              <td style={{ ...numTd, fontWeight: 700 }}>100%</td>
+              <td style={{ ...numTd, color: deltaColor(sum.diffSum), fontWeight: 700 }}>{INRsigned(sum.diffSum)}</td>
+            </tr>
+          </tbody>
+        </TblWrap>
+      )}
+
+      <div style={noteSt}>
+        <b>How it is worked out:</b> monthly CTC = the sheet's "MONTHLY CTC" ({P}) and "Remuneration Amount" ({C}) — the fixed monthly
+        salary including employer PF/ESI, before leave deductions. {P} salary = the employee's last month of {P}
+        {usualOld ? ` (normally ${monthLabel(usualOld)})` : ''}; {C} salary = their latest month ({monthLabel(inc.latestMonth)}, or their
+        last month if they left). Increment = {C} − {P}; % = increment ÷ {P} salary. Effective From = the first month the new CTC
+        was paid. Increment % on total = total increment ÷ total {P} CTC; yearly impact = monthly increment × 12.
+        <br />
+        <b>≈</b> Saasjoy's {P} sheet has no CTC column: worked out from salary paid (gross less employer PF and one-off earnings,
+        grossed up for leave days, plus employer PF) — it equals their {C} April CTC wherever nothing changed.
+        <br />
+        <b>Not compared:</b> {nc.joined.filter(inCo).length} joined during {C} · {nc.left.filter(inCo).length} left by the end of {P}
+        {interns.length > 0 && ` · ${interns.length} intern${interns.length > 1 ? 's' : ''}${madePermanent.length ? ` (${madePermanent.length} made permanent: ${madePermanent.map(x => x.name).join(', ')})` : ''}`}
+        {noCtc.length > 0 && ` · no ${P} salary figure: ${noCtc.map(x => x.name).join(', ')}`}.
+        Someone who changed employee number or group company is matched by name.
+      </div>
+    </Section>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // Password gate — protects Payroll Dashboard only. Token stored in sessionStorage
 // so it clears when the tab closes; re-entered per browser session.
 // ══════════════════════════════════════════════════════════════════════════════
@@ -301,7 +960,7 @@ function PayrollDashboardContent({ token, onLocked }) {
   useEffect(() => { load(); }, [load]);
 
   // ── Derived base values ────────────────────────────────────────────────────
-  const rows = raw?.rows || [];
+  const rows = useMemo(() => raw?.rows || [], [raw]);
 
   // Company-scoped rows — the global company filter applies to every report below.
   // availableMonths/fys stay based on the FULL row set so toggling companies never
@@ -601,7 +1260,7 @@ function PayrollDashboardContent({ token, onLocked }) {
     return { cols, fyTotal };
   }, [raw, fy, selectedCompanies]);
 
-  // ── Report 11: All Employees (any month, not just current) ───────────────
+  // ── Report 13: All Employees (any month, not just current) ───────────────
   const allBranches  = useMemo(() => ['All', ...new Set(scopedRows.map(r => r.branch).filter(Boolean))].sort(), [scopedRows]);
   const allCats      = useMemo(() => ['All', ...new Set(scopedRows.map(r => r.category).filter(Boolean))].sort(), [scopedRows]);
 
@@ -614,6 +1273,13 @@ function PayrollDashboardContent({ token, onLocked }) {
       .filter(r => sfCat     === 'All' || r.category === sfCat)
       .sort((a, b) => b.month === a.month ? a.emp_name.localeCompare(b.emp_name) : b.month.localeCompare(a.month));
   }, [scopedRows, r11Month, sfName, sfCaptive, sfBranch, sfCat]);
+
+  // ── Reports 11 & 12: previous FY vs latest FY ─────────────────────────────
+  // One person across both years (matched over all companies), and each row's department
+  const prevFy = fys[1] || '';
+  const curFy  = fys[0] || '';
+  const personKey = useMemo(() => personKeyFn(rows), [rows]);
+  const deptInfo  = useMemo(() => deptResolver(rows, personKey), [rows, personKey]);
 
   // ── Render ────────────────────────────────────────────────────────────────
   if (loading) return (
@@ -1256,8 +1922,18 @@ function PayrollDashboardContent({ token, onLocked }) {
         );
       })()}
 
+      {/* ════ Reports 11 & 12: year-on-year comparison and increments ════ */}
+      {prevFy && curFy && (
+        <>
+          <EmployeeComparisonReport rows={rows} prevFy={prevFy} curFy={curFy} quarter={quarter}
+            companies={selectedCompanies} keyOf={personKey} deptInfo={deptInfo} />
+          <IncrementReport rows={rows} prevFy={prevFy} curFy={curFy}
+            companies={selectedCompanies} keyOf={personKey} deptInfo={deptInfo} />
+        </>
+      )}
+
       {/* ════ Employee Search Table ════ */}
-      <Section title="11. All Employees" sub={r11Month === 'All' ? 'All payroll months — use the Month filter to narrow to one' : `Payroll month: ${monthLabel(r11Month)}`} defaultOpen={false}>
+      <Section title="13. All Employees" sub={r11Month === 'All' ? 'All payroll months — use the Month filter to narrow to one' : `Payroll month: ${monthLabel(r11Month)}`} defaultOpen={false}>
         {/* Filter controls */}
         <div style={{ display: 'flex', gap: 8, padding: '0.85rem 1.25rem', flexWrap: 'wrap', alignItems: 'center', borderBottom: '1px solid #DFE7E3' }}>
           <div style={{ position: 'relative' }}>

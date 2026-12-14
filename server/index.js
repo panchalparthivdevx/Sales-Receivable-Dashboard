@@ -7597,6 +7597,8 @@ const PAYROLL_GROUP_SHEETS = [
       pf_employer: ['PF - Employer'], esi_employer: ['ESI Employer'],
       pf_employee: ['PF Employee'], esi_employee: ['ESI Employee'],
       professional_tax: ['Professional Tax'], professional_tax_extra: ['Statutory deduction- PT'],
+      // Monthly CTC (fixed rate, before leave cuts), text like "120428.00 / MONTH"
+      ctc: ['Remuneration Amount'], worker_type: ['Worker Type'], stipend: ['Stipend'],
     },
   },
   {
@@ -7607,10 +7609,17 @@ const PAYROLL_GROUP_SHEETS = [
       pf_employer: ['PF'], esi_employer: ['ESI Employer'],
       pf_employee: ['PF'], esi_employee: ['ESI'],
       professional_tax: ['PROF TAX'], professional_tax_extra: [],
+      ctc: ['MONTHLY CTC'], stipend: ['Stipend'], intern_id: ['Intern'],
+      // Saasjoy has no MONTHLY CTC in this sheet: worked out from what was paid, less the
+      // one-off earnings Saasjoy's rows carry (incentive, other earnings, arrears)
+      ctc_employer_pf: ['EMPLOYER PF.'], ctc_days_in_month: ['Actual Payable days'],
+      ctc_days_paid: ['EMP EFFECTIVE WORKDAYS'],
+      ctc_one_off: ['OTHER EARNINGS', 'INCENTIVE', 'BASIC ARREARS', 'HRA ARREARS', 'SPECIAL ALLOWANCE ARREARS'],
     },
     // A row with no Employee Number / Intern ID (e.g. a new joiner's first month) takes
     // the number that name carries in that company's other months, else the name itself.
     id_from_name: true,
+    ctc_from_paid: true,
   },
 ];
 const PAYROLL_CAPTIVE_SHEETS = [
@@ -7741,6 +7750,34 @@ function readGroupSalarySheet(ws, cfg) {
     // EPS (AC-10) = 8.33% of basic, capped at ₹1,250 (only when PF is applicable)
     const eps          = pf_employer > 0 ? Math.min(Math.round(basic * 0.0833), 1250) : 0;
     const epf_employer = Math.max(0, pf_employer - eps);   // AC-1 (actual EPF)
+    const gross        = num(row, 'gross');
+
+    // Monthly CTC: the fixed monthly salary (incl. employer PF/ESI, before leave cuts)
+    // the increment report compares. FY 2025-26 "MONTHLY CTC" = FY 2026-27 "Remuneration
+    // Amount" for 178 of 179 people paid in both Mar and Apr 2026. Saasjoy's FY 2025-26
+    // rows have none, and their GROSS includes employer PF ("EMPLOYER PF."), so the full
+    // month is (GROSS − employer PF − one-offs) × days in month ÷ days paid + employer PF —
+    // equal to their Apr 2026 Remuneration Amount when nothing changed (checked 14 Dec
+    // 2026). A row paying only employer PF (no regular pay) gives no CTC.
+    const ctcCell = cell(row, cfg.cols.ctc || []);
+    let ctc = toNum(ctcCell);
+    if (ctc && typeof ctcCell === 'string' && /year|annum/i.test(ctcCell)) ctc /= 12;
+    let ctc_estimated = false;
+    if (!ctc && cfg.ctc_from_paid && gross > 0) {
+      const erpf = num(row, 'ctc_employer_pf');
+      const regular = gross - erpf - sumOf(row, cfg.cols.ctc_one_off || []);
+      const daysInMonth = num(row, 'ctc_days_in_month'), daysPaid = num(row, 'ctc_days_paid');
+      if (regular > 0) {
+        ctc = (daysInMonth > 0 && daysPaid > 0 ? regular * daysInMonth / daysPaid : regular) + erpf;
+        ctc_estimated = true;
+      }
+    }
+    ctc = Math.round(ctc * 100) / 100;
+    // Interns: "Worker Type" Intern (FY 2026-27), an ID only in the "Intern" column
+    // (FY 2025-26), or a stipend with no basic pay
+    const intern = /intern/i.test(String(cell(row, cfg.cols.worker_type || []) ?? ''))
+      || (cell(row, cfg.cols.intern_id || []) != null && cell(row, ['Employee Number']) == null)
+      || (num(row, 'stipend') > 0 && basic === 0);
 
     rows.push({
       company: normalizeCompany(get(row, 'Company Name')),
@@ -7752,11 +7789,12 @@ function readGroupSalarySheet(ws, cfg) {
       captive:       get(row, 'Captive (Y/N)').toLowerCase() === 'yes' ? 'Yes' : 'No', // collapses stray "0"/blank into a clean No
       department:    get(row, 'Department'),
       job_title:     get(row, 'Job Title'),
-      gross:         num(row, 'gross'),
+      gross,
       net_pay:       num(row, 'net_pay'),
       total_net_pay: num(row, 'total_net_pay'),
       basic, pf_employer, esi_employer, pf_employee, esi_employee,
       professional_tax, eps, epf_employer,
+      ctc, ctc_estimated, intern,
     });
   }
   return rows;
