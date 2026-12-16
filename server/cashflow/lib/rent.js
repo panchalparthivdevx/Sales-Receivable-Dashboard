@@ -149,7 +149,10 @@ function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today =
     if (byId.has(id)) return byId.get(id);
     const c = contractOf(s);
     const v = {
-      key: `${company.id}:${id}`, id, company: company.id, kind: base.kind, vid: base.vid, owner: (s && s.owner) || base.owner, branch: base.branch,
+      // branch: the team's branch for the line when Zoho's is wrong (office 317 billed under "Support Branch" but at Binori — the
+      // user, 14 Dec 2026), else the bill's; the line's id keeps the branch as read, so its terms and history stay with it
+      key: `${company.id}:${id}`, id, company: company.id, kind: base.kind, vid: base.vid, owner: (s && s.owner) || base.owner,
+      branch_auto: base.branch, branch_label: (s && s.branch_label) || '', branch: (s && s.branch_label) || base.branch,
       office_auto: base.office_auto, office_label: (s && s.office_label) || '', saved: !!s,
       contract: { now: K.termsAt(c, today), upcoming: K.nextChange(c, today), by_month: { ...(c.by_month || {}) },
         versions: [...(c.versions || [])].sort((a, b) => (a.from || '').localeCompare(b.from || '')).map(x => ({ from: x.from || '', fields: { ...x.fields }, at: x.at || '', by: x.by || '', via: x.via || '' })), budget: {} },

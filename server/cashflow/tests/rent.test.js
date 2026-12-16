@@ -73,6 +73,8 @@ function world() {
     // older, unpaid → a notice, not in the months; void → left out
     bill({ id: '41', date: '2026-09-01', vid: '701', vn: 'MAHRATTA CHAMBER OF COMMERCE', br: 'Pun_Mccia_6Th Floor', lines: [line('a_rent', 150000, 'Rent Sep 2026')] }),
     bill({ id: '42', date: '2026-11-03', vid: '601', vn: 'Vasantkumar Revabhai Patel (1019 & 1020)', lines: [line('a_rent', 999999, 'Office No. 1019 & 1020')], status: 'void' }),
+    // billed under the wrong branch in Zoho (office 317 is at Binori — the user, 14 Dec 2026)
+    bill({ id: '51', date: '2026-11-01', vid: '801', vn: 'Mandar Tushar Soni (317)', br: 'Support Branch', lines: [line('a_rent', 50600, 'Office No. 317 rent Nov-26')], tds: 5060 }),
   ];
 }
 
@@ -88,7 +90,7 @@ test('the view: Rent and CAM tables, an office with three owners, an owner with 
   const p1003 = rent.rows.find(r => r.office === '1003');
   assert.deepEqual(['basic', 'inv', 'tds', 'rec', 'received', 'out'].map(k => p1003.cells['2026-11'][k]), [100000, 100000, 10000, 90000, 90000, 0]);
   assert.deepEqual(p1003.cells['2026-11'].dates, ['2026-11-20', '2026-12-05']);
-  assert.equal(rent.totals['2026-11'].basic, 30000 + 30000 + 40000 + 100000 + 80000 + 200000, 'void left out');
+  assert.equal(rent.totals['2026-11'].basic, 30000 + 30000 + 40000 + 100000 + 80000 + 200000 + 50600, 'void left out');
   // as of 30 Nov: the December payment not yet; the advance applied on 2 Nov counts
   const v30 = build('2026-11-30');
   const r30 = v30.tables[0].rows.find(r => r.office === '1003');
@@ -110,6 +112,14 @@ test('the view: Rent and CAM tables, an office with three owners, an owner with 
   assert.deepEqual(['2026-12', '2027-01'].map(m => mc.budget[m].amount), [200000, 210000], 'Monthly Rent from the terms, escalated');
   assert.equal(vd.tables[0].totals['2027-01'].budget, 210000);
   assert.equal(vd.notices.not_stated, 0);
+  // a line billed under the wrong branch, moved by the team: grouped under the right branch, its id (and terms) unchanged
+  const m317 = rent.rows.find(r => r.office === '317');
+  assert.equal(m317.branch, 'Support Branch');
+  const vm = build(IN.FAR, { rows: { [m317.id]: { id: m317.id, kind: 'rent', vid: '801', owner: m317.owner, branch: 'Support Branch', office_auto: '317', branch_label: 'Amd_Binori B Square_3', contract: { versions: [] } } } });
+  const moved = vm.tables[0].rows.find(r => r.office === '317');
+  assert.deepEqual([moved.id, moved.branch, moved.branch_auto], [m317.id, 'Amd_Binori B Square_3', 'Support Branch']);
+  assert.ok(!vm.tables[0].rows.some(r => r.branch === 'Support Branch'), 'nothing left under Support Branch');
+  assert.equal(vm.owners['801'][0].branch, 'Amd_Binori B Square_3', 'the owner pop-up follows');
 });
 
 // ── API ──────────────────────────────────────────────────────────────────────
@@ -147,7 +157,19 @@ test('API: the view, a line\'s terms (first entry, change from a date, correctio
   const { call, close } = await app();
   try {
     let v = await rentView(call);
-    assert.deepEqual(v.tables.map(t => `${t.label}:${t.rows.length}`), ['Rent:6', 'Maintenance (CAM):1']);
+    assert.deepEqual(v.tables.map(t => `${t.label}:${t.rows.length}`), ['Rent:7', 'Maintenance (CAM):1']);
+    assert.deepEqual(v.branches, ['Amd_Binori B Square_3', 'Pun_Mccia_6Th Floor', 'Support Branch'], 'the branches a line can move to');
+    // a line billed under the wrong branch moves to the right one; Zoho's own branch takes the correction away; unknown branches refused
+    const s317 = lineOf(v, 'Mandar Tushar Soni (317)');
+    const u317 = `/rent/rows/${s317.id}`;
+    assert.equal((await call('2', 'PUT', u317, { company: 'devx', line: send(s317), branch_label: 'Amd_Binori B Square_3' })).status, 403);
+    assert.equal((await call('3', 'PUT', u317, { company: 'devx', line: send(s317), branch_label: 'Amd_Binori B Sqaure' })).status, 400, 'not a branch');
+    assert.equal((await call('3', 'PUT', u317, { company: 'devx', line: send(s317), branch_label: 'Amd_Binori B Square_3' })).status, 200);
+    let m = lineOf(await rentView(call), 'Mandar Tushar Soni (317)');
+    assert.deepEqual([m.id, m.branch, m.branch_auto, m.history[m.history.length - 1].field], [s317.id, 'Amd_Binori B Square_3', 'Support Branch', 'Branch']);
+    assert.equal((await call('3', 'PUT', u317, { company: 'devx', branch_label: 'Support Branch' })).status, 200);
+    m = lineOf(await rentView(call), 'Mandar Tushar Soni (317)');
+    assert.deepEqual([m.branch, m.branch_label], ['Support Branch', ''], 'back to the branch in Zoho');
     const l = lineOf(v, 'Priyal Vikramkumar Shah', '1004');
     const u = `/rent/rows/${l.id}`;
     const body = { company: 'devx', line: send(l), fields: { monthly_amount: 80000, agreement_start: '2026-04-01', escalation_date: '2027-04-01', escalation_pct: 5 } };
@@ -192,13 +214,17 @@ test('API: owner list download → fill → import (Row ID, Office No., Effectiv
     const r1 = at('Priyal Vikramkumar Shah', '1003'), r2 = at('MAHRATTA CHAMBER OF COMMERCE', '');
     put(r1, 3, { t: 'n', v: 100000 }); put(r1, 4, { t: 'n', v: serial('2026-04-01'), z: 'dd-mmm-yyyy' }); put(r1, 7, { t: 'n', v: serial('2027-04-01'), z: 'dd-mmm-yyyy' }); put(r1, 8, { t: 'n', v: 0.05, z: '0.00%' });
     put(r2, 1, { t: 's', v: '6th Floor (whole)' }); put(r2, 3, { t: 'n', v: 200000 });
+    const r3 = at('Mandar Tushar Soni (317)', '317');
+    put(r3, 0, { t: 's', v: 'Amd_Binori B Square_3' });                     // moved to the right branch in the file
     const filled = rebuild(ws);
     const dry = await upload(filled, true);
     assert.equal(dry.status, 200, JSON.stringify(dry.body));
-    assert.deepEqual([dry.body.counts.updated, dry.body.counts.not_found], [2, 0]);
+    assert.deepEqual([dry.body.counts.updated, dry.body.counts.not_found], [3, 0]);
+    assert.deepEqual(dry.body.actions.find(a => a.owner === 'Mandar Tushar Soni (317)').changes, ['branch']);
     assert.equal(lineOf(await rentView(call), 'MAHRATTA CHAMBER OF COMMERCE').office, '', 'a check saves nothing');
     const r = await upload(filled);
-    assert.equal(r.body.counts.updated, 2);
+    assert.equal(r.body.counts.updated, 3);
+    assert.equal(lineOf(await rentView(call), 'Mandar Tushar Soni (317)').branch, 'Amd_Binori B Square_3', 'moved by the import');
     let v = await rentView(call);
     assert.deepEqual(['2027-03', '2027-04'].map(m => lineOf(v, 'Priyal Vikramkumar Shah', '1003').budget[m].amount), [100000, 105000]);
     assert.deepEqual([lineOf(v, 'MAHRATTA CHAMBER OF COMMERCE').office, lineOf(v, 'MAHRATTA CHAMBER OF COMMERCE').contract.now.monthly_amount], ['6th Floor (whole)', 200000]);

@@ -1,20 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Upload, Download, Search, Trash2 } from 'lucide-react';
 import { S, Tag } from '../../billbooking/ui';
-import { cf, errMsg, inr, dmy, monthLabel, longMonth } from '../cfApi';
+import { cf, errMsg, inr, inr2, dmy, monthLabel, longMonth } from '../cfApi';
 import { C } from '../cfUi';
-import { InflowDrill, asOfText, stick, stickHead, budgetHow } from './inflowUi';
+import { InflowDrill, asOfText, stick, stickHead, budgetHow, diffOf } from './inflowUi';
 import { ClientDrawer, AddClientModal, ImportDialog } from './ClientForms';
 import { TermEditor, TERM_FIELDS, fmtTerm, itemText, timelineText } from './ContractEdit';
 
 // ─── Client Receivables: the workbook's sheet — three sections; per client its item lines (one per Zoho item: Monthly Billing, Item
 // Name, agreement dates, escalation, deposit — each changeable from a date), then per month the Monthly Billing worked out from them,
-// the Basic Amount of the contracted items (like for like) and the seven columns from Zoho ───
+// the difference Monthly Billing less Basic Amount and the seven columns from Zoho ───
 
 const BUDGET_LABEL = 'Monthly Billing/ Contract Amount/ Budgeted Amount';
-const CITEM_LABEL = 'Basic Amount — contracted items';
+const DIFF_LABEL = 'Difference — Monthly Billing less Basic Amount';
 const SUB = [
-  ['budget', BUDGET_LABEL], ['citem', CITEM_LABEL],
+  ['budget', BUDGET_LABEL], ['diff', DIFF_LABEL],
   ['basic', 'Basic Amount'], ['inv', 'Invoice Amt.'], ['tds', 'TDS'], ['rec', 'Receivable Amount'],
   ['dates', 'Payment Received Date'], ['received', 'Payment Received Amount'], ['out', 'Outstanding Amount'],
 ];
@@ -139,12 +139,12 @@ export default function ReceivablesTab({ view, meta, rights, filters, onChanged,
           </span></label>
         <label><span style={S.label}>Branch</span>
           <select style={S.select} value={branch} onChange={e => setBranch(e.target.value)}><option value="">All branches</option>{branches.map(b => <option key={b} value={b}>{b}</option>)}</select></label>
-        <span style={{ ...S.small, flex: 1, minWidth: 220 }}>Receivables {asOfText(view)}. Each client has an item line per Zoho item it is billed for: Monthly Billing, Item Name, agreement dates, escalation and deposit, kept here by hand{rights.plan ? ' — click a value to change it (from a date you choose, or as a correction), or download the client list, fill it in and import it' : ''}. Each month's Monthly Billing is worked out from them (pro-rata by days, rising by Escalation % from the Escalation Date and every 12 months after) unless a month has its own amount, next to the Basic Amount of the contracted items' invoice lines. The other monthly columns come from Zoho. Click a client for its details, a month figure for its invoices.</span>
+        <span style={{ ...S.small, flex: 1, minWidth: 220 }}>Receivables {asOfText(view)}. Each client has an item line per Zoho item it is billed for: Monthly Billing, Item Name, agreement dates, escalation and deposit, kept here by hand{rights.plan ? ' — click a value to change it (from a date you choose, or as a correction), or download the client list, fill it in and import it' : ''}. Each month's Monthly Billing is worked out from them (pro-rata by days, rising by Escalation % from the Escalation Date and every 12 months after) unless a month has its own amount; next to it, the Difference: Monthly Billing less Basic Amount (on an item's own row, less that item's invoice lines). The other monthly columns come from Zoho. Click a client for its details, a month figure for its invoices.</span>
         <button type="button" style={S.btn} disabled={downloading} onClick={downloadList} title="Every client and item as an Excel sheet with the hand-kept columns — fill it in and import it back"><Download size={12} /> {downloading ? 'Preparing…' : 'Download client list'}</button>
         {rights.plan && <button type="button" style={S.btn} onClick={() => setImporting(true)}><Upload size={12} /> Import from Excel</button>}
         {rights.plan && <button type="button" style={S.primary} onClick={() => setAdding(true)}><Plus size={13} /> Add New Client</button>}
       </div>
-      {pending > 0 && <div style={S.notice}>{pending} invoice{pending === 1 ? ' is' : 's are'} still to be read again for {pending === 1 ? 'its' : 'their'} items — until then {pending === 1 ? 'it is' : 'they are'} not in the "{CITEM_LABEL}" column. The scheduled reading catches up by itself.</div>}
+      {pending > 0 && <div style={S.notice}>{pending} invoice{pending === 1 ? ' is' : 's are'} still to be read again for {pending === 1 ? 'its' : 'their'} items — until then {pending === 1 ? 'it is' : 'they are'} not in the Difference of the item rows (the client rows already count {pending === 1 ? 'it' : 'them'}). The scheduled reading catches up by itself.</div>}
 
       {err && <div style={S.error}>{err} <button type="button" style={{ float: 'right', background: 'none', border: 'none', cursor: 'pointer', color: 'inherit' }} onClick={() => setErr('')}>✕</button></div>}
       {view.groups.map(g => {
@@ -162,13 +162,13 @@ export default function ReceivablesTab({ view, meta, rights, filters, onChanged,
   );
 }
 
-const NUM = ['citem', 'basic', 'inv', 'tds', 'rec', 'received', 'out'];
+const NUM = ['basic', 'inv', 'tds', 'rec', 'received', 'out'];
 /** Totals of some clients for a month: Monthly Billing and the Zoho columns, and the invoices behind them */
 function sumRows(list, m) {
-  const t = { budget: 0, citem: 0, basic: 0, inv: 0, tds: 0, rec: 0, received: 0, out: 0, n: 0, citem_n: 0, invoices: [], citem_invoices: [] };
+  const t = { budget: 0, basic: 0, inv: 0, tds: 0, rec: 0, received: 0, out: 0, n: 0, invoices: [] };
   for (const c of list) {
     const x = c.cells[m];
-    if (x) { for (const k of NUM) t[k] += x[k] || 0; t.n += x.n; t.citem_n += x.citem_n || 0; t.invoices.push(...x.invoices); t.citem_invoices.push(...(x.citem_invoices || [])); }
+    if (x) { for (const k of NUM) t[k] += x[k] || 0; t.n += x.n; t.invoices.push(...x.invoices); }
     if (c.budget[m]) t.budget += c.budget[m].amount;
   }
   return t;
@@ -176,14 +176,13 @@ function sumRows(list, m) {
 /** Totals of the hand-kept amount columns (contract amount, security deposit) over the item lines, as in force today */
 const sumOf = (list, k) => list.reduce((s, c) => s + c.contracts.reduce((t, x) => t + (Number(x.now[k]) || 0), 0), 0);
 const NO_BRANCH = '(no branch)';
-/** Like for like: the contracted items' Basic Amount and its difference from Monthly Billing */
-function CitemCell({ amt, n, keys, budget, title, onDrill }) {
-  if (!n) return null;
-  const diff = budget ? amt - budget.amount : 0;
-  return <>
-    <button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit' }} title={`${n} invoice(s) with the contracted item(s) — show them`} onClick={() => onDrill({ kind: 'list', title, keys })}>{inr(amt)}</button>
-    {budget && Math.abs(diff) >= 1 ? <div style={{ ...S.small, color: diff < 0 ? '#B45309' : '#5D6C7B' }} title="Basic Amount of the contracted items minus Monthly Billing">{diff < 0 ? '−' : '+'}{inr(Math.abs(diff))} vs billing</div> : null}
-  </>;
+const diffStyle = d => (d !== null && d < -0.5 ? C.neg : {});
+/** The Difference as a button showing the working; a click shows the invoices behind the Basic Amount */
+function DiffCell({ budget, basic, basicName = 'Basic Amount', onClick }) {
+  const d = diffOf(budget, basic);
+  if (d === null) return null;
+  return <button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} onClick={onClick}
+    title={`Monthly Billing ${inr2(budget || 0)} less ${basicName} ${inr2(basic || 0)} = ${inr2(d)}`}>{inr(d)}</button>;
 }
 
 function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, onEdit, onSaved, onError }) {
@@ -229,7 +228,7 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
               </tr>
               <tr>
                 {months.flatMap(m => SUB.map(([k, l], i) => (
-                  <th key={`${m}-${k}`} style={{ ...th, top: H1, minWidth: k === 'budget' || k === 'citem' ? W_BUDGET : W_SUB, maxWidth: (k === 'budget' || k === 'citem' ? W_BUDGET : W_SUB) + 10, ...(k !== 'dates' ? C.num : {}), whiteSpace: 'normal', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3', background: '#F3F7F5' } : i === 1 ? { background: '#F3F7F5' } : {}), fontSize: '0.62rem' }}>{l}</th>
+                  <th key={`${m}-${k}`} style={{ ...th, top: H1, minWidth: k === 'budget' || k === 'diff' ? W_BUDGET : W_SUB, maxWidth: (k === 'budget' || k === 'diff' ? W_BUDGET : W_SUB) + 10, ...(k !== 'dates' ? C.num : {}), whiteSpace: 'normal', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3', background: '#F3F7F5' } : i === 1 ? { background: '#F3F7F5' } : {}), fontSize: '0.62rem' }}>{l}</th>
                 )))}
               </tr>
             </thead>
@@ -254,10 +253,11 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                           if (k === 'dates') return <td key={`${m}-${k}`} style={st} />;
                           const v = t[k];
                           if (k === 'budget') return <td key={`${m}-${k}`} style={st}>{v ? inr(v) : ''}</td>;
-                          const ci = k === 'citem';
-                          if (ci ? !t.citem_n : !t.n) return <td key={`${m}-${k}`} style={st} />;
-                          return <td key={`${m}-${k}`} style={{ ...st, ...(v < -0.5 ? C.neg : {}) }}><button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} title={`${ci ? t.citem_n : t.n} invoice(s) of ${b}${ci ? ' with contracted items' : ''} — show them`}
-                            onClick={() => onDrill({ kind: 'list', month: m, title: `${b} — ${g.label}${ci ? ' — contracted items' : ''}`, keys: ci ? t.citem_invoices : t.invoices })}>{inr(v)}</button></td>;
+                          const showAll = () => onDrill({ kind: 'list', month: m, title: `${b} — ${g.label}`, keys: t.invoices });
+                          if (k === 'diff') return <td key={`${m}-${k}`} style={{ ...st, ...diffStyle(diffOf(t.budget, t.basic)) }}><DiffCell budget={t.budget} basic={t.basic} onClick={showAll} /></td>;
+                          if (!t.n) return <td key={`${m}-${k}`} style={st} />;
+                          return <td key={`${m}-${k}`} style={{ ...st, ...(v < -0.5 ? C.neg : {}) }}><button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} title={`${t.n} invoice(s) of ${b} — show them`}
+                            onClick={showAll}>{inr(v)}</button></td>;
                         });
                       })}
                     </tr>
@@ -292,9 +292,12 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                                   const bb = c.budget[m];
                                   return <td key={`${m}-${k}`} style={{ ...bst, fontWeight: 600 }} title={`All ${n} item lines (each below)`}>{bb ? inr(bb.amount) : ''}</td>;
                                 }
-                                if (k === 'citem') return <td key={`${m}-${k}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC' }}>{x ? <CitemCell amt={x.citem} n={x.citem_n} keys={x.citem_invoices} budget={c.budget[m]} title={`${c.client} — contracted items`} onDrill={onDrill} /> : null}</td>;
-                                if (!x) return <td key={`${m}-${k}`} style={st} />;
                                 const openIt = () => onDrill({ kind: 'client', client: c, month: m });
+                                if (k === 'diff') {
+                                  const bb = c.budget[m] ? c.budget[m].amount : 0, ba = x ? x.basic : 0;
+                                  return <td key={`${m}-${k}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC', ...diffStyle(diffOf(bb, ba)) }}><DiffCell budget={bb} basic={ba} onClick={openIt} /></td>;
+                                }
+                                if (!x) return <td key={`${m}-${k}`} style={st} />;
                                 if (k === 'dates') return <td key={`${m}-${k}`} style={st} title={x.dates.map(dmy).join(', ')}>{x.dates.length ? <button type="button" style={{ ...C.link, textDecoration: 'none' }} onClick={openIt}>{dmy(x.dates[0])}{x.dates.length > 1 ? <span style={S.small}> +{x.dates.length - 1}</span> : null}</button> : ''}</td>;
                                 const v = x[k];
                                 return <td key={`${m}-${k}`} style={{ ...st, ...(v < -0.5 ? C.neg : {}) }}><button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} onClick={openIt} title={`${x.n} invoice(s) — show them`}>{inr(v)}</button>{k === 'out' && x.credits > 0.5 ? <div style={S.small}>after CN {inr(x.credits)}</div> : null}</td>;
@@ -311,7 +314,12 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                               {months.flatMap(m => SUB.map(([s], i) => {
                                 const st = { ...S.td, minWidth: W_SUB, ...(s !== 'dates' ? C.num : {}), ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) };
                                 if (s === 'budget') return <td key={`${m}-${s}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC' }}><BudgetCell c={c} k={k} m={m} canEdit={canEdit} onSaved={onSaved} onError={onError} /></td>;
-                                if (s === 'citem') { const kc = k.cells[m]; return <td key={`${m}-${s}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC' }}>{kc ? <CitemCell amt={kc.amt} n={kc.n} keys={kc.invoices} budget={k.budget[m]} title={`${c.client} — ${itemText(k)}`} onDrill={onDrill} /> : null}</td>; }
+                                if (s === 'diff') {
+                                  // an item's own row has no Basic Amount column: its Basic Amount is the item's invoice lines (before tax)
+                                  const kc = k.cells[m], bb = k.budget[m] ? k.budget[m].amount : 0, ba = kc ? kc.amt : 0;
+                                  return <td key={`${m}-${s}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC', ...diffStyle(diffOf(bb, ba)) }}><DiffCell budget={bb} basic={ba} basicName={`Basic Amount of the ${itemText(k)} invoice lines`}
+                                    onClick={() => (kc ? onDrill({ kind: 'list', title: `${c.client} — ${itemText(k)}`, keys: kc.invoices }) : onDrill({ kind: 'client', client: c, month: m }))} /></td>;
+                                }
                                 return <td key={`${m}-${s}`} style={st} />;
                               }))}
                             </tr>
@@ -326,7 +334,7 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                 <td style={{ ...S.td, ...stick(0, { background: '#E6F0EB' }), fontWeight: 800, borderTop: '2px solid #A7C4BC' }} colSpan={1}>{filtering ? 'Filtered total' : 'Total — all branches'}</td>
                 <td style={{ ...S.td, ...stick(W_BRANCH, { background: '#E6F0EB', borderRight: '2px solid #DFE7E3' }), fontWeight: 800, borderTop: '2px solid #A7C4BC' }}>{g.label}</td>
                 {FIXED.map(([k, , , kind]) => <td key={k} style={{ ...S.td, ...C.num, fontWeight: 700, borderTop: '2px solid #A7C4BC' }}>{kind === 'amount' ? inr(sumOf(rows, k)) : ''}</td>)}
-                {months.flatMap(m => { const t = tot(m) || {}; return SUB.map(([k], i) => <td key={`${m}-${k}`} style={{ ...S.td, ...(k !== 'dates' ? C.num : {}), fontWeight: 700, borderTop: '2px solid #A7C4BC', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) }}>{k === 'dates' ? '' : (k === 'out' && !filtering ? <button type="button" style={{ ...C.link, fontWeight: 700 }} onClick={() => onDrill({ kind: 'group', group: g.key, month: m })} title="The figure in the Cashflow Summary">{inr(t[k] || 0)}</button> : inr(t[k] || 0))}</td>); })}
+                {months.flatMap(m => { const t = tot(m) || {}; return SUB.map(([k], i) => <td key={`${m}-${k}`} style={{ ...S.td, ...(k !== 'dates' ? C.num : {}), fontWeight: 700, borderTop: '2px solid #A7C4BC', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) }}>{k === 'dates' ? '' : k === 'diff' ? <span style={diffStyle(diffOf(t.budget, t.basic))} title={`Monthly Billing ${inr2(t.budget || 0)} less Basic Amount ${inr2(t.basic || 0)}`}>{inr(diffOf(t.budget, t.basic) || 0)}</span> : (k === 'out' && !filtering ? <button type="button" style={{ ...C.link, fontWeight: 700 }} onClick={() => onDrill({ kind: 'group', group: g.key, month: m })} title="The figure in the Cashflow Summary">{inr(t[k] || 0)}</button> : inr(t[k] || 0))}</td>); })}
               </tr>
             </tbody>
           </table>

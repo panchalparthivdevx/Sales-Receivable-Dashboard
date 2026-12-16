@@ -215,7 +215,8 @@ function claims(doc) {
   return { rows, claim };
 }
 
-// citem = Basic Amount of the invoice lines of the client's contracted items (compared with Monthly Billing, like for like)
+// citem = Basic Amount of the invoice lines of the client's contracted items. Since 16 Dec 2026 the screen shows Monthly Billing less
+// the Basic Amount instead (client rows: less `basic`; item rows: less the item's own cells[m].amt), so citem is no longer shown.
 const blankCell = () => ({ basic: 0, inv: 0, tds: 0, rec: 0, received: 0, credits: 0, wo: 0, out: 0, citem: 0, n: 0, citem_n: 0, dates: [], invoices: [], citem_invoices: [] });
 const CELL_NUM = ['basic', 'inv', 'tds', 'rec', 'received', 'credits', 'wo', 'out', 'citem'];
 function addTo(cell, at, key) {

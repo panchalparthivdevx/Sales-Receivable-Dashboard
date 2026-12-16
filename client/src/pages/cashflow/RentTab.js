@@ -40,6 +40,7 @@ export default function RentTab({ view, meta, rights, filters, onChanged }) {
   const [branch, setBranch] = useState('');
   const [owner, setOwner] = useState(null);          // vid
   const [office, setOffice] = useState(null);        // line whose office number is edited
+  const [moving, setMoving] = useState(null);        // line moved to another branch (Zoho's branch wrong)
   const [editing, setEditing] = useState(null);
   const [drill, setDrill] = useState(null);
   const [importing, setImporting] = useState(false);
@@ -90,10 +91,11 @@ export default function RentTab({ view, meta, rights, filters, onChanged }) {
       {err && <div style={S.error}>{err} <button type="button" style={{ float: 'right', background: 'none', border: 'none', cursor: 'pointer', color: 'inherit' }} onClick={() => setErr('')}>✕</button></div>}
 
       {view.tables.map(t => <Section key={t.kind} t={t} rows={t.rows.filter(match)} filtering={filtering} months={view.months} view={view} canEdit={rights.plan} company={company}
-        onOwner={setOwner} onOffice={setOffice} onDrill={setDrill} onEdit={edit} onSaved={saved} onError={setErr} />)}
+        onOwner={setOwner} onOffice={setOffice} onBranch={setMoving} onDrill={setDrill} onEdit={edit} onSaved={saved} onError={setErr} />)}
 
-      {owner && <OwnerDrawer vid={owner} lines={ownerLines} view={view} canEdit={rights.plan} company={company} onClose={() => setOwner(null)} onEdit={edit} onChanged={saved} onDrill={setDrill} onError={setErr} />}
+      {owner && <OwnerDrawer vid={owner} lines={ownerLines} view={view} canEdit={rights.plan} company={company} onClose={() => setOwner(null)} onEdit={edit} onBranch={setMoving} onChanged={saved} onDrill={setDrill} onError={setErr} />}
       {office && <OfficeEditor line={office} company={company} onClose={() => setOffice(null)} onSaved={msg => { setOffice(null); saved(msg); }} />}
+      {moving && <BranchEditor line={moving} branches={view.branches || []} company={company} onClose={() => setMoving(null)} onSaved={msg => { setMoving(null); saved(msg); }} />}
       {editing && <TermEditor edit={editing} onClose={() => setEditing(null)} onSaved={msg => { setEditing(null); saved(msg); }} />}
       {importing && <RentImportDialog company={company} onClose={() => setImporting(false)} onDone={msg => { setImporting(false); saved(msg); }} />}
       {drill && <BillsModal drill={drill} view={view} onClose={() => setDrill(null)} />}
@@ -129,7 +131,7 @@ function BudgetCell({ v, m, canEdit, company, onSaved, onError }) {
     }} />;
 }
 
-function Section({ t, rows, filtering, months, view, canEdit, company, onOwner, onOffice, onDrill, onEdit, onSaved, onError }) {
+function Section({ t, rows, filtering, months, view, canEdit, company, onOwner, onOffice, onBranch, onDrill, onEdit, onSaved, onError }) {
   const [collapsed, setCollapsed] = useState(false);
   const sub = SUB(t.kind);
   const tree = useMemo(() => {
@@ -166,14 +168,15 @@ function Section({ t, rows, filtering, months, view, canEdit, company, onOwner, 
   });
   const ownerRow = (v, indent) => (
     <tr key={v.id} data-line={`${t.kind}|${v.owner}|${v.office}`}>
-      <td style={{ ...S.td, ...stick(0), minWidth: W_BRANCH, maxWidth: W_BRANCH, paddingLeft: '1.2rem', color: '#9BA8B0', fontSize: '0.72rem' }}>{indent ? '' : v.branch}</td>
+      <td style={{ ...S.td, ...stick(0), minWidth: W_BRANCH, maxWidth: W_BRANCH, paddingLeft: '1.2rem', color: '#9BA8B0', fontSize: '0.72rem' }}>{indent ? '' : <BranchText v={v} canEdit={canEdit} onBranch={onBranch} />}</td>
       <td style={{ ...S.td, ...stick(W_BRANCH), minWidth: W_OFFICE, maxWidth: W_OFFICE, fontSize: '0.78rem' }}>
         {indent ? <span style={{ color: '#9BA8B0' }}>↳</span> : <OfficeText v={v} canEdit={canEdit} onOffice={onOffice} />}
       </td>
       <td style={{ ...S.td, ...stick(W_BRANCH + W_OFFICE, { borderRight: '2px solid #DFE7E3' }), minWidth: W_OWNER, maxWidth: W_OWNER, paddingLeft: indent ? '1rem' : undefined }}>
         <button type="button" style={{ ...C.link, textDecoration: 'none', fontWeight: 600, textAlign: 'left' }} onClick={() => onOwner(v.vid)} title="All this owner's offices and their outstanding">{v.owner}</button>
         {moreOffices(v) > 1 && <div><Tag tone="violet" title="This owner has other lines (offices, or Rent and CAM) — click the name">{moreOffices(v)} lines</Tag></div>}
-        {indent && canEdit && <div><OfficeText v={v} canEdit={canEdit} onOffice={onOffice} small /></div>}
+        {indent && canEdit && <div><OfficeText v={v} canEdit={canEdit} onOffice={onOffice} small /> · <BranchText v={v} canEdit={canEdit} onBranch={onBranch} small /></div>}
+        {indent && !canEdit && v.branch_label ? <div><Tag tone="amber" title={`Zoho: ${v.branch_auto}`}>moved here</Tag></div> : null}
       </td>
       {FIXED.map(([k, l, w, kind]) => <td key={k} style={{ ...S.td, minWidth: w, ...(kind === 'amount' || kind === 'pct' ? C.num : {}), ...(k === 'monthly_amount' ? { background: '#FBFDFC' } : {}) }}>
         <TermCell v={v} field={k} label={k === 'monthly_amount' ? AMOUNT_LABEL[v.kind] : l} kind={kind} canEdit={canEdit} onEdit={onEdit} /></td>)}
@@ -260,6 +263,34 @@ function Section({ t, rows, filtering, months, view, canEdit, company, onOwner, 
   );
 }
 
+/** The line's branch: Zoho's, or the one the team moved it to (tagged); click → move it */
+function BranchText({ v, canEdit, onBranch, small }) {
+  const tag = v.branch_label ? <Tag tone="amber" title={`Moved here by the team — Zoho: ${v.branch_auto}`}>moved</Tag> : null;
+  if (!canEdit) return <span>{v.branch} {tag}</span>;
+  return <><button type="button" aria-label={`Branch ${v.owner} ${v.office || NOT_STATED} ${v.kind}`} title={`${v.branch_label ? `Moved here — Zoho: ${v.branch_auto}` : 'As in Zoho'} — click to move the line to another branch`}
+    style={{ ...C.link, textDecoration: 'none', color: 'inherit', textAlign: 'left', fontSize: small ? '0.68rem' : undefined }} onClick={() => onBranch(v)}>{small ? 'branch' : v.branch}</button>{small ? null : <> {tag}</>}</>;
+}
+
+function BranchEditor({ line: v, branches, company, onClose, onSaved }) {
+  const [val, setVal] = useState(v.branch);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  async function save(to) {
+    setBusy(true); setErr('');
+    try { await cf.rentSave(v.id, { company, line: lineOf(v), branch_label: to }); onSaved(`${v.owner} · ${v.office || NOT_STATED}: moved to ${to === v.branch_auto ? `${to} (as in Zoho)` : to}.`); }
+    catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
+  }
+  return (
+    <Modal title="Branch of this line" sub={`${v.owner} · ${v.office ? `Office ${v.office}` : NOT_STATED} · ${v.kind === 'rent' ? 'Rent' : 'Maintenance (CAM)'}`} onClose={onClose}
+      footer={<>{v.branch_label && <button type="button" style={S.ghost} disabled={busy} onClick={() => save(v.branch_auto)}>Back to Zoho's branch</button>}<button type="button" style={S.ghost} onClick={onClose}>Cancel</button>
+        <button type="button" style={S.primary} disabled={busy || !val || val === v.branch} onClick={() => save(val)}>{busy ? 'Saving…' : 'Move'}</button></>}>
+      {err && <div style={S.error}>{err}</div>}
+      <div style={{ ...S.small, marginBottom: 6 }}>Zoho has this line's bills under <b>{v.branch_auto}</b>{v.branch_label ? <> — moved here to <b>{v.branch_label}</b></> : null}. Moving it changes where it is shown and totalled here (its terms, history and bills stay with it); Zoho is not changed — correcting the branch on the bills in Zoho moves it too.</div>
+      <Field label="Branch"><select style={{ ...S.select, width: '100%', maxWidth: 'none' }} aria-label="Branch" value={val} onChange={e => setVal(e.target.value)}>{branches.map(b => <option key={b} value={b}>{b}{b === v.branch_auto ? ' (as in Zoho)' : ''}</option>)}</select></Field>
+    </Modal>
+  );
+}
+
 function OfficeText({ v, canEdit, onOffice, small }) {
   const text = v.office || NOT_STATED;
   const title = v.office_label ? `Set here${v.office_auto ? ` — read from Zoho: ${v.office_auto}` : ' — Zoho does not state it'}` : v.office_auto ? 'Read from the Zoho bill / owner name' : 'Zoho does not state the office number';
@@ -289,7 +320,7 @@ function OfficeEditor({ line: v, company, onClose, onSaved }) {
 }
 
 /** All lines of one owner: offices (Rent and CAM), what is outstanding on each, their terms and dated changes */
-function OwnerDrawer({ vid, lines, view, canEdit, company, onClose, onEdit, onChanged, onDrill, onError }) {
+function OwnerDrawer({ vid, lines, view, canEdit, company, onClose, onEdit, onBranch, onChanged, onDrill, onError }) {
   const [busy, setBusy] = useState(false);
   const rows = view.tables.flatMap(t => t.rows).filter(v => v.vid === vid);
   const name = (rows[0] && rows[0].owner) || 'Owner';
@@ -324,7 +355,10 @@ function OwnerDrawer({ vid, lines, view, canEdit, company, onClose, onEdit, onCh
       </div></div>
       {rows.map(v => (
         <div key={v.id} style={S.card}><div style={S.cardBody}>
-          <div style={{ fontWeight: 700, fontSize: '0.82rem', marginBottom: 4 }}>{v.kind === 'rent' ? 'Rent' : 'Maintenance (CAM)'} — {v.branch} · {v.office ? `Office ${v.office}` : NOT_STATED}</div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+            <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>{v.kind === 'rent' ? 'Rent' : 'Maintenance (CAM)'} — {v.branch} · {v.office ? `Office ${v.office}` : NOT_STATED}{v.branch_label ? <Tag tone="amber" title={`Zoho: ${v.branch_auto}`}>moved</Tag> : null}</div>
+            {canEdit && <button type="button" style={{ ...S.ghost, padding: '0.1rem 0.45rem' }} aria-label={`Move ${v.office || NOT_STATED} to another branch`} onClick={() => onBranch(v)}>Move to another branch</button>}
+          </div>
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <tbody>{FIXED.map(([f, l, , kind]) => {
               const label = f === 'monthly_amount' ? AMOUNT_LABEL[v.kind] : l;

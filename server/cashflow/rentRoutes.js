@@ -35,10 +35,12 @@ function mount(router, h) {
     const roots = { rent: { account_roots: (req.cfg.categories.rent && req.cfg.categories.rent.account_roots) || ['Office Rent'] }, cam: { account_roots: CAM_ROOTS } };
     const accKind = CL.accountCategories((coaDoc && coaDoc.rows) || [], roots);
     const v = R.buildRent({ bills, accKind, doc, months: rg.months, from: rg.from, asOf, today: t, company: co });
-    return { co, doc, view: { ...v, months: rg.months, from: rg.from, to: rg.to, as_of: asOf === IN.FAR ? '' : asOf, today: t, coa_ready: !!coaDoc, statuses: { [co.id]: status },
+    return { co, doc, view: { ...v, branches: branchesOf(bills), months: rg.months, from: rg.from, to: rg.to, as_of: asOf === IN.FAR ? '' : asOf, today: t, coa_ready: !!coaDoc, statuses: { [co.id]: status },
       roots: { rent: roots.rent.account_roots, cam: CAM_ROOTS }, fields: K.LABEL } };
   }
   router.get('/rent/view', gate(), wrap(async (req, res) => { res.json((await viewOf(req, req.query)).view); }));
+  /** The branches a line can be moved to: those of the company's bills in Zoho */
+  const branchesOf = bills => [...new Set(bills.map(b => b.br).filter(Boolean))].sort();
 
   /** The saved row of a line (made from what the screen sends, checked against its id) */
   function rowFor(doc, id, body) {
@@ -48,7 +50,7 @@ function mount(router, h) {
     const kind = R.KINDS.includes(b.kind) ? b.kind : '';
     const vid = String(b.vid || ''), branch = String(b.branch || ''), office = String(b.office_auto || '');
     if (!kind || !/^\d{1,25}$/.test(vid) || R.rowId(kind, vid, branch, office) !== id) throw fail(400, 'Unknown line');
-    return { id, kind, vid, owner: String(b.owner || '').slice(0, 200), branch, office_auto: office, office_label: '', src: {}, history: [],
+    return { id, kind, vid, owner: String(b.owner || '').slice(0, 200), branch, office_auto: office, office_label: '', branch_label: '', src: {}, history: [],
       contract: { versions: [], by_month: {}, src_by_month: {} }, created_at: now() };
   }
   const ROW_ID = /^r[0-9a-f]{18}$/;
@@ -67,11 +69,11 @@ function mount(router, h) {
       doc.rows[id] = row;
       return { out: { row, changed: changes.map(c => c.field) }, doc };
     });
-    if (out.changed.length) await audit(byName(req), 'rent_line_changed', `${co.name} · ${R.KIND_LABEL[out.row.kind]} · ${out.row.owner} · ${out.row.branch} ${out.row.office_label || out.row.office_auto || '(office not stated)'}: ${out.changed.join(', ')}`, co.id);
+    if (out.changed.length) await audit(byName(req), 'rent_line_changed', `${co.name} · ${R.KIND_LABEL[out.row.kind]} · ${out.row.owner} · ${out.row.branch_label || out.row.branch} ${out.row.office_label || out.row.office_auto || '(office not stated)'}: ${out.changed.join(', ')}`, co.id);
     return out;
   }
 
-  // a line's terms (from a date, or a correction), a month's own amount, its office number
+  // a line's terms (from a date, or a correction), a month's own amount, its office number, its branch (when Zoho's is wrong)
   router.put('/rent/rows/:id', gate('plan'), wrap(async (req, res) => {
     const co = companyOf(req);
     const body = req.body || {};
@@ -80,8 +82,20 @@ function mount(router, h) {
     const from = M.isDate(body.from) ? body.from : '';
     if (body.from && !from) throw fail(400, 'The effective date is not a date');
     const office = body.office_label !== undefined ? String(body.office_label || '').trim().slice(0, 60) : undefined;
+    let branch;
+    if (body.branch_label !== undefined) {
+      branch = String(body.branch_label || '').trim();
+      if (branch && !branchesOf(await need().sync.loadBills(co.id)).includes(branch)) throw fail(400, `"${branch.slice(0, 80)}" is not a branch of the bills in Zoho`);
+    }
     const out = await saveLine(req, co, String(req.params.id), row => {
       const ch = [], at = now(), by = byName(req);
+      if (branch !== undefined) {
+        const to = branch === row.branch ? '' : branch;          // Zoho's own branch = no correction
+        if (to !== (row.branch_label || '')) {
+          ch.push({ at, by, field: 'Branch', from: row.branch_label || row.branch || null, to: to || `(as in Zoho: ${row.branch})` });
+          row.branch_label = to; row.src = { ...(row.src || {}), branch_label: 'manual' };
+        }
+      }
       if (office !== undefined && office !== (row.office_label || '')) {
         ch.push({ at, by, field: 'Office No.', from: row.office_label || row.office_auto || null, to: office || `(as read: ${row.office_auto || 'not stated'})` });
         row.office_label = office; row.src = { ...(row.src || {}), office_label: 'manual' };

@@ -5,7 +5,8 @@
  * line with its terms in force today: Branch Name, Office No., Owner, Monthly Amount, Agreement Start / End, Lock-in End,
  * Escalation Date, Escalation %, Security Deposit, Effective From (the date those terms took effect; blank = from the beginning),
  * the last billed amount, and Row ID (do not change). Filled in and imported back, each row lands on its line by its Row ID; the
- * Office No. typed for an "Office not stated" line (or a corrected one) becomes the line's office number.
+ * Office No. typed for an "Office not stated" line (or a corrected one) becomes the line's office number, and a Branch Name changed to
+ * another branch of the bills moves the line there (Zoho unchanged).
  */
 
 'use strict';
@@ -32,7 +33,7 @@ const norm = s => String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/
 function listWorkbook({ view, company, today }) {
   const aoa = [
     [`Rent Expense — owner list — ${company.name} — downloaded ${dmy(today)}`],
-    ['One row per owner and office, Rent and Maintenance (CAM) apart. Fill the terms of each line: Monthly Amount (before the Escalation Date), agreement dates, lock-in, escalation and security deposit; type the Office No. where it is blank. Effective From: blank = the terms from the beginning; a date = the changed values apply from that date (earlier months keep the earlier terms). Keep "Row ID" as it is. Then: Management Cash Flow → Rent Expense → Import from Excel.'],
+    ['One row per owner and office, Rent and Maintenance (CAM) apart. Fill the terms of each line: Monthly Amount (before the Escalation Date), agreement dates, lock-in, escalation and security deposit; type the Office No. where it is blank; change Branch Name to move a line billed under the wrong branch (Zoho is not changed). Effective From: blank = the terms from the beginning; a date = the changed values apply from that date (earlier months keep the earlier terms). Keep "Row ID" as it is. Then: Management Cash Flow → Rent Expense → Import from Excel.'],
     [],
   ];
   const kinds = [];
@@ -144,7 +145,7 @@ function applyList(doc, parsed, { view, by = 'import', at = new Date().toISOStri
     const a = { row: x.row, kind: x.kind, branch: x.branch, office: x.office, owner: x.owner, changes: [], kept: [], problems: [...x.problems] };
     let v = x.row_id ? byId.get(x.row_id) : null;
     if (!v) {
-      const cands = lines.filter(l => l.kind === x.kind && norm(l.branch) === norm(x.branch) && norm(l.owner) === norm(x.owner));
+      const cands = lines.filter(l => l.kind === x.kind && (norm(l.branch) === norm(x.branch) || norm(l.branch_auto) === norm(x.branch)) && norm(l.owner) === norm(x.owner));
       v = cands.length === 1 ? cands[0] : cands.find(l => norm(l.office) === norm(x.office)) || null;
     }
     if (!v) { a.action = 'not_found'; a.problems.push('No such line (owner, branch and office) in the bills read — left out'); counts.not_found++; actions.push(a); continue; }
@@ -152,13 +153,26 @@ function applyList(doc, parsed, { view, by = 'import', at = new Date().toISOStri
     if (seen.has(v.id)) { a.action = 'duplicate'; a.problems.push('The same line appears earlier in the file — skipped'); counts.duplicate++; actions.push(a); continue; }
     seen.add(v.id);
     if (x.skip) { a.action = 'unchanged'; counts.unchanged++; actions.push(a); continue; }
-    const hasData = Object.keys(x.values).length || (x.office && norm(x.office) !== norm(v.office));
+    // a Branch Name changed in the file moves the line (Zoho's branch wrong — e.g. office 317 billed under "Support Branch")
+    let toBranch = null;
+    if (x.branch && norm(x.branch) !== norm(v.branch)) {
+      toBranch = (view.branches || []).find(b => norm(b) === norm(x.branch)) || null;
+      if (!toBranch) a.problems.push(`Branch "${x.branch}" is not a branch of the bills in Zoho — the line stays in ${v.branch}`);
+    }
+    const hasData = Object.keys(x.values).length || (x.office && norm(x.office) !== norm(v.office)) || toBranch;
     if (!hasData && !doc.rows[v.id]) { a.action = 'unchanged'; counts.unchanged++; actions.push(a); continue; }
-    const row = doc.rows[v.id] || { id: v.id, kind: v.kind, vid: v.vid, owner: v.owner, branch: v.branch, office_auto: v.office_auto, office_label: '', src: {}, history: [], contract: { versions: [], by_month: {}, src_by_month: {} }, created_by: by, created_at: at };
+    const row = doc.rows[v.id] || { id: v.id, kind: v.kind, vid: v.vid, owner: v.owner, branch: v.branch_auto, office_auto: v.office_auto, office_label: '', branch_label: '', src: {}, history: [], contract: { versions: [], by_month: {}, src_by_month: {} }, created_by: by, created_at: at };
     const hist = [];
     if (x.office && norm(x.office) !== norm(row.office_label || row.office_auto)) {
       if (row.src.office_label === 'manual' && row.office_label) a.kept.push('office');
       else { hist.push({ at, by, field: 'Office No.', from: row.office_label || row.office_auto || null, to: x.office, via }); row.office_label = x.office; row.src.office_label = 'import'; a.changes.push('office'); }
+    }
+    if (toBranch) {
+      const to = toBranch === row.branch ? '' : toBranch;
+      if (to !== (row.branch_label || '')) {
+        if (row.src.branch_label === 'manual' && row.branch_label) a.kept.push('branch');
+        else { hist.push({ at, by, field: 'Branch', from: row.branch_label || row.branch || null, to: to || `(as in Zoho: ${row.branch})`, via }); row.branch_label = to; row.src.branch_label = 'import'; a.changes.push('branch'); }
+      }
     }
     try {
       const r = K.applyTerms(row.contract, x.values, { from: x.effective_from || '', via: 'import', by, at, guard: true });

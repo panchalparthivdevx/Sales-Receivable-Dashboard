@@ -8,6 +8,15 @@ import { C, Modal } from '../cfUi';
 export const STATUS_TEXT = { ok: 'Read from Zoho', unmapped: 'Needs mapping', missing: 'Not on Zoho\'s balance sheet', error: 'Could not be read', not_read: 'Not read yet' };
 export const asOfText = v => (v.as_of ? `as of ${dmy(v.as_of)}` : `as of today (${dmy(v.today)}), everything recorded in Zoho`);
 
+/**
+ * The Difference column of Client Receivables: a month's Monthly Billing less its Basic Amount (the month's first column less its
+ * third; a blank counts as 0). null = the month has neither, so the cell stays empty.
+ */
+export const diffOf = (budget, basic) => {
+  const b = Number(budget) || 0, a = Number(basic) || 0;
+  return Math.abs(b) >= 0.5 || Math.abs(a) >= 0.5 ? Math.round((b - a) * 100) / 100 : null;
+};
+
 /** How a month's Monthly Billing was found: set for the month, or worked out from the contract (pro-rata days, escalations) */
 export function budgetHow(b) {
   if (!b) return [];
@@ -131,12 +140,14 @@ export function InflowDrill({ drill, view, onClose, onTab }) {
     body = (<>
       <div style={{ ...S.small, marginBottom: 6 }}>
         <div>Monthly Billing / Contract Amount / Budgeted Amount for {longMonth(month)}: <b>{b ? inr2(b.amount) : 'not entered'}</b></div>
+        {(() => { const basic = (c.cells[month] && c.cells[month].basic) || 0, d = diffOf(b && b.amount, basic);
+          return d === null ? null : <div data-diff="client">Difference: Monthly Billing {inr2(b ? b.amount : 0)} less Basic Amount {inr2(basic)} = <b style={d < -0.5 ? { color: '#B91C1C' } : {}}>{inr2(d)}</b></div>; })()}
         {(c.contracts || []).map(k => {
           const kb = k.budget[month], kc = k.cells[month];
-          const diff = kb && kc ? kc.amt - kb.amount : null;
+          const diff = kb || kc ? diffOf(kb && kb.amount, kc && kc.amt) : null;
           return (
             <div key={k.id} style={{ paddingLeft: 10, marginTop: 3 }} data-item-line={k.item_name}>
-              <div><b>{k.item_name || '(item not chosen)'}</b>: {kb ? inr2(kb.amount) : 'no amount this month'} · invoiced {kc ? inr2(kc.amt) : inr2(0)}{diff !== null && Math.abs(diff) >= 1 ? <span style={{ color: diff < 0 ? '#B45309' : undefined }}> ({diff < 0 ? '−' : '+'}{inr2(Math.abs(diff))} against Monthly Billing)</span> : null}</div>
+              <div><b>{k.item_name || '(item not chosen)'}</b>: {kb ? inr2(kb.amount) : 'no amount this month'} · invoiced {kc ? inr2(kc.amt) : inr2(0)}{diff !== null ? <span style={{ color: diff < -0.5 ? '#B91C1C' : undefined }}> · Difference {inr2(diff)}</span> : null}</div>
               {budgetHow(kb).map((l, i) => <div key={i} style={{ paddingLeft: 10 }}>{l}</div>)}
             </div>
           );
