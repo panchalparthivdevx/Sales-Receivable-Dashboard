@@ -7,6 +7,12 @@
  * only when the bill changed in Zoho (last modified time, balance, status or total). Details are kept per month of the bill
  * (bd_<company>_<YYYY-MM>) with an index (bdi_<company>); the chart of accounts is kept for a day (coa_<company>).
  *
+ * Changes since the last reading (18 Dec 2026): the central lists are refreshed only a few times a day (online once, at 8 AM,
+ * and not always to the end), so a bill paid in Zoho stayed "outstanding" here until then. Every step therefore first asks
+ * Zoho itself for the bills changed since its last reading (GET /bills newest change first — usually one call) and lays them
+ * over the central list. A bill is read again only when Zoho changed it after the copy read here (idx.lmt), so an older copy
+ * still in the central list does not make it read again.
+ *
  * A refresh runs in steps of a few minutes (online, Vercel ends a request after 300 s) and resumes where it stopped.
  */
 
@@ -18,6 +24,11 @@ const M = require('./months');
 
 const COA_TTL_MS = 24 * 3600e3;
 const LEASE_MS = 6 * 60e3;
+const FEED_OVERLAP_MS = 15 * 60e3;        // each reading goes back 15 minutes before the newest change seen last time
+const FEED_FIRST_MS = 7 * 24 * 3600e3;    // the first reading: 7 days before the central list was made
+const FEED_MAX_PAGES = 25;                // 5,000 bills — more is left to the central list
+/** Zoho's "2026-12-16T14:14:10+0530" → ms (0 when missing) */
+const lmtMs = s => { if (!s) return 0; const t = Date.parse(String(s).replace(/([+-]\d{2})(\d{2})$/, '$1:$2')); return Number.isFinite(t) ? t : 0; };
 
 function create({ zr, readSynced, cfgNow, log = console }) {
   const readList = async (company, entity) => { try { return await readSynced(company, entity); } catch (e) { log.error?.(`[cashflow] ${company} ${entity}: ${e.message}`); return null; } };
@@ -89,6 +100,32 @@ function create({ zr, readSynced, cfgNow, log = console }) {
     return out;
   }
 
+  /**
+   * The bills Zoho changed since the last reading, newest change first (GET /bills sorted by last_modified_time; usually one
+   * page). → { rows: Map id → list row, hwm (newest change seen, ms), pages, partial }
+   */
+  async function changedBills(co, idx, L, paceMs) {
+    const prev = Number(idx.feed_hwm) || 0;
+    const listAt = Date.parse(L.bills_synced_at || '') || Date.now();
+    const stop = prev ? prev - FEED_OVERLAP_MS : Math.min(listAt, Date.now()) - FEED_FIRST_MS;
+    const rows = new Map();
+    let hwm = prev, pages = 0, partial = false;
+    await zr.list(co.org_id, '/bills', 'bills', { filter_by: 'Status.All', sort_column: 'last_modified_time', sort_order: 'D' }, { paceMs, maxPages: FEED_MAX_PAGES + 1, onPage: page => {
+      pages++;
+      let older = false;
+      for (const r of page) {
+        if (!r || !r.bill_id) continue;
+        const t = lmtMs(r.last_modified_time);
+        if (t > hwm) hwm = t;
+        if (t >= stop) rows.set(String(r.bill_id), r); else older = true;
+      }
+      if (older) return false;
+      if (pages >= FEED_MAX_PAGES) { partial = true; return false; }
+      return true;
+    } });
+    return { rows, hwm, pages, partial };
+  }
+
   /** Take the refresh lease of a company (two refreshes never run together: office PC scheduler, button, Vercel cron) */
   async function lease(company, by) {
     return store.update(`status_${company}`, {}, st => {
@@ -111,18 +148,42 @@ function create({ zr, readSynced, cfgNow, log = console }) {
     if (!(await lease(company, by))) return { ...(await store.read(`status_${company}`, {})), busy: true };
     const paceMs = Number(cfg.settings.pace_ms) || 1200;
     const errors = [];
-    let fetched = 0, candidates = 0, need = [], listed = 0, coaDoc = null, L = null;
+    let fetched = 0, candidates = 0, need = [], listed = 0, coaDoc = null, L = null, feed = null;
     try {
       coaDoc = await coa(co, { force: forceCoa, paceMs });
       const accCat = CL.accountCategories(coaDoc.rows, cfg.categories);
       L = await lists(company, { fresh: true });
-      listed = L.bills.length;
-      const vendorMaster = new Map([...vendorMasterMap(L.vendors)].map(([k, v]) => [k, v.toLowerCase()]));
       const idx = await store.read(`bdi_${company}`, indexDef());
+      idx.lmt = idx.lmt || {};
+      // the bills changed in Zoho since the last reading, over the central list (a newer copy wins)
+      let bills = L.bills;
+      try {
+        const f = await changedBills(co, idx, L, paceMs);
+        feed = { found: f.rows.size, pages: f.pages, partial: f.partial };
+        if (f.rows.size) {
+          const byId = new Map(L.bills.map(r => [String(r.bill_id), r]));
+          for (const [id, r] of f.rows) { const old = byId.get(id); if (!old || lmtMs(r.last_modified_time) >= lmtMs(old.last_modified_time)) byId.set(id, r); }
+          bills = [...byId.values()];
+        }
+        idx.feed_hwm = f.hwm;
+        if (f.partial) errors.push(`More than ${FEED_MAX_PAGES * 200} bills changed in Zoho since the last reading — the older ones come with the central sync`);
+      } catch (e) {
+        if (e.name === 'ZohoLimit') throw e;
+        errors.push(`Bills changed in Zoho: ${zr.errText ? zr.errText(e) : e.message} — the central list is used as it is`);
+      }
+      listed = bills.length;
+      const vendorMaster = new Map([...vendorMasterMap(L.vendors)].map(([k, v]) => [k, v.toLowerCase()]));
       const learned = new Set(Object.keys(idx.vendors || {}));
-      const cand = L.bills.filter(r => CL.isCandidate(r, { categories: cfg.categories, vendorMaster, learned }));
+      const cand = bills.filter(r => CL.isCandidate(r, { categories: cfg.categories, vendorMaster, learned }));
       candidates = cand.length;
-      need = cand.filter(r => idx.sig[String(r.bill_id)] !== CL.rowSig(r))
+      // read again when Zoho changed the bill after the copy read here; an older copy of the row (the central list behind
+      // this reading) is no change. Bills read before 18 Dec 2026 have no change time kept: their list row decides, as before.
+      const stale = r => {
+        const id = String(r.bill_id), seen = idx.lmt[id], t = lmtMs(r.last_modified_time);
+        if (!seen || !t || t === seen) return idx.sig[id] !== CL.rowSig(r);
+        return t > seen;
+      };
+      need = cand.filter(stale)
         .sort((a, b) => (a.status === 'paid') - (b.status === 'paid') || String(b.date).localeCompare(String(a.date)));
       const buckets = new Map();
       const flush = async () => {
@@ -147,6 +208,7 @@ function create({ zr, readSynced, cfgNow, log = console }) {
           if (!buckets.has(m)) buckets.set(m, {});
           buckets.get(m)[id] = b;
           idx.sig[id] = CL.rowSig(row);
+          idx.lmt[id] = Math.max(lmtMs(row.last_modified_time), lmtMs(d.bill.last_modified_time)) || undefined;
           idx.month[id] = m;
           const cats = [...new Set(CL.partsOf(b, accCat).map(p => p.category))];
           if (cats.length) { idx.cats[id] = cats; idx.vendors[b.vid] = [...new Set([...(idx.vendors[b.vid] || []), ...cats])]; } else delete idx.cats[id];
@@ -158,14 +220,17 @@ function create({ zr, readSynced, cfgNow, log = console }) {
           if (errors.length >= 8) break;
         }
       }
-      // bills deleted in Zoho: inside the synced window (so they would be listed) but not listed any more
-      const listedIds = new Set(L.bills.map(r => String(r.bill_id)));
+      // bills deleted in Zoho: inside the synced window (so they would be listed) but not listed any more — unless read here
+      // after the central list was made (a bill created or changed since then is simply not in it yet)
+      const listedIds = new Set(bills.map(r => String(r.bill_id)));
       const winMonth = M.monthOf(L.window_from);
+      const listAt = Date.parse(L.bills_synced_at || '') || 0;
       if (winMonth && L.bills.length) {
         for (const [id, m] of Object.entries(idx.month)) {
           if (listedIds.has(id) || m < winMonth) continue;
+          if (listAt && (idx.lmt[id] || 0) > listAt) continue;
           await store.update(`bd_${company}_${m}`, { bills: {} }, x => { if (x.bills) delete x.bills[id]; });
-          delete idx.month[id]; delete idx.sig[id]; delete idx.cats[id];
+          delete idx.month[id]; delete idx.sig[id]; delete idx.cats[id]; delete idx.lmt[id];
         }
       }
       await flush();
@@ -181,6 +246,7 @@ function create({ zr, readSynced, cfgNow, log = console }) {
         st.coa_at = coaDoc?.at || st.coa_at || null; st.coa_accounts = coaDoc?.rows?.length || st.coa_accounts || 0;
         st.lists_synced_at = L?.bills_synced_at || st.lists_synced_at || null;
         st.payments_synced_at = L?.payments_synced_at || st.payments_synced_at || null;
+        if (feed) { st.changes_read_at = st.last_step_at; st.changes_found = feed.found; }
         if (done <= 0 && !errors.length) st.last_complete_at = st.last_step_at;
         st.errors = errors.slice(0, 8);
       });

@@ -48,11 +48,16 @@ function rawBill({ id, no, date, due = '', vid, vn, br = 'Amd_The First', lines,
 const listRow = (raw, extra = {}) => ({ bill_id: raw.bill_id, bill_number: raw.bill_number, date: raw.date, due_date: raw.due_date, status: raw.status, vendor_id: raw.vendor_id,
   vendor_name: raw.vendor_name, branch_name: raw.branch_name, total: raw.total, balance: raw.balance, last_modified_time: raw.last_modified_time, cf_vendor_category: '', ...extra });
 
-/** Zoho stand-in: GET /chartofaccounts (paged) and GET /bills/{id}; counts every call */
-function fakeZr(details, { coa = COA } = {}) {
+/**
+ * Zoho stand-in: GET /chartofaccounts (paged), GET /bills/{id} and the bill list newest change first (`changed`: the rows Zoho
+ * would list — an array, or a function giving one; set `.fail` to an Error to make that list fail); counts every call
+ */
+function fakeZr(details, { coa = COA, changed = [] } = {}) {
   const calls = [];
-  return {
+  const zr = {
     calls,
+    changed,
+    fail: null,
     errText: e => `Zoho: ${e.message}`,
     async get(org, p) {
       calls.push(p);
@@ -60,11 +65,23 @@ function fakeZr(details, { coa = COA } = {}) {
       if (m) { if (!details[m[1]]) throw Object.assign(new Error('Bill not found'), { response: { status: 404 } }); return { bill: details[m[1]] }; }
       throw new Error(`unexpected ${p}`);
     },
-    async list(org, p, key, params) {
+    async list(org, p, key, params, opt = {}) {
       calls.push(`${p}?${params.filter_by}&${params.sort_column}`);
+      if (p === '/bills') {
+        if (zr.fail) throw zr.fail;
+        const all = (typeof zr.changed === 'function' ? zr.changed() : zr.changed).slice()
+          .sort((a, b) => String(b.last_modified_time).localeCompare(String(a.last_modified_time)));
+        // pages of 200, as Zoho sends them
+        for (let i = 0, page = 1; i < Math.max(all.length, 1); i += 200, page++) {
+          const rows = all.slice(i, i + 200);
+          if (opt.onPage && (await opt.onPage(rows, page, {})) === false) return { rows: [], pages: page, complete: false };
+        }
+        return { rows: opt.onPage ? [] : all, pages: 1, complete: true };
+      }
       return { rows: coa, pages: 1, complete: true };
     },
   };
+  return zr;
 }
 
 module.exports = { tempDirs, COA, rawBill, listRow, fakeZr, store, files };

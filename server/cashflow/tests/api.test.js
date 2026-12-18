@@ -48,6 +48,8 @@ function world() {
   return { details, synced, readSynced: async (co, e) => synced[co]?.[e] || null };
 }
 
+const CHANGES = '/bills?Status.All&last_modified_time';
+
 test('refresh: the chart of accounts once a day, details only for candidate bills, each read once until it changes; deleted bills leave', async () => {
   H.tempDirs();
   const w = world();
@@ -56,17 +58,19 @@ test('refresh: the chart of accounts once a day, details only for candidate bill
   const st = await sync.step('devx', { until: Date.now() + 60000 });
   assert.equal(st.candidates, 3); assert.equal(st.fetched_last, 3); assert.equal(st.remaining, 0); assert.deepEqual(st.errors, []);
   assert.deepEqual(zr.calls.filter(c => c.startsWith('/chartofaccounts')), ['/chartofaccounts?AccountType.All&account_name']);
-  assert.deepEqual(zr.calls.filter(c => c.startsWith('/bills')).sort(), ['/bills/9001', '/bills/9002', '/bills/9003']);
+  assert.deepEqual(zr.calls.filter(c => c.startsWith('/bills/')).sort(), ['/bills/9001', '/bills/9002', '/bills/9003']);
+  assert.deepEqual(zr.calls.filter(c => c.startsWith('/bills?')), [CHANGES], 'the bills changed in Zoho, asked once');
   assert.ok(st.last_complete_at);
-  // nothing changed → no call at all
+  // nothing changed → only the question what changed
   zr.calls.length = 0;
   await sync.step('devx', { until: Date.now() + 60000 });
-  assert.deepEqual(zr.calls, []);
+  assert.deepEqual(zr.calls, [CHANGES]);
   // a payment in Zoho changes the bill's balance in the synced list → only that bill is read again
   w.details['9002'].payments.push({ payment_id: '7009', date: '2026-11-25', amount: 10000 }); w.details['9002'].balance -= 10000;
   w.synced.devx.bills_fy.data[1] = H.listRow(w.details['9002']);
+  zr.calls.length = 0;
   await sync.step('devx', { until: Date.now() + 60000 });
-  assert.deepEqual(zr.calls, ['/bills/9002']);
+  assert.deepEqual(zr.calls, [CHANGES, '/bills/9002']);
   assert.equal((await sync.loadBills('devx')).find(b => b.id === '9002').pays.length, 2);
   // deleted in Zoho: gone from the list (inside its window) → gone here
   w.synced.devx.bills_fy.data = w.synced.devx.bills_fy.data.filter(r => r.bill_id !== '9003');
@@ -75,6 +79,54 @@ test('refresh: the chart of accounts once a day, details only for candidate bill
   // two refreshes never run together
   await H.store.update('status_devx', {}, s => { s.running_until = new Date(Date.now() + 60000).toISOString(); });
   assert.equal((await sync.step('devx', { until: Date.now() + 60000 })).busy, true);
+});
+
+test('a bill paid in Zoho is read at the next reading even while the central list is behind (18 Dec 2026)', async () => {
+  H.tempDirs();
+  const w = world();
+  const zr = H.fakeZr(w.details);
+  const sync = SY.create({ zr, readSynced: w.readSynced, cfgNow: async () => CFG.merge(null), log: { error() {} } });
+  await sync.step('devx', { until: Date.now() + 60000 });
+  assert.ok((await sync.loadBills('devx')).find(b => b.id === '9001').bal > 0, 'unpaid at first');
+  // paid in Zoho on 16 Dec; the central list (made 5 Dec) still has the unpaid copy
+  const d = w.details['9001'];
+  d.payments.push({ payment_id: '7010', date: '2026-12-16', amount: d.balance }); d.balance = 0; d.status = 'paid'; d.last_modified_time = '2026-12-16T14:14:10+0530';
+  zr.changed = [H.listRow(d, { cf_vendor_category: 'Landlord ' })];
+  zr.calls.length = 0;
+  let st = await sync.step('devx', { until: Date.now() + 60000 });
+  assert.deepEqual(zr.calls, [CHANGES, '/bills/9001'], 'only the bill Zoho changed is read');
+  assert.equal(st.changes_found, 1);
+  const b = (await sync.loadBills('devx')).find(x => x.id === '9001');
+  assert.deepEqual([b.bal, b.status, b.pays.length], [0, 'paid', 2]);
+  // the next readings: Zoho still lists it first (inside the 15-minute overlap), then not; the central list keeps its older
+  // copy all along — neither makes it read again, and it stays paid
+  zr.calls.length = 0;
+  await sync.step('devx', { until: Date.now() + 60000 });
+  zr.changed = [];
+  await sync.step('devx', { until: Date.now() + 60000 });
+  assert.deepEqual(zr.calls, [CHANGES, CHANGES], 'no detail read again');
+  assert.equal((await sync.loadBills('devx')).find(x => x.id === '9001').bal, 0, 'stays paid');
+  // a bill made in Zoho after the central list: read, and not taken for deleted while the central list does not have it
+  w.details['9005'] = H.rawBill({ id: '9005', no: 'R-DEC', date: '2026-12-01', vid: 'v_kp', vn: 'Kailashben Natvarlal Patel (108)', lines: [{ acc: 'a_rent_binori', amt: 73648, desc: 'Rent December 2026' }] });
+  w.details['9005'].last_modified_time = '2026-12-16T15:00:00+0530';
+  zr.changed = [H.listRow(w.details['9005'], { cf_vendor_category: 'Landlord ' })];
+  zr.calls.length = 0;
+  await sync.step('devx', { until: Date.now() + 60000 });
+  assert.deepEqual(zr.calls, [CHANGES, '/bills/9005']);
+  zr.changed = [];
+  await sync.step('devx', { until: Date.now() + 60000 });
+  assert.ok((await sync.loadBills('devx')).some(x => x.id === '9005'), 'kept until the central list has it');
+  // the central list catches up (made 17 Dec): nothing is read again
+  w.synced.devx.bills_fy = { ...w.synced.devx.bills_fy, synced_at: '2026-12-17T02:30:00Z',
+    data: [H.listRow(d, { cf_vendor_category: 'Landlord ' }), ...w.synced.devx.bills_fy.data.slice(1), H.listRow(w.details['9005'], { cf_vendor_category: 'Landlord ' })] };
+  zr.calls.length = 0;
+  await sync.step('devx', { until: Date.now() + 60000 });
+  assert.deepEqual(zr.calls, [CHANGES]);
+  // Zoho's list of changes fails: the central list is used as it is and the step goes on
+  zr.fail = new Error('timeout');
+  st = await sync.step('devx', { until: Date.now() + 60000 });
+  assert.match(st.errors.join(' '), /Bills changed in Zoho: Zoho: timeout/);
+  assert.deepEqual((await sync.loadBills('devx')).map(x => x.id).sort(), ['9001', '9002', '9003', '9005']);
 });
 
 async function app(opts = {}) {
@@ -186,7 +238,7 @@ test('API: links, planned month, schedule, initiation status, advances and slips
     w.synced.devx.bills_fy.data[2] = H.listRow(w.details['9003'], { cf_vendor_category: 'Recurring ' });
     zr.calls.length = 0;
     await ctx.sync.step('devx', { until: Date.now() + 60000 });
-    assert.deepEqual(zr.calls, ['/bills/9003'], 'the changed bill is read again');
+    assert.deepEqual(zr.calls, [CHANGES, '/bills/9003'], 'the changed bill is read again');
     v = (await call('2', 'GET', '/view?company=devx&month=2026-11')).body;
     el = v.rows.parts.find(x => x.key === '9003:electricity');
     assert.equal(el.schedule.length, 2); assert.equal(el.initiations[0].status, 'failed');
