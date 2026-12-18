@@ -3,6 +3,7 @@ import { api, errMsg, openFile, openDocument } from './api';
 import { S, C, Btn, Note, Empty, dt, dtm } from './ui';
 import { Hero, Panel, Notice, Stats, Toolbar, Badge, downloadCsv } from './ui2';
 import DocSetPage from './DocSetPage';
+import CompanyDocsPage from './CompanyDocsPage';
 
 // categories built so far that keep documents by company and year → their set on the server (server/compliance2/lib/docSets.js)
 const DOC_SETS = { financial_statements: 'fs', payroll: 'payroll' };
@@ -23,7 +24,8 @@ const kb = n => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1
 // below, unchanged) and the categories (Financial Statements, GST, TDS, Payroll, Banking, Insurance, Agreements, Loans, Letters, Audit,
 // plus categories added by master / admin users; server/compliance2/docmgmt.js). What each category holds is built one category at a
 // time; until then a category shows that it is ready and where its documents will go (the company's OneDrive folder).
-// Built so far: 1. Financial Statements (12 Dec 2026) and 4. Payroll (18 Dec 2026) — DocSetPage.js.
+// Built so far: Financial Statements (12 Dec 2026) and Payroll (18 Dec 2026) — DocSetPage.js; 1. Company Master Documents (18 Dec 2026,
+// put first — the others follow it) — CompanyDocsPage.js.
 const readView = () => { try { return sessionStorage.getItem('c2_docmgmt_view') || 'all'; } catch (_) { return 'all'; } };
 
 export default function DocumentsTab({ meta, stamp }) {
@@ -49,7 +51,8 @@ export default function DocumentsTab({ meta, stamp }) {
         <CategoryNav cats={cats} err={catErr} view={cat ? view : 'all'} setView={setView} total={d ? d.rows.length : null} canAdd={canAdd}
           onAdded={r => { setCats(r.categories); setView(r.category.id); }} />
         <div style={{ minWidth: 0 }}>
-          {cat ? (DOC_SETS[cat.id] ? <DocSetPage key={cat.id} cat={cat} set={DOC_SETS[cat.id]} stamp={stamp} onChange={load} /> : <CategoryPage cat={cat} d={d} />) : <DocumentsIndex meta={meta} d={d} loadErr={loadErr} load={load} />}
+          {cat ? (cat.id === 'company_master' ? <CompanyDocsPage key={cat.id} cat={cat} stamp={stamp} onChange={load} />
+            : DOC_SETS[cat.id] ? <DocSetPage key={cat.id} cat={cat} set={DOC_SETS[cat.id]} stamp={stamp} onChange={load} /> : <CategoryPage cat={cat} d={d} />) : <DocumentsIndex meta={meta} d={d} loadErr={loadErr} load={load} />}
         </div>
       </div>
     </div>

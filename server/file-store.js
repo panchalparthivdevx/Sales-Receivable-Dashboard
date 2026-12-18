@@ -40,4 +40,9 @@ async function read(pathname) {
   return Buffer.from(await new Response(r.stream).arrayBuffer());
 }
 
-module.exports = { enabled, save, exists, send, read };
+// Deletes one stored file (Compliance Vr.2.0 → Company Master Documents → "Replace Current Document" only)
+async function remove(pathname) {
+  await sdk().del(pathname);
+}
+
+module.exports = { enabled, save, exists, send, read, remove };

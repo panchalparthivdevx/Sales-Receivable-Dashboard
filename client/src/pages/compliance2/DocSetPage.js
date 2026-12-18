@@ -344,8 +344,8 @@ function Slot({ node, reg = null, noUpload = false, data, m, sel, where, onUploa
   );
 }
 
-/** "Download": everything, or one part, as a ZIP with the OneDrive folders. options: [[id, label, level]] */
-function DownloadMenu({ options, counts, onDownload }) {
+/** "Download": everything, or one part, as a ZIP with the OneDrive folders. options: [[id, label, level]] (also used by CompanyDocsPage.js) */
+export function DownloadMenu({ options, counts, onDownload, note = 'Withdrawn files are left out. The ZIP has the same folders as OneDrive, and an index of the files.' }) {
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState('all');
   const [busy, setBusy] = useState(false);
@@ -381,7 +381,7 @@ function DownloadMenu({ options, counts, onDownload }) {
             <Btn kind="primary" disabled={busy} onClick={go}>{busy ? 'Preparing…' : 'Download ZIP'}</Btn>
             <Btn kind="ghost" onClick={() => setOpen(false)}>Cancel</Btn>
           </div>
-          <p style={{ ...S.small, margin: '8px 0 0' }}>Withdrawn files are left out. The ZIP has the same folders as OneDrive, and an index of the files.</p>
+          <p style={{ ...S.small, margin: '8px 0 0' }}>{note}</p>
         </div>
       )}
     </div>

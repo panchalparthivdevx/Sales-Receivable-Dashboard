@@ -16,6 +16,7 @@
  *     already exists in OneDrive is reused, not duplicated;
  *   • a folder is only ever created under the root or under a folder this engine mapped — never anywhere else;
  *   • nothing is deleted, moved or overwritten; a company folder is renamed only when the entity's legal name changes;
+ *     (one exception: removeDocument — a file replaced in Company Master Documents, 18 Dec 2026)
  *   • failures are recorded with a retry time (back-off) and the next run continues where this one stopped;
  *   • a revoked sign-in stops the run at once.
  */
@@ -275,6 +276,28 @@ async function uploadDocument({ graph, mapping, route, entity, buffer }) {
   return { item_id: item.id, web_url: item.webUrl || '', path: `${path.join(' / ')} / ${route.file_name}`, file_name: route.file_name, reused };
 }
 
+/**
+ * Deletes ONE file this engine put in OneDrive — Company Master Documents → "Replace Current Document" only (18 Dec 2026, at the
+ * user's request; OneDrive keeps it in its recycle bin). Refused unless it is a file (never a folder) sitting in a folder this engine
+ * mapped, whose place inside the Finance & Compliance folder OneDrive confirms. → { removed, name, key } or { gone: true }
+ */
+async function removeDocument({ graph, mapping, itemId }) {
+  if (!mapping.base?.drive_id || !mapping.root?.item_id) throw U.httpError(400, 'The OneDrive folders are not set up');
+  const drive = mapping.base.drive_id;
+  let it;
+  try { it = await graph.item(drive, itemId); } catch (e) {
+    if (e.status === 404) return { gone: true };
+    throw e;
+  }
+  if (it.folder || !it.file) throw U.httpError(409, 'Refused: that OneDrive item is not a file');
+  const pid = it.parentReference?.id;
+  const key = Object.keys(mapping.nodes).find(k => pid && mapping.nodes[k]?.item_id === pid);
+  if (!key || !(await ensureInside(graph, mapping, key, new Set()))) throw U.httpError(409, 'Refused: the file is not in a folder of the Finance & Compliance structure');
+  await graph.remove(drive, itemId);
+  addLog(mapping, 'file_removed', key, it.name, 'Replaced in Company Master Documents — moved to the OneDrive recycle bin');
+  return { removed: true, name: it.name, key };
+}
+
 /** Merge a run's mapping into the stored one (a key already mapped in the store wins; logs are appended) */
 function merge(stored, ran, { logFrom = 0 } = {}) {
   if (!stored.root?.item_id && ran.root?.item_id) stored.root = ran.root;
@@ -293,4 +316,4 @@ function merge(stored, ran, { logFrom = 0 } = {}) {
   return stored;
 }
 
-module.exports = { EMPTY, preview, apply, scan, link, autoLinkFound, uploadDocument, merge, isCompanyKey, baseName, suggestFor };
+module.exports = { EMPTY, preview, apply, scan, link, autoLinkFound, uploadDocument, removeDocument, merge, isCompanyKey, baseName, suggestFor };

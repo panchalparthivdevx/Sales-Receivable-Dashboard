@@ -1,6 +1,8 @@
 /**
  * Documents Management → the categories in the left side bar (11 Dec 2026, at the user's request): ten built in, in the user's order —
- * Financial Statements, GST, TDS, Payroll, Banking, Insurance, Agreements, Loans, Letters, Audit — plus categories people add. What each
+ * Financial Statements, GST, TDS, Payroll, Banking, Insurance, Agreements, Loans, Letters, Audit — plus categories people add; on
+ * 18 Dec 2026 Company Master Documents was put FIRST ("remaining all the category to be start after this": 1. Company Master Documents,
+ * 2. Financial Statements … 11. Audit; per company, not per year — lib/docMaster.js). What each
  * category holds is built later, one category at a time; every document kept there goes to the company's OneDrive folder like every
  * other document of the module.
  *
@@ -15,7 +17,7 @@ const U = require('./util');
 const KEY = sp => `${sp}_docmgmt`;
 const EMPTY = () => ({ added: [] });
 const DEFAULTS = [
-  ['financial_statements', 'Financial Statements'], ['gst', 'GST'], ['tds', 'TDS'], ['payroll', 'Payroll'], ['banking', 'Banking'],
+  ['company_master', 'Company Master Documents'], ['financial_statements', 'Financial Statements'], ['gst', 'GST'], ['tds', 'TDS'], ['payroll', 'Payroll'], ['banking', 'Banking'],
   ['insurance', 'Insurance'], ['agreements', 'Agreements'], ['loans', 'Loans'], ['letters', 'Letters'], ['audit', 'Audit'],
 ];
 const MAX_ADDED = 40;
@@ -29,7 +31,7 @@ const FIRST_ADDED_FOLDER = 22;
 /** The FY folder of every added category: [{ id, code: 'dm_<id>', name: '22_Board_Minutes' }] (fixed by the order of adding — never deleted) */
 const addedFolders = doc => ((doc && doc.added) || []).map((c, i) => ({ id: c.id, code: `dm_${c.id}`, name: `${FIRST_ADDED_FOLDER + i}_${String(c.name).replace(/\s+/g, '_')}` }));
 
-/** Every category in side-bar order, numbered: the built-in ten, then the added ones in the order they were added */
+/** Every category in side-bar order, numbered: the built-in eleven, then the added ones in the order they were added */
 function list(doc) {
   const all = [...DEFAULTS.map(([id, name]) => ({ id, name, builtin: true })),
     ...((doc && doc.added) || []).map(c => ({ id: c.id, name: c.name, builtin: false, by: c.by, at: c.at }))];

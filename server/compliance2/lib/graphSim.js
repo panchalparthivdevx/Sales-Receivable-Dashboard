@@ -61,6 +61,14 @@ function create(state = null) {
       s.items[it.id] = it;
       return { item: out(it), reused: false };
     },
+    async remove(driveId, id) {
+      gate('remove', true);
+      const it = get(id);
+      if (it.folder) throw Object.assign(new Error('A folder cannot be removed here'), { status: 400 });
+      (s.recycle = s.recycle || []).push({ ...it, removed_at: new Date().toISOString() });       // like OneDrive's recycle bin
+      delete s.items[id];
+      calls.removes = (calls.removes || 0) + 1;
+    },
     async resolveBase(url) {
       gate('item');
       if (!/^https:\/\//i.test(String(url || ''))) throw Object.assign(new Error('That is not a web address'), { status: 400 });

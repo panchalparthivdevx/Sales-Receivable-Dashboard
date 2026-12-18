@@ -1,6 +1,7 @@
 /**
  * Evidence files at rest: encrypted (AES-256-GCM), stored once per content (named by the SHA-256 of the original bytes),
- * never overwritten or deleted by the module.
+ * never overwritten. Deleted only by remove(): Company Master Documents → "Replace Current Document" (18 Dec 2026), and only when
+ * no record of the space still uses the content (index.js purgeReplaced checks).
  *
  *   office PC   server/compliance2/files/<space>/<sha256>.c2e  (or C2_FILES_DIR)
  *   Vercel      private Blob "compliance2/<space>/<sha256>.c2e" (server/file-store.js) — readable only through the module
@@ -92,6 +93,13 @@ async function read(space, sha) {
   return plain;
 }
 
+/** Deletes the stored copy of one content (the caller has checked that nothing uses it) → true when something was deleted */
+async function remove(space, sha) {
+  const b = blob();
+  if (b) { if (!(await b.exists(nameOf(space, sha)))) return false; await b.remove(nameOf(space, sha)); return true; }
+  try { fs.unlinkSync(fileOf(space, sha)); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
+}
+
 const options = () => ({ ...opts });
 
-module.exports = { configure, options, save, read, exists, status, encrypt, decrypt };
+module.exports = { configure, options, save, read, exists, remove, status, encrypt, decrypt };

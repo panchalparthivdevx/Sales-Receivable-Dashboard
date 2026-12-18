@@ -34,7 +34,7 @@ test('structure: 00_Company_Documents with a folder per registration; categories
   const p = FO.plan(org, { fys: ['2026-27'], entityIds: [e.id] });
   const E = `E:${e.id}`;
   assert.deepEqual(kidsOf(p.nodes, E), ['00_Company_Documents', 'FY 2026-27']);
-  assert.deepEqual(kidsOf(p.nodes, `${E}|DOCS`), ['01_Registrations', '02_Incorporation_and_Constitution', '03_Licences_and_Approvals']);
+  assert.deepEqual(kidsOf(p.nodes, `${E}|DOCS`), ['01_Registrations', '02_Incorporation_and_Constitution', '03_Licences_and_Approvals', '04_Company_Master_Documents']);
   assert.deepEqual(kidsOf(p.nodes, `${E}|DOCS|REGS`), [`GST_Gujarat_${g.number}`, `TAN_${tan.number}`, `PF_${pf.number}`]);
   const cats = kidsOf(p.nodes, `${E}|FY:2026-27`);
   for (const c of ['01_Financials', '09_Notices_and_Correspondence', '10_Income_Tax', '11_ROC_and_LLP', '12_SEBI_and_Exchange', '13_FEMA_and_RBI', '14_State_Laws_and_Licences', '15_Labour_and_Payroll', '16_Internal_Controls']) assert.ok(cats.includes(c), c);

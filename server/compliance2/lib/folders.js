@@ -16,6 +16,8 @@
  *   the categories will be saved in the folders & after that in the OneDrive"; the user chose "existing + new", "create now"): every
  *   Documents Management category has its FY folder (lib/docCategories.js FOLDER_CODE — 17_Banking … 21_Audit new, added categories
  *   22, 23 …) and the Financial Statements option folders are planned, so the folder run makes them before any document arrives.
+ * 18 Dec 2026: Documents Management → 1. Company Master Documents (not per year): <Company> / 00_Company_Documents /
+ *   04_Company_Master_Documents / 01_Certificate_of_Incorporation … 13_MSME [/ <registration>] (lib/docMaster.js).
  *
  * Categories (inside every financial year): 01_Financials … 09_Notices_and_Correspondence, exactly as approved. GST has a
  * folder per GSTIN (State_GSTIN), TDS per TAN, PF per establishment code, ESIC per employer code, PT per state and
@@ -36,6 +38,7 @@ const DE = require('./dueEngine');
 const DSETS = require('./docSets');
 const DS = require('./docSet');
 const DC = require('./docCategories');
+const DM = require('./docMaster');
 
 const ROOT_NAME = 'Finance & Compliance';
 const CATS = {
@@ -50,11 +53,13 @@ const MORE_CATS = ['income_tax', 'roc', 'sebi', 'fema', 'state', 'labour', 'inte
 const DM_CATS = ['banking', 'insurance', 'agreements', 'loans', 'audit'];
 /** The FY folder name of a Documents Management category (built in: its CATS folder; added: 22_<Name>, …) */
 function dmFolderName(catId, dmDoc) {
+  if (catId === 'company_master') return `${COMPANY_DOCS.root} / ${COMPANY_DOCS.master}`;          // per company, not per year
   if (DC.FOLDER_CODE[catId]) return CATS[DC.FOLDER_CODE[catId]];
   const a = DC.addedFolders(dmDoc).find(x => x.id === catId);
   return a ? safeName(a.name) : '';
 }
-const COMPANY_DOCS = { root: '00_Company_Documents', regs: '01_Registrations', constitution: '02_Incorporation_and_Constitution', licences: '03_Licences_and_Approvals' };
+const COMPANY_DOCS = { root: '00_Company_Documents', regs: '01_Registrations', constitution: '02_Incorporation_and_Constitution', licences: '03_Licences_and_Approvals',
+  master: '04_Company_Master_Documents' };                              // Documents Management → 1. Company Master Documents (18 Dec 2026)
 const GST_DOCS = ['01_GSTR-1', '02_GSTR-1A', '03_GSTR-2B', '04_GSTR-3B', '05_GST_Payments', '06_Supporting_Documents'];
 const FIN_DOCS = ['01_Source_Data', '02_Workings', '03_Review_Drafts', '04_Final_Approved', '05_Signed_and_Audit_Reports'];
 const FIN_PERIODS = [['monthly', '01_Monthly'], ['quarterly', '02_Quarterly'], ['half_yearly', '03_Half_Yearly'], ['annual', '04_Annual']];
@@ -113,6 +118,14 @@ function plan(org, { fys = [], entityIds, trigger = 'saved', live = true, hold =
     for (const r of org.registrations.filter(x => x.entity_id === e.id && ok(x))) add(`${RG}|R:${r.id}`, RG, regDocFolder(r), 'registration', e.id);
     add(`${CD}|CONST`, CD, COMPANY_DOCS.constitution, 'folder', e.id);
     add(`${CD}|LIC`, CD, COMPANY_DOCS.licences, 'folder', e.id);
+    // Documents Management → 1. Company Master Documents (lib/docMaster.js): a folder per item (GST certificates stay in 01_Registrations),
+    // and below an item kept per registration (TAN, PF, ESIC, PT …) one per registration of the company — made up front with the keys
+    // routeFile gives an upload. A document added for one company ("+ Add Document", 14_<Name> …) gets its folder when it is added.
+    const MD = add(`${CD}|MASTER`, CD, COMPANY_DOCS.master, 'folder', e.id);
+    for (const it of DM.ITEMS.filter(x => x.folder)) {
+      const k = add(`${MD}|DM:${it.id}`, MD, it.folder, 'folder', e.id);
+      for (const r of it.splitBy ? org.registrations.filter(x => x.entity_id === e.id && ok(x) && it.splitBy.includes(x.type)) : []) add(`${k}|DM:reg-${r.id}`, k, DM.regInfo(r).folder, 'folder', e.id);
+    }
     for (const fy of fys) {
       const { start, end } = U.fyBounds(fy);
       const F = add(`${E}|FY:${fy}`, E, fyName(fy), 'fy', e.id);
@@ -301,7 +314,7 @@ function fileName({ task, doc, version, entity, registration, c }) {
 const SECTION_CAT = { GST: 'gst', 'Provident Fund': 'pf', ESIC: 'esic', 'Professional Tax': 'pt', 'Income Tax': 'income_tax', 'ROC / LLP': 'roc', 'SEBI / exchange': 'sebi', 'FEMA / RBI': 'fema', 'Other statutory': 'other_pay', TDS: 'tds' };
 const SLOT_LABEL = { gst_certificate: 'GSTCertificate', tan_letter: 'TANLetter', pf_letter: 'PFLetter', esic_letter: 'ESICLetter', prc_letter: 'PRCLetter', pec_letter: 'PECLetter' };
 const MODULE_LABEL = { registration: 'Registration certificate / letter', tdsw_challan: 'TDS challan (Returns and Challans)', tds_challan: 'TDS challan (section-wise register)', payment: 'Payment register', recon: 'Reconciliation', import_batch: 'Payroll import', taxaudit_payment: 'Tax-audit payment',
-  fs_doc: 'Documents Management → Financial Statements', pay_doc: 'Documents Management → Payroll' };
+  fs_doc: 'Documents Management → Financial Statements', pay_doc: 'Documents Management → Payroll', cm_doc: 'Documents Management → Company Master Documents' };
 const isYm = s => /^\d{4}-\d{2}$/.test(String(s || ''));
 const monthOf = ym => DE.monthPeriod(+String(ym).slice(0, 4), +String(ym).slice(5, 7));
 const extOf = name => (String(name || '').match(/\.([A-Za-z0-9]{1,6})$/) || [null, 'bin'])[1].toLowerCase();
@@ -388,6 +401,21 @@ function routeFile({ file, link, record, entity, org }) {
     const TA = add(`${C}|TA`, C, '01_Tax_Audit');
     add(`${TA}|PAY`, TA, 'Payments_Clause_20b_26');
     return { path, fy, category: 'Income Tax', file_name: nameOf([sc, 'TaxAuditPayment', x.paid_date, x.reference], ext) };
+  }
+  if (link.module === DM.MODULE) {
+    // Documents Management → Company Master Documents: 00_Company_Documents / 04_Company_Master_Documents / <item> [/ <registration>]
+    // (record = the upload with its item, from index.js recordLookup; the registration named as it is recorded today)
+    const x = record;
+    const it = x.item_def;
+    if (!it || !it.folder) return { unrouted: 'The upload has no document item' };
+    const D = add(`${E}|DOCS`, E, COMPANY_DOCS.root);
+    const M = add(`${D}|MASTER`, D, COMPANY_DOCS.master);
+    let parent = add(`${M}|DM:${it.id}`, M, it.folder);
+    const r = x.reg_id ? org.registrations.find(q => q.id === x.reg_id) : null;
+    const rg = x.reg_id ? (r ? DM.regInfo(r) : DM.regOf(x)) : null;
+    if (rg) parent = add(`${parent}|DM:reg-${x.reg_id}`, parent, rg.folder);
+    const base = String(file.original_name || 'file').replace(/\.[A-Za-z0-9]{1,6}$/, '').slice(0, 60);
+    return { path, fy: null, category: 'Company documents', file_name: nameOf([sc, DM.tokenOf(it, rg), DM.vLabel(x.version || 1).replace(' ', '-'), base, String(file.id).slice(-6)], ext) };
   }
   const set = DSETS.byModule(link.module);
   if (set) {

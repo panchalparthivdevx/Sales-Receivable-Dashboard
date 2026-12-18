@@ -47,6 +47,7 @@ const TC = require('./lib/tdsChallans');
 const UP = require('./lib/updates');
 const DSETS = require('./lib/docSets');
 const DC = require('./lib/docCategories');
+const DM = require('./lib/docMaster');
 const { background } = require('../background');
 
 const router = express.Router();
@@ -1223,6 +1224,16 @@ function recordLookup(sp) {
       const fy = p && ta.lots.find(l => l.id === p.allocations?.[0]?.lot_id)?.fy;
       return p && { record: { ...p, fy }, label: `Tax-audit payment ${p.reference || ''} · ${p.paid_date}`, period: fy || '' };
     }
+    if (m === DM.MODULE) {                                              // Documents Management → Company Master Documents (docmgmt.js)
+      const key = DM.KEY(sp, entityId);
+      if (!cache.has(key)) cache.set(key, await store.read(key, DM.EMPTY()));
+      const d = cache.get(key);
+      const u = d.uploads.find(x => x.id === id);
+      const it = u && DM.itemOf(d, u.item);
+      if (!it) return null;
+      const r = u.reg_id ? org.registrations.find(x => x.id === u.reg_id) : null;
+      return { record: { ...u, item_def: it }, label: `Company Master Documents · ${it.no}. ${DM.labelOf(it, r ? DM.regInfo(r) : DM.regOf(u))} · ${DM.vLabel(u.version)}${u.status === 'withdrawn' ? ' (withdrawn)' : ''}`, period: '' };
+    }
     const set = DSETS.byModule(m);
     if (set) {                                                          // Documents Management: Financial Statements, Payroll … (docmgmt.js)
       const key = set.KEY(sp, entityId);
@@ -1260,18 +1271,63 @@ async function copyFile(sp, fileId, { force } = {}) {
       if (e.revoked && sp === 'live') await saveOnedrive({ status: 'revoked', revoked_at: U.nowIso(), last_error: e.message });
     }
   }
+  let gone = false;
   await store.transaction(async tx => {
     const { files: f2 } = await S.load(tx, sp, ['files']);
     const ff = f2.files.find(x => x.id === fileId);
-    if (ff) ff.remote = remote;
+    if (ff) ff.remote = remote; else gone = true;
     S.set(tx, sp, 'files', f2);
     const stored = await loadFolders(tx, sp);
     PV.merge(stored, mapping, { logFrom });
     tx.set(foldersKey(sp), stored);
     if (sp === 'demo') tx.set('demo_graphsim', graph.state());
   });
+  // the file was replaced (Company Master Documents) while it was being copied: its new OneDrive copy is taken away again
+  if (gone && remote.item_id && ['uploaded', 'simulated'].includes(remote.status)) await removeCopy(sp, { remote, original_name: f.original_name });
   return remote;
 }
+
+/** Deletes a replaced file's OneDrive copy (to the OneDrive recycle bin; lib/provision.js removeDocument checks it first) → a note */
+async function removeCopy(sp, f) {
+  const r = f.remote;
+  if (!r || !['uploaded', 'simulated'].includes(r.status) || !r.item_id) return 'it had not been copied to OneDrive';
+  try {
+    const graph = await graphFor(sp);
+    const mapping = await loadFolders(store, sp);
+    if (!graph || !mapping.root?.item_id) return `its OneDrive copy (${r.path || r.file_name || f.original_name}) was not removed: OneDrive is not connected now — remove it by hand`;
+    const logFrom = mapping.log.length;
+    const out = await PV.removeDocument({ graph, mapping, itemId: r.item_id });
+    await store.transaction(async tx => {
+      const stored = await loadFolders(tx, sp);
+      PV.merge(stored, mapping, { logFrom });
+      tx.set(foldersKey(sp), stored);
+      if (sp === 'demo') tx.set('demo_graphsim', graph.state());
+    });
+    return out.gone ? 'its OneDrive copy was already gone' : `its OneDrive copy (${r.path || out.name}) was moved to the OneDrive recycle bin`;
+  } catch (e) {
+    if (e.revoked && sp === 'live') await saveOnedrive({ status: 'revoked', revoked_at: U.nowIso(), last_error: e.message });
+    return `its OneDrive copy (${r.path || r.file_name || f.original_name}) could not be removed (${String(e.message).slice(0, 200)}) — remove it by hand`;
+  }
+}
+
+/**
+ * Company Master Documents → "Replace Current Document" (18 Dec 2026, at the user's request — the one place where the module deletes a
+ * file): after docmgmt.js took the replaced upload and its file record out, its OneDrive copy goes to the OneDrive recycle bin and its
+ * vault copy is deleted when no record of the space still uses the same content. What happened is written to the audit trail.
+ */
+async function purgeReplaced(sp, f, actor, label) {
+  const notes = [await removeCopy(sp, f)];
+  const { files, docs } = await S.load(store, sp, ['files', 'docs']);
+  const used = files.files.some(x => x.sha256 === f.sha256) || docs.documents.some(d => d.current?.sha256 === f.sha256 || (d.versions || []).some(v => v.sha256 === f.sha256));
+  if (used) notes.push('the same content is still used by another record, so its vault copy stays');
+  else {
+    try { notes.push((await BL.remove(sp, f.sha256)) ? 'its vault copy was deleted' : 'its vault copy was already gone'); }
+    catch (e) { notes.push(`its vault copy could not be deleted (${String(e.message).slice(0, 200)})`); }
+  }
+  await store.transaction(tx => AU.append(tx, sp, { actor, action: 'docmgmt_master_purged', object_type: 'file', object_id: f.id, entity_id: f.entity_id,
+    summary: `${label}: replaced file "${f.original_name}" (sha256 ${String(f.sha256).slice(0, 12)}…) — ${notes.join('; ')}` }));
+}
+function purgeReplacedLater(sp, f, actor, label) { background(purgeReplaced(sp, f, actor, label).catch(e => console.error('[compliance2] replaced file:', e.message))); }
 /** After a file is attached to its record (live: when copying is on and OneDrive is set up; demo: simulated) */
 function autoCopyFiles(sp, ids) {
   const list = [...new Set((ids || []).filter(Boolean))];
@@ -1518,7 +1574,7 @@ async function documentsIndex(sp, actor) {
     const r = FO.routeFile({ file: f, link, record: found?.record, entity: e, org });
     rows.push({ id: f.id, source: 'file', entity_id: e.id, company: e.short_code, fy: r.fy || '', category: r.category || (link ? FO.MODULE_LABEL[link.module] || '' : ''), type: AT.KINDS[f.kind] || f.kind,
       name: f.original_name, file_name: r.file_name || '', folder: r.path ? folderOf(e, r.path.map(nodeName)) : '', linked: found?.label || (link ? FO.MODULE_LABEL[link.module] || link.module : ''), period: found?.period || '',
-      registration: found?.record?.number || found?.record?.registration_number || '', uploaded_by: f.uploaded_by || '', at: f.at, size: f.size, version: 1, status: 'active',
+      registration: found?.record?.number || found?.record?.registration_number || '', uploaded_by: f.uploaded_by || '', at: f.at, size: f.size, version: link?.module === DM.MODULE ? found?.record?.version || 1 : 1, status: 'active',
       onedrive: where(f.remote, r.unrouted, e), open: { kind: 'file', id: f.id } });
   }
   rows.sort((a, b) => a.company.localeCompare(b.company) || String(b.fy).localeCompare(String(a.fy)) || (a.folder || '~').localeCompare(b.folder || '~') || String(a.name).localeCompare(String(b.name)));
@@ -1570,7 +1626,7 @@ function dmCategoryFolders(sp, actor) {
     await runFolders('live', { actor });
   })().catch(e => console.error('[compliance2] folders:', e.message)));
 }
-require('./docmgmt').mount(router, { gate, wrap, audit, store, upload, autoCopyFiles, oneDrive: oneDriveState, maxMb: settings => Math.min(MAX_MB(), settings.max_upload_mb || 25), categoryFolders: dmCategoryFolders });
+require('./docmgmt').mount(router, { gate, wrap, audit, store, upload, autoCopyFiles, oneDrive: oneDriveState, maxMb: settings => Math.min(MAX_MB(), settings.max_upload_mb || 25), categoryFolders: dmCategoryFolders, purgeReplaced: purgeReplacedLater });
 
 // ── No deletion in this module ────────────────────────────────────────────────
 // Nothing in Compliance Dashboard Vr.2.0 is deleted (3 Dec 2026, at the user's request): records are edited, closed (a registration's
@@ -1592,7 +1648,8 @@ router.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   const status = err.status || 500;
   if (status >= 500 && !err.status) console.error('[compliance2]', err.stack || err.message);   // unexpected errors only
   res.status(status).json({ error: status >= 500 && !err.status ? `Server error: ${err.message}` : err.message, ...(err.errors ? { errors: err.errors } : {}), ...(err.warnings ? { warnings: err.warnings } : {}),
-    ...(err.missing ? { missing: err.missing } : {}), ...(err.results ? { results: err.results, counts: err.counts } : {}), ...(err.preview ? { preview: err.preview } : {}), ...(err.current_rev ? { current_rev: err.current_rev } : {}) });
+    ...(err.missing ? { missing: err.missing } : {}), ...(err.results ? { results: err.results, counts: err.counts } : {}), ...(err.preview ? { preview: err.preview } : {}), ...(err.current_rev ? { current_rev: err.current_rev } : {}),
+    ...(err.ask ? { ask: true, current: err.current } : {}) });
 });
 
 module.exports = router;

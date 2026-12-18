@@ -82,6 +82,9 @@ export const api = {
   // (bundle: download(`/docmgmt/${set}/bundle`, { entity_id, fy, scope }))
   dmMeta: set => get(`/docmgmt/${set}/meta`), dmList: (set, params) => get(`/docmgmt/${set}`, params),
   dmUpload: (set, form, onUploadProgress) => post(`/docmgmt/${set}/upload`, form, { timeout: 300000, onUploadProgress }), dmWithdraw: (set, id, body) => post(`/docmgmt/${set}/${id}/withdraw`, body),
+  // Documents Management → 1. Company Master Documents (server/compliance2/docmgmt.js)
+  cmMeta: () => get('/docmgmt/master/meta'), cmList: params => get('/docmgmt/master', params), cmUpload: (form, onUploadProgress) => post('/docmgmt/master/upload', form, { timeout: 300000, onUploadProgress }),
+  cmAdd: (form, onUploadProgress) => post('/docmgmt/master/add', form, { timeout: 300000, onUploadProgress }), cmWithdraw: (id, body) => post(`/docmgmt/master/${id}/withdraw`, body),
   // Workspace — server/compliance2/workspace.js
   ws: () => get('/ws/meta'), prompt: () => get('/ws/prompt'), savePrompt: form => axios.put(`${B}/ws/prompt`, form, cfg()).then(d),
   uploadFile: (form, onUploadProgress) => post('/files', form, { timeout: 300000, onUploadProgress }), files: params => get('/files', params), fileUrl: id => post(`/files/${id}/link-url`, {}),

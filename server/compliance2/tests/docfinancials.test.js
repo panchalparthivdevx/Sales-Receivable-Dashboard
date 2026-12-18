@@ -129,7 +129,7 @@ test('OneDrive: FY / 01_Financials / 03 … 07 after the planned 01_Standalone a
   DC.add(dm, 'Board Minutes', actor); DC.add(dm, 'R&D (Grants)', actor);
   const withAdded = FO.plan(org, { fys: ['2026-27'], dmAdded: DC.addedFolders(dm) }).nodes.filter(n => n.parent === F).map(n => n.name);
   assert.deepEqual(withAdded.slice(-3), ['21_Audit', '22_Board_Minutes', '23_R&D_(Grants)']);
-  assert.deepEqual(DC.list(dm).map(c => FO.dmFolderName(c.id, dm)), ['01_Financials', '02_GST', '03_TDS', '15_Labour_and_Payroll', '17_Banking', '18_Insurance', '19_Agreements', '20_Loans', '09_Notices_and_Correspondence', '21_Audit', '22_Board_Minutes', '23_R&D_(Grants)']);
+  assert.deepEqual(DC.list(dm).map(c => FO.dmFolderName(c.id, dm)), ['00_Company_Documents / 04_Company_Master_Documents', '01_Financials', '02_GST', '03_TDS', '15_Labour_and_Payroll', '17_Banking', '18_Insurance', '19_Agreements', '20_Loans', '09_Notices_and_Correspondence', '21_Audit', '22_Board_Minutes', '23_R&D_(Grants)']);
   assert.match(route('financials.q1').unrouted, /no financial year or upload option/);
 });
 
@@ -159,7 +159,7 @@ test.describe('routes', () => {
     }
     // each category says where its documents go; a category added now gets its folder (22, 23 …) for every company right away
     const cats = ok(await call('c', 'GET', '/docmgmt/categories')).categories;
-    assert.deepEqual(cats.map(c => c.folder), ['01_Financials', '02_GST', '03_TDS', '15_Labour_and_Payroll', '17_Banking', '18_Insurance', '19_Agreements', '20_Loans', '09_Notices_and_Correspondence', '21_Audit']);
+    assert.deepEqual(cats.map(c => c.folder), ['00_Company_Documents / 04_Company_Master_Documents', '01_Financials', '02_GST', '03_TDS', '15_Labour_and_Payroll', '17_Banking', '18_Insurance', '19_Agreements', '20_Loans', '09_Notices_and_Correspondence', '21_Audit']);
     const bm = ok(await call('m', 'POST', '/docmgmt/categories', { name: 'Board Minutes' }));
     assert.equal(bm.category.folder, '22_Board_Minutes');
     await waitFor(async () => { made = folderPaths(); return made.includes('Synthetic Statements Limited / FY 2026-27 / 22_Board_Minutes') && made.includes('Synthetic Other Pvt Ltd / FY 2026-27 / 22_Board_Minutes'); });

@@ -7,6 +7,8 @@
  *                                 folder is returned as reused — a folder is never replaced or renamed by accident
  *   rename                        only for a company folder whose legal name changed (its id, and so its mapping, stays)
  *   upload                        small files in one request, larger ones through an upload session; never overwrites
+ *   remove                        one FILE (never a folder) — only for Company Master Documents → "Replace Current Document"
+ *                                 (18 Dec 2026); OneDrive keeps it in its recycle bin. provision.removeDocument checks it first.
  * Throttling (429 / 503) is retried after Retry-After; a revoked sign-in surfaces as { revoked: true }.
  */
 
@@ -65,6 +67,7 @@ function create({ getToken, http = require('axios'), wait = sleep } = {}) {
       }
     },
     rename: (driveId, id, name) => call('PATCH', `/drives/${driveId}/items/${id}`, { name, '@microsoft.graph.conflictBehavior': 'fail' }),
+    remove: (driveId, id) => call('DELETE', `/drives/${driveId}/items/${id}`),
     async upload(driveId, parentId, name, buffer) {
       try {
         if (buffer.length <= 4 * 1024 * 1024) return { item: await call('PUT', `/drives/${driveId}/items/${parentId}:/${encodeURIComponent(name)}:/content?@microsoft.graph.conflictBehavior=fail`, buffer, { 'Content-Type': 'application/octet-stream' }), reused: false };

@@ -20,6 +20,9 @@ const KINDS = {
   fs_financials: 'Financial statements', fs_tax_audit: 'Tax audit report', fs_itr: 'ITR acknowledgement and STI', fs_3ca_3cd: 'Form 3CA & 3CD', fs_support: 'Supporting document (financial statements)',
   // Documents Management → Payroll (lib/docPayroll.js)
   pay_salary: 'Salary sheet', pay_pf: 'Provident Fund document', pay_esic: 'ESIC document', pay_pt: 'Professional Tax document', pay_lwf: 'Labour Welfare Fund document',
+  // Documents Management → Company Master Documents (lib/docMaster.js)
+  cm_coi: 'Certificate of Incorporation', cm_pan: 'PAN', cm_moa_aoa: 'MOA & AOA', cm_tan: 'TAN', cm_iec: 'IEC Code', cm_lei: 'LEI', cm_lut: 'LUT', cm_pf: 'Provident Fund registration',
+  cm_esic: 'ESIC registration', cm_pt: 'Professional Tax registration', cm_shops: 'Shop & Establishment registration', cm_msme: 'MSME registration', cm_other: 'Company document',
   other: 'Other',
 };
 const EMPTY = () => ({ files: [] });
