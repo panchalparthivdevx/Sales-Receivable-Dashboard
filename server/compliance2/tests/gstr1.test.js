@@ -285,7 +285,10 @@ test('routes: fetch a period from Zoho, the three summaries, the documents behin
   // Registration filter: one GSTIN; a TAN chosen = not a GST registration
   const only = ok(await call('c', 'GET', `/gstr1/report?${q}&registration_ids=${rMH.id}`));
   assert.deepEqual(only.net.summary.map(s => s.gstin), [MH]);
-  assert.equal(ok(await call('c', 'GET', `/gstr1/report?${q}&registration_ids=${rTan.id}`)).not_gst, true);
+  const notGst = ok(await call('c', 'GET', `/gstr1/report?${q}&registration_ids=${rTan.id}`));
+  assert.equal(notGst.not_gst, true);
+  // 18 Dec 2026: the answer has the whole report shape — the screen reads flags / excluded / gstins (a missing `flags` took the dashboard down)
+  assert.deepEqual([notGst.flags.tax_mismatch_count, notGst.flags.total_mismatch_count, notGst.flags.no_gst.count, notGst.excluded.duplicates.length, notGst.gstins.not_recorded.length], [0, 0, 0, 0, 0]);
   assert.deepEqual(ok(await call('c', 'GET', `/gstr1/report?${q}&registration_ids=${rGJ.id},${rMH.id}`)).net.summary.length, 2);
   // demo space: no Zoho
   assert.match((await call('m', 'POST', '/gstr1/sync', body, { space: 'demo' })).body.error, /Live space only/);

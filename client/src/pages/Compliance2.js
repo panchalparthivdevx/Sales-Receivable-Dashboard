@@ -42,6 +42,27 @@ const TDS_FILTERS = ['company', 'registration', 'fy', 'owner', 'approver', 'stat
 const GST_FILTERS = ['company', 'registration', 'fy'];
 const ONLY = { tds: TDS_FILTERS, gst: GST_FILTERS };
 const isGstReg = r => String(r.type || '').startsWith('GST_');
+// The shared Registration filter may hold registrations picked on other tabs (a PF code, a TAN): the GST workspace keeps only the GST
+// ones — they are all its filter can show — so GSTR-1 and the GST tasks are never asked for a non-GST registration (18 Dec 2026: such a
+// registration left in the filter made GSTR-1 fail and took the whole dashboard down).
+const gstOnly = (f, org) => ({ ...f, registration_ids: (f.registration_ids || []).filter(id => ((org && org.registrations) || []).some(r => r.id === id && isGstReg(r))) });
+
+/** One tab failing shows its error in place of the tab — the other tabs keep working (the whole dashboard used to go down) */
+class TabBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { error: null }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error) { console.error('[Compliance Dashboard Vr.2.0] tab error:', error); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <Note tone="error">
+        This tab could not be shown: {String(this.state.error && this.state.error.message ? this.state.error.message : this.state.error)}. The other tabs still work.{' '}
+        <button type="button" onClick={() => this.setState({ error: null })} style={{ border: 'none', background: 'none', color: 'inherit', textDecoration: 'underline', cursor: 'pointer', fontFamily: 'inherit', padding: 0 }}>Try again</button>
+        {this.props.onHome && <> · <button type="button" onClick={this.props.onHome} style={{ border: 'none', background: 'none', color: 'inherit', textDecoration: 'underline', cursor: 'pointer', fontFamily: 'inherit', padding: 0 }}>Open Overview</button></>}
+      </Note>
+    );
+  }
+}
 const read = (k, d) => { try { const v = JSON.parse(sessionStorage.getItem(k)); return v ?? d; } catch (_) { return d; } };
 const write = (k, v) => { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* optional */ } };
 
@@ -75,7 +96,7 @@ export default function Compliance2() {
   useEffect(() => write('c2_filters', filters), [filters]);
   const params = useMemo(() => clean(filters), [filters]);
   const tdsParams = useMemo(() => clean(pickFilters(filters, TDS_FILTERS)), [filters]);
-  const gstParams = useMemo(() => clean(pickFilters(filters, GST_FILTERS)), [filters]);
+  const gstParams = useMemo(() => clean(pickFilters(gstOnly(filters, org), GST_FILTERS)), [filters, org]);
   useEffect(() => { if ((tab === 'tds' || tab === 'gst') && meta && !filters.fy) setFilters(f => ({ ...f, fy: fyOf(meta.today) })); }, [tab, meta, filters.fy]);
   const changed = useCallback(() => { setStamp(s => s + 1); api.org().then(setOrg).catch(() => {}); }, []);
   const drill = useCallback(extra => { setFilters(f => ({ ...f, ...extra })); setRegisterView('all'); setTab('register'); }, []);
@@ -123,7 +144,8 @@ export default function Compliance2() {
               style={{ border: 'none', borderRadius: 9, padding: '10px 13px', fontSize: 13, cursor: 'pointer', fontFamily: 'inherit', background: tab === id ? '#6554C5' : 'transparent', color: tab === id ? '#fff' : '#485570', boxShadow: tab === id ? '0 3px 10px #6554C51a' : 'none', fontWeight: tab === id ? 600 : 500 }}>{label}</button>
           ))}
         </nav>
-        {current[2] && <FilterBar filters={filters} setFilters={setFilters} meta={meta} org={org} users={users} fyOptions={fyOptions} only={ONLY[tab]} fyRequired={!!ONLY[tab]} regTypes={tab === 'gst' ? isGstReg : undefined} />}
+        {current[2] && <FilterBar filters={tab === 'gst' ? gstOnly(filters, org) : filters} setFilters={setFilters} meta={meta} org={org} users={users} fyOptions={fyOptions} only={ONLY[tab]} fyRequired={!!ONLY[tab]} regTypes={tab === 'gst' ? isGstReg : undefined} />}
+        <TabBoundary key={tab} onHome={tab === 'overview' ? null : () => setTab('overview')}>
         {tab === 'overview' && <OverviewTab {...common} onDrill={drill} />}
         {tab === 'reports' && <ReportsTab {...common} initialPage={reportPage} />}
         {tab === 'register' && <RegisterTab params={params} stamp={stamp} onOpenTask={setOpenTask} initialView={registerView} />}
@@ -149,6 +171,7 @@ export default function Compliance2() {
         {tab === 'prompt' && <PromptTab meta={meta} />}
         {tab === 'settings' && <SettingsTab meta={meta} org={org} users={users} onChanged={changed} />}
         {tab === 'documents' && <DocumentsTab meta={meta} stamp={stamp} />}
+        </TabBoundary>
         <div style={{ color: '#8993A4', fontSize: 11, marginTop: 18 }}>Designed for multi-company, multi-GSTIN operations · India / Asia–Kolkata · Compliance Dashboard Vr.2.0</div>
       </div>
       {openTask && <TaskDrawer id={openTask} meta={meta} users={users} onClose={() => setOpenTask(null)} onChanged={changed} />}

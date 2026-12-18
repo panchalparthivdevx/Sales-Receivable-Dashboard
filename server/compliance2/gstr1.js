@@ -86,7 +86,12 @@ function mount(router, h) {
     res.json(await eng().cancel(req.c2.sp, e.id));
   }));
 
-  const EMPTY_REPORT = { invoices: { summary: [], total: null, docs: [] }, credit_notes: { summary: [], total: null, docs: [] }, net: { summary: [], total: null }, check: { ok: true, items: [] }, coverage: [], fields: [] };
+  // the same shape as a real report (lib/gstr1.js buildReport) — the screen reads flags / excluded / gstins of every answer (18 Dec 2026:
+  // a missing `flags` made the GSTR-1 tab, and with it the dashboard, fail when a non-GST registration was in the filter)
+  const EMPTY_REPORT = { invoices: { summary: [], total: null, docs: [] }, credit_notes: { summary: [], total: null, docs: [] }, net: { summary: [], total: null }, check: { ok: true, items: [] }, coverage: [], fields: [],
+    excluded: { invoice: {}, creditnote: {}, pending: { invoice: 0, creditnote: 0 }, pending_months: {}, no_gstin: [], outside_filter: 0, duplicates: [] },
+    flags: { tax_mismatch: [], tax_mismatch_count: 0, total_mismatch: [], total_mismatch_count: 0, taxable_vs_zoho: [], taxable_vs_zoho_count: 0, other_tax: [], cess: { count: 0, amount: 0 }, lines_vs_doc: [], no_gst: { docs: [], count: 0, amount: 0 } },
+    gstins: { recorded: [], without_documents: [], not_recorded: [] } };
   async function reportOf(req) {
     const { sp } = req.c2;
     const ctx = await context(req, String(req.query.entity_id || ''));

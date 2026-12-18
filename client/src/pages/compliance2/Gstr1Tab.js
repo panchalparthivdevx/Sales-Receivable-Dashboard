@@ -176,7 +176,7 @@ export default function Gstr1Tab({ org, params, meta: c2meta }) {
       {noGstin > 0 && <Notice tone="red">{noGstin} document(s) could not be placed under a company GSTIN (their branch in Zoho Books has no GSTIN{rep.branches_error ? `; Zoho's branch list could not be read: ${rep.branches_error}` : ''}). {regIds ? 'They are not in a GSTIN chosen in the filter.' : 'They are shown as "GSTIN not known".'} Add the GSTIN to the branch in Zoho Books → Settings → Branches, then fetch again.</Notice>}
       {rep?.gstins?.not_recorded?.length > 0 && <Notice>GSTIN(s) found in Zoho Books but not recorded in Companies &amp; GSTINs: <b>{rep.gstins.not_recorded.join(', ')}</b>. They are shown here; add them in Companies &amp; GSTINs to be able to choose them in the Registration filter.</Notice>}
       {rep?.gstins?.without_documents?.length > 0 && <p style={S.small}>No sales invoices or credit notes in this period for: {rep.gstins.without_documents.join(', ')}.</p>}
-      {rep && <Flags f={rep.flags} dupes={ex?.duplicates || []} cur={cur} />}
+      {rep && !rep.not_gst && <Flags f={rep.flags || {}} dupes={ex?.duplicates || []} cur={cur} />}
 
       {rep && !rep.not_gst && <>
         <SummaryPanel kind="invoice" part={rep.invoices} cur={cur} period={P.text} open={open} onPick={pick} q={q} />
@@ -200,7 +200,7 @@ function progressText(b) {
   return '';
 }
 
-function Flags({ f, dupes, cur }) {
+function Flags({ f = {}, dupes = [], cur }) {
   const items = [];
   if (f.tax_mismatch_count) items.push(`${f.tax_mismatch_count} document(s) whose tax lines do not add up to Zoho's tax total: ${f.tax_mismatch.join(', ')}`);
   if (f.total_mismatch_count) items.push(`${f.total_mismatch_count} document(s) whose Basic + GST + adjustment does not equal Zoho's amount: ${f.total_mismatch.join(', ')}`);
