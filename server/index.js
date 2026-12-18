@@ -33,6 +33,7 @@ const _companyEngines = {};   // company → its own sync engine (created after 
 const syncEngine  = companyCtx.contextEngine(_devxSyncEngine, _companyEngines);
 const { attachAgreed: attachRentAgreed } = require('./rent-agreed');
 const pocmSync    = require('./pocm-sync');
+const pocmReports = require('./pocm-reports');
 
 // pdfjs-dist v3 requires 'canvas' at load time, but canvas.node native binary is not compiled.
 // Shim it with @napi-rs/canvas which ships pre-built Windows binaries.
@@ -11408,7 +11409,7 @@ app.get('/api/pocm/monthly-revenue', async (req, res) => {
   // customer name for fallback matching (normalised, lower-case)
   const custNorm = (customerName || '').toLowerCase().trim();
   const custKey  = custNorm.substring(0, 15).replace(/\s+/g, '_');
-  const cacheKey = `pocm-revenue-v9-${fromDate}-${zohoProjectName}-${custKey}`;
+  const cacheKey = `pocm-revenue-v10-${fromDate}-${zohoProjectName}-${custKey}`;
   const hit = cache.get(cacheKey);
   if (hit) return res.json(hit);
 
@@ -11423,29 +11424,17 @@ app.get('/api/pocm/monthly-revenue', async (req, res) => {
   try {
     // Use shared invoices cache (fetches ALL org invoices once, all projects filter from memory)
     const allInvoices = await getPocmAllInvoices(fromDate);
-    console.log(`[POCM revenue] allInvoices=${allInvoices.length} project=${zohoProjectName} custNorm="${custNorm}"`);
+    const invOwner = pocmInvoiceOwner();
+    console.log(`[POCM revenue] allInvoices=${allInvoices.length} project=${zohoProjectName}`);
 
     for (const inv of allInvoices) {
       const month = (inv.date || '').substring(0, 7);
       if (!month || month < fromDate.substring(0, 7) || month > toDate.substring(0, 7)) continue;
 
       const invProject  = (inv.inv_project || '').trim();
-      const invCustomer = (inv.customer   || '').toLowerCase().trim();
 
-      // Determine if this invoice belongs to the project:
-      // 1. If line_items have project_name → exact match on zohoProjectName
-      // 2. If inv_project (header) is set → exact match on zohoProjectName
-      // 3. Fallback: customer name contains the configured client name (case-insensitive partial match)
-      let invoiceMatches = false;
-      for (const li of inv.line_items) {
-        const liProject = (li.project_name || '').trim();
-        const effective  = liProject || invProject;
-        if (effective && effective === zohoProjectName.trim()) { invoiceMatches = true; break; }
-      }
-      if (!invoiceMatches && custNorm && invCustomer && invCustomer.includes(custNorm.substring(0, Math.min(custNorm.length, 20)))) {
-        invoiceMatches = true;
-      }
-      if (!invoiceMatches) continue;
+      // The invoice's Zoho project; untagged → the client's project only if it has just one
+      if (invOwner.owner(inv) !== zohoProjectName.trim()) continue;
 
       for (const li of inv.line_items) {
         const amount = parseFloat(li.item_total) || 0;
@@ -11636,206 +11625,193 @@ app.get('/api/pocm/monthly-overhead', async (req, res) => {
 });
 
 // ─── POCM Reports ─────────────────────────────────────────────────────────────
+// Payment / Advance Payment / Outstanding Bills / Draft PO / Approved PO / Invoice & Payment /
+// Draft Invoices. Lists are read live from Zoho; every row is tied to Zoho projects through
+// its bills, PO or invoices (pocm-reports.js) — never by vendor or client name — so a
+// project shows only what belongs to it.
+const POCM_RPT_KINDS = new Set(['vendor-payments', 'advance-payments', 'outstanding-bills', 'draft-pos', 'approved-pos', 'client-invoices', 'draft-invoices']);
+const POCM_RPT_TOPUP_CAP = 60;   // detail calls per run for records newer than the nightly sync
 
-// Purchase Orders (draft / approved-issued)
-// draft group:    pending_approval, approval_overdue, draft
-// approved group: open, approved, issued, received, to_be_received, to_be_billed
-app.get('/api/pocm/reports/purchase-orders', async (req, res) => {
-  const { status, fromDate, toDate } = req.query;
-  const cacheKey = `pocm-rpt-po2-${status || 'all'}-${fromDate}-${toDate}`;
-  const hit = cache.get(cacheKey);
-  if (hit) return res.json(hit);
+const istToday = () => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
+
+// Synced POCM caches, read without warming node-cache (the P&L report reads node-cache)
+function pocmReadCache(key) {
+  const hit = cache.get(key);
+  if (hit) return hit;
   try {
-    const allPos = await zohoGetAll('/purchaseorders', 'purchaseorders',
-      { organization_id: NT_ORG_ID },
-      { dateField: 'date', dateFrom: fromDate, dateTo: toDate, maxPages: 20 });
-    const DRAFT_STATUSES    = new Set(['draft','pending_approval','approval_overdue','rejected']);
-    const APPROVED_STATUSES = new Set(['open','approved','issued','received','to_be_received','to_be_billed','partially_billed','billed','billed_not_received']);
-    const today = new Date();
-    const result = allPos
-      .filter(po => {
-        if (!status) return true;
-        if (status === 'draft')    return DRAFT_STATUSES.has(po.status);
-        if (status === 'open')     return APPROVED_STATUSES.has(po.status);
-        return po.status === status;
-      })
-      .map(po => ({
-        ...po,
-        project_name: po.cf_project_name_1 || '',
-        daysInStatus: po.date ? Math.floor((today - new Date(po.date)) / 86400000) : 0,
-      }));
-    console.log(`[POCM reports] purchase-orders status=${status} ${fromDate}→${toDate}: total=${allPos.length} filtered=${result.length}`);
-    cache.set(cacheKey, { purchaseOrders: result }, 1800);
-    res.json({ purchaseOrders: result });
-  } catch (e) {
-    console.error('[POCM reports] purchase-orders error:', e.message);
-    res.status(500).json({ error: e.message });
-  }
-});
+    return db.USE_DB ? pocmSync.readDiskCache(key) : JSON.parse(fs.readFileSync(path.join(POCM_DISK_CACHE_DIR, `${key}.json`), 'utf8'));
+  } catch (_) { return null; }
+}
 
-// Vendor Payments / Bill Payment Tracker
-// - payments: direct vendor payment records (for Advance Payment Report)
-// - bills: ALL bills (any status) with total/paid/balance (for Payment Report)
-app.get('/api/pocm/reports/vendor-payments', async (req, res) => {
-  const { fromDate, toDate } = req.query;
-  const cacheKey = `pocm-rpt-vpay5-${fromDate}-${toDate}`;
-  const hit = cache.get(cacheKey);
-  if (hit) return res.json(hit);
-  try {
-    // 1. Direct vendor payments from NT org only (60007894213)
-    const vpNT = await zohoGetAll('/vendorpayments', 'vendorpayments',
-      { organization_id: NT_ORG_ID, date_start: fromDate, date_end: toDate },
-      { dateField: 'date', dateFrom: fromDate, dateTo: toDate, maxPages: 20 }).catch(() => []);
-    const mapVP = (p) => {
-      const cfProject = p.cf_project_name_1
-        || (p.custom_fields || []).find(cf => /project_name/i.test(cf.api_name || ''))?.value
-        || '';
-      return { ...p, project_name: p.project_name || cfProject };
-    };
-    const directPayments = vpNT.map(mapVP);
+async function pocmBuildReport(report, fromDate, toDate, { refresh = false } = {}) {
+  const key = `pocm-rpt3-${report}-${report === 'draft-invoices' ? 'all' : `${fromDate}-${toDate}`}`;
+  if (!refresh) { const hit = cache.get(key); if (hit) return hit; }
+  if (pocmInFlight.has(key)) return pocmInFlight.get(key);
 
-    // 2. ALL bills from NT org (fallback when no vendor payment records exist)
-    const rawBills = await zohoGetAll('/bills', 'bills',
-      { organization_id: NT_ORG_ID },
-      { dateField: 'date', dateFrom: fromDate, dateTo: toDate, maxPages: 15 }).catch(() => []);
-    const bills = rawBills
-      .filter(b => (b.status || '').toLowerCase() !== 'void')
-      .sort((a, b) => (a.date > b.date ? -1 : 1))
-      .map(b => ({
-        bill_id:      b.bill_id,
-        bill_number:  b.bill_number,
-        date:         b.date,
-        due_date:     b.due_date,
-        vendor_name:  b.vendor_name,
-        project_name: b.project_name || b.cf_project_name_1 || '',
-        total:        parseFloat(b.total) || 0,
-        payment_made: parseFloat(b.payment_made) || 0,
-        balance:      parseFloat(b.balance) || 0,
-        status:       b.status,
-      }));
+  const promise = (async () => {
+    const t0 = Date.now();
+    const today = istToday();
+    const live = (p, listKey, params, opts) => zohoGetAll(p, listKey, { organization_id: NT_ORG_ID, ...params }, opts);
+    const range = { dateField: 'date', dateFrom: fromDate, dateTo: toDate };
+    const byDateSorted = { sort_column: 'date', sort_order: 'D' };
 
-    console.log(`[POCM reports] vendor-payments ${fromDate}→${toDate}: directPayments=${directPayments.length} allBills=${bills.length}`);
-    cache.set(cacheKey, { payments: directPayments, bills, _directCount: directPayments.length, _billCount: bills.length }, 1800);
-    res.json({ payments: directPayments, bills, _directCount: directPayments.length, _billCount: bills.length });
-  } catch (e) {
-    console.error('[POCM reports] vendor-payments error:', e.message);
-    res.status(500).json({ error: e.message });
-  }
-});
-
-// Outstanding Bills (open + partial)
-app.get('/api/pocm/reports/outstanding-bills', async (req, res) => {
-  const { fromDate, toDate } = req.query;
-  const cacheKey = `pocm-rpt-outbills-${fromDate}-${toDate}`;
-  const hit = cache.get(cacheKey);
-  if (hit) return res.json(hit);
-  try {
-    const today = new Date();
-    // Try shared bills disk cache first (avoids duplicate Zoho calls)
-    const sharedBills = cache.get(`pocm-bills-v8-${fromDate}`) || diskCacheLoad(`pocm-bills-v8-${fromDate}`, 86400);
-    if (sharedBills) {
-      const OPEN_STATUSES = new Set(['open', 'partiallypaid', 'partially_paid', 'overdue', 'partially paid']);
-      const bills = sharedBills
-        .filter(b => b._category === 'projectCost' || b._category === 'salaries' || b._category === 'travelling' || b._category === 'marketing' || b._category === 'other' || !b._category)
-        .filter(b => { const s = (b.bill_status || b.status || '').toLowerCase().replace(/[_\s]/g, ''); return OPEN_STATUSES.has(s); })
-        .filter(b => { const d = b.date || ''; return (!fromDate || d >= fromDate) && (!toDate || d <= toDate); })
-        .sort((a, b) => (a.date < b.date ? 1 : -1))
-        .map(b => ({ ...b, daysOutstanding: b.due_date ? Math.max(0, Math.floor((today - new Date(b.due_date)) / 86400000)) : 0 }));
-      console.log(`[POCM reports] outstanding-bills (from shared cache): ${bills.length}`);
-      cache.set(cacheKey, { bills }, 86400);
-      return res.json({ bills });
+    const liveProjects = await live('/projects', 'projects', {}, { maxPages: 10 }).catch(() => null);
+    const lists = {};
+    if (report === 'vendor-payments' || report === 'advance-payments') {
+      lists.payments = await live('/vendorpayments', 'vendorpayments', { date_start: fromDate, date_end: toDate, ...byDateSorted }, { ...range, maxPages: 80 });
+    } else if (report === 'outstanding-bills') {
+      const [unpaid, partial] = await Promise.all([
+        live('/bills', 'bills', { filter_by: 'Status.Unpaid', ...byDateSorted }, { ...range, maxPages: 80 }),
+        live('/bills', 'bills', { filter_by: 'Status.PartiallyPaid', ...byDateSorted }, { ...range, maxPages: 80 }),
+      ]);
+      const seen = new Set();
+      lists.bills = [...unpaid, ...partial].filter(b => !seen.has(b.bill_id) && seen.add(b.bill_id));
+    } else if (report === 'draft-pos' || report === 'approved-pos') {
+      lists.pos = await live('/purchaseorders', 'purchaseorders', byDateSorted, { ...range, maxPages: 80 });
+    } else if (report === 'client-invoices') {
+      lists.invoices = await live('/invoices', 'invoices', { date_start: fromDate, date_end: toDate, ...byDateSorted }, { ...range, maxPages: 40 });
+      lists.custPayments = await live('/customerpayments', 'customerpayments', { date_start: fromDate, date_end: toDate, ...byDateSorted }, { ...range, maxPages: 40 });
+    } else if (report === 'draft-invoices') {
+      lists.invoices = await live('/invoices', 'invoices', { filter_by: 'Status.Draft', ...byDateSorted }, { maxPages: 20 });
     }
-    // Fallback: fetch from Zoho (cache was cold — first time for this FY)
-    const [openBills, partialBills] = await Promise.all([
-      zohoGetAll('/bills', 'bills', { organization_id: NT_ORG_ID, filter_by: 'Status.Open' },
-        { dateField: 'date', dateFrom: fromDate, dateTo: toDate, maxPages: 10 }),
-      zohoGetAll('/bills', 'bills', { organization_id: NT_ORG_ID, filter_by: 'Status.PartiallyPaid' },
-        { dateField: 'date', dateFrom: fromDate, dateTo: toDate, maxPages: 10 }),
-    ]);
-    const bills = [...openBills, ...partialBills]
-      .sort((a, b) => (a.date < b.date ? 1 : -1))
-      .map(b => ({ ...b, daysOutstanding: b.due_date ? Math.max(0, Math.floor((today - new Date(b.due_date)) / 86400000)) : 0 }));
-    console.log(`[POCM reports] outstanding-bills (Zoho fallback) ${fromDate}→${toDate}: open=${openBills.length} partial=${partialBills.length}`);
-    cache.set(cacheKey, { bills }, 3600);
-    res.json({ bills });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
 
-// Client Invoices + Customer Payments — invoices from shared disk cache, payments from Zoho
-app.get('/api/pocm/reports/client-invoices', async (req, res) => {
-  const { fromDate, toDate } = req.query;
-  const cacheKey = `pocm-rpt-clinv-${fromDate}-${toDate}`;
-  const hit = cache.get(cacheKey);
-  if (hit) return res.json(hit);
-  try {
-    // Use shared invoices disk cache (keyed by FY start) — avoids duplicate Zoho invoice calls
-    const sharedInvoices = cache.get(`pocm-invoices-v5-${fromDate}`) || diskCacheLoad(`pocm-invoices-v5-${fromDate}`, 86400);
-    let allInvoices;
-    if (sharedInvoices) {
-      // Filter to date range
-      allInvoices = sharedInvoices.filter(inv => {
-        if (!inv.date) return false;
-        return inv.date >= fromDate && inv.date <= toDate;
+    // Synced data the lists don't carry
+    const vpStore = pocmSync.getVendorPayments();
+    const cpStore = pocmSync.getCustomerPayments();
+    const curFY = parseInt(today.slice(5, 7)) >= 4 ? parseInt(today.slice(0, 4)) : parseInt(today.slice(0, 4)) - 1;
+    const firstFY = Math.min(2022, parseInt((vpStore?.window_from || '2022-04-01').slice(0, 4)));
+    const billCaches = [], invoiceCaches = [];
+    for (let y = firstFY; y <= curFY + 1; y++) {
+      billCaches.push(...(pocmReadCache(`pocm-bills-v8-${y}-04-01`) || []));
+      invoiceCaches.push(...(pocmReadCache(`pocm-invoices-v5-${y}-04-01`) || []));
+    }
+    const overlay = { ...pocmReports.emptyOverlay(), ...(pocmSync.readDiskCache(pocmReports.OVERLAY_KEY) || {}) };
+
+    const build = () => {
+      const ctx = pocmReports.createContext({
+        vpStore, cpStore, billCaches, invoiceCaches, overlay, liveProjects,
+        livePOs: lists.pos, liveInvoices: lists.invoices,
       });
-      console.log(`[POCM reports] client-invoices (shared cache): ${allInvoices.length} for ${fromDate}→${toDate}`);
-    } else {
-      allInvoices = await zohoGetAll('/invoices', 'invoices',
-        { organization_id: NT_ORG_ID, date_start: fromDate, date_end: toDate },
-        { dateField: 'date', dateFrom: fromDate, dateTo: toDate, maxPages: 10 });
-      console.log(`[POCM reports] client-invoices (Zoho fallback): ${allInvoices.length}`);
+      switch (report) {
+        case 'vendor-payments':   return pocmReports.vendorPaymentRows(ctx, lists.payments);
+        case 'advance-payments':  return pocmReports.vendorPaymentRows(ctx, lists.payments, { advancesOnly: true });
+        case 'outstanding-bills': return pocmReports.outstandingBillRows(ctx, lists.bills, { today });
+        case 'draft-pos':         return pocmReports.purchaseOrderRows(ctx, lists.pos, { group: 'draft', today });
+        case 'approved-pos':      return pocmReports.purchaseOrderRows(ctx, lists.pos, { group: 'approved', today });
+        case 'draft-invoices':    return pocmReports.invoiceRows(ctx, lists.invoices, { today, drafts: true });
+        case 'client-invoices': {
+          const inv = pocmReports.invoiceRows(ctx, lists.invoices, { today });
+          const pay = pocmReports.customerPaymentRows(ctx, lists.custPayments);
+          const needs = pocmReports.newNeeds();
+          for (const k of Object.keys(needs)) for (const v of [...inv.needs[k], ...pay.needs[k]]) needs[k].add(v);
+          return { rows: inv.rows, payments: pay.rows, needs };
+        }
+        default: throw new Error(`Unknown report ${report}`);
+      }
+    };
+
+    // Records newer than the nightly sync: read their details now (limited per run)
+    const byId = (arr, k) => Object.fromEntries((arr || []).map(x => [x[k], x]));
+    const topUpOpts = {
+      zohoGet, orgId: NT_ORG_ID,
+      livePaymentsById: byId(lists.payments, 'payment_id'),
+      liveCustPaymentsById: byId(lists.custPayments, 'payment_id'),
+      livePOById: byId(lists.pos, 'purchaseorder_id'),
+    };
+    let result, calls = 0;
+    for (let pass = 0; ; pass++) {
+      result = build();
+      if (!pocmReports.needCount(result.needs) || calls >= POCM_RPT_TOPUP_CAP || pass >= 4) break;
+      const made = await pocmReports.topUp(overlay, result.needs, { ...topUpOpts, cap: POCM_RPT_TOPUP_CAP - calls });
+      calls += made;
+      if (!made) break;
     }
-    // Payments are not in shared cache — fetch from Zoho
-    const payments = await zohoGetAll('/customerpayments', 'customerpayments',
-      { organization_id: NT_ORG_ID, date_start: fromDate, date_end: toDate },
-      { dateField: 'date', dateFrom: fromDate, dateTo: toDate, maxPages: 10 });
-    const invoices = allInvoices.filter(i => i.status !== 'draft');
-    console.log(`[POCM reports] client-invoices: invoices=${invoices.length} payments=${payments.length}`);
-    cache.set(cacheKey, { invoices, payments }, 86400);
-    res.json({ invoices, payments });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+    if (calls) pocmSaveReportOverlay(overlay);
+
+    const unresolved = pocmReports.needCount(result.needs);
+    // Whatever is still missing is read after the response, so the next run is complete
+    if (unresolved) pocmReportBackgroundTopUp(result.needs, topUpOpts, key);
+
+    const out = {
+      report, fromDate, toDate,
+      rows: result.rows, payments: result.payments || null,
+      fetched: (lists.payments || lists.bills || lists.pos || lists.invoices || []).length + (lists.custPayments || []).length,
+      unresolved,
+      topUpCalls: calls,
+      syncedAt: vpStore?.synced_at || null,
+      generatedAt: new Date().toISOString(),
+      ms: Date.now() - t0,
+    };
+    console.log(`[POCM reports] ${report} ${fromDate}→${toDate}: ${out.rows.length} rows${out.payments ? ` + ${out.payments.length} payments` : ''}, ${calls} detail calls, ${unresolved} unresolved, ${out.ms}ms`);
+    cache.set(key, out, unresolved ? 60 : 600);
+    return out;
+  })();
+  pocmInFlight.set(key, promise);
+  promise.catch(() => {}).finally(() => pocmInFlight.delete(key));
+  return promise;
+}
+
+// Save report details, merged with what another run saved meanwhile
+function pocmSaveReportOverlay(overlay) {
+  const latest = { ...pocmReports.emptyOverlay(), ...(pocmSync.readDiskCache(pocmReports.OVERLAY_KEY) || {}) };
+  for (const k of ['payments', 'bills', 'pos', 'custpayments']) latest[k] = { ...(latest[k] || {}), ...(overlay[k] || {}) };
+  pocmSync.writeDiskCache(pocmReports.OVERLAY_KEY,
+    pocmReports.pruneOverlay(latest, pocmSync.getVendorPayments(), pocmSync.getCustomerPayments()));
+}
+
+// One background reader at a time; requests made while it runs are queued for it. Each batch
+// drops the cached results of the reports that asked, so their next run is complete.
+let _pocmRptBackground = null;
+let _pocmRptQueue = null;   // { needs, opts, keys }
+function pocmReportBackgroundTopUp(needs, topUpOpts, cacheKey) {
+  const q = _pocmRptQueue = _pocmRptQueue || { needs: pocmReports.newNeeds(), opts: { ...topUpOpts }, keys: new Set() };
+  for (const k of Object.keys(q.needs)) for (const v of needs[k]) q.needs[k].add(v);
+  for (const m of ['livePaymentsById', 'liveCustPaymentsById', 'livePOById']) q.opts[m] = { ...(q.opts[m] || {}), ...(topUpOpts[m] || {}) };
+  q.keys.add(cacheKey);
+  if (_pocmRptBackground) return;
+  _pocmRptBackground = background((async () => {
+    let total = 0;
+    try {
+      while (_pocmRptQueue && total < 1000) {
+        const batch = _pocmRptQueue;
+        _pocmRptQueue = null;
+        const overlay = { ...pocmReports.emptyOverlay(), ...(pocmSync.readDiskCache(pocmReports.OVERLAY_KEY) || {}) };
+        const made = await pocmReports.topUp(overlay, batch.needs, { ...batch.opts, cap: 500, gapMs: 600 });
+        total += made;
+        if (made) pocmSaveReportOverlay(overlay);
+        for (const k of batch.keys) cache.del(k);
+      }
+      console.log(`[POCM reports] background: ${total} detail calls`);
+    } catch (e) {
+      console.warn('[POCM reports] background details failed:', e.message);
+    } finally { _pocmRptBackground = null; }
+  })());
+}
+
+// GET /api/pocm/reports/run?report=&fromDate=&toDate=&project=<Zoho project name | __untagged__>&refresh=1
+app.get('/api/pocm/reports/run', async (req, res) => {
+  const { report, project = '', refresh } = req.query;
+  const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
+  if (!POCM_RPT_KINDS.has(report)) return res.status(400).json({ error: 'Unknown report' });
+  if (report !== 'draft-invoices' && (!isDate(req.query.fromDate) || !isDate(req.query.toDate))) return res.status(400).json({ error: 'fromDate and toDate (YYYY-MM-DD) required' });
+  try {
+    const built = await pocmBuildReport(report, req.query.fromDate || '', req.query.toDate || '', { refresh: refresh === '1' });
+    const untaggedRows = built.rows.filter(r => r.pending > 0 || r.splits.some(s => !s.project)).length;
+    res.json({
+      ...built,
+      project,
+      rows: pocmReports.filterRows(built.rows, project),
+      payments: built.payments ? pocmReports.filterRows(built.payments, project) : null,
+      totalRows: built.rows.length,
+      totalPayments: built.payments ? built.payments.length : null,
+      untaggedRows,
+    });
+  } catch (e) {
+    console.error(`[POCM reports] ${report} error:`, e.response?.data || e.message);
+    res.status(500).json({ error: e.message });
+  }
 });
 
-// Draft Invoices — scan all cached FYs first, fall back to live Zoho if no cache
-app.get('/api/pocm/reports/draft-invoices', async (req, res) => {
-  const cacheKey = 'pocm-rpt-draftinv';
-  const hit = cache.get(cacheKey);
-  if (hit) return res.json(hit);
-  try {
-    const today = new Date();
-    // Collect draft invoices from all cached FY invoice files
-    const currentFY = today.getMonth() + 1 >= 4 ? today.getFullYear() : today.getFullYear() - 1;
-    const fysToCheck = [currentFY, currentFY - 1, currentFY + 1]; // check current ± 1 FY
-    const DRAFT_STATUSES = new Set(['draft']);
-    let fromCache = [];
-    for (const fy of fysToCheck) {
-      const fyFrom = `${fy}-04-01`;
-      const cached = cache.get(`pocm-invoices-v5-${fyFrom}`) || diskCacheLoad(`pocm-invoices-v5-${fyFrom}`, 86400);
-      if (cached) {
-        const drafts = cached.filter(inv => DRAFT_STATUSES.has((inv.status || '').toLowerCase()));
-        fromCache.push(...drafts);
-      }
-    }
-    if (fromCache.length > 0 || fysToCheck.every(fy => cache.get(`pocm-invoices-v5-${fy}-04-01`) || diskCacheLoad(`pocm-invoices-v5-${fy}-04-01`, 86400))) {
-      const result = fromCache.map(inv => ({
-        ...inv,
-        daysInDraft: inv.date ? Math.floor((today - new Date(inv.date)) / 86400000) : 0,
-      }));
-      console.log(`[POCM reports] draft-invoices (from shared cache): ${result.length}`);
-      cache.set(cacheKey, { invoices: result }, 86400);
-      return res.json({ invoices: result });
-    }
-    // Fallback: fetch from Zoho
-    const invoices = await zohoGetAll('/invoices', 'invoices',
-      { organization_id: NT_ORG_ID, filter_by: 'Status.Draft' }, { maxPages: 5 });
-    const result = invoices.map(inv => ({
-      ...inv,
-      daysInDraft: inv.date ? Math.floor((today - new Date(inv.date)) / 86400000) : 0,
-    }));
-    console.log(`[POCM reports] draft-invoices (Zoho fallback): ${result.length}`);
-    cache.set(cacheKey, { invoices: result }, 3600);
-    res.json({ invoices: result });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
 
 // Resolve QE snapshot in effect for (fy, quarter) — picks latest snapshot with key ≤ target
 function pocmResolveEst(qe, projectId, fy, quarter, project) {
@@ -11991,6 +11967,28 @@ function pocmUtilisation(targetDate, detailFor = null) {
 //    Applied amounts follow the invoice's Zoho project; unapplied advances, refunds and
 //    untagged invoices go to the client's project only when the client has exactly one
 //    Zoho project, otherwise they stay unallocated for that client.
+// Invoice → POCM revenue owner: the invoice's Zoho project; an untagged invoice goes to the
+// client's project only when the client has exactly one Zoho project (the "Amount Recd." rule).
+// Never by client name alone — that counted a client's invoices in every one of its projects.
+function pocmInvoiceOwner() {
+  const byCust = {}, custOf = {};
+  for (const z of pocmSync.getCustomerPayments()?.projects || []) {
+    const name = (z.project_name || '').trim();
+    const k = (z.customer_name || '').toLowerCase().trim();
+    if (!name || !k) continue;
+    (byCust[k] = byCust[k] || new Set()).add(name);
+    custOf[name] = { key: k, name: z.customer_name || '' };
+  }
+  const sole = (customer) => { const set = byCust[(customer || '').toLowerCase().trim()]; return set && set.size === 1 ? [...set][0] : ''; };
+  return {
+    owner: (inv) => (inv.inv_project || '').trim() || sole(inv.customer),
+    // Untagged invoice whose client has several Zoho projects → counted in none
+    unallocated: (inv) => !(inv.inv_project || '').trim() && !sole(inv.customer),
+    customerOf: (zohoName) => custOf[zohoName] || null,
+    projectCount: (customer) => (byCust[(customer || '').toLowerCase().trim()] || new Set()).size,
+  };
+}
+
 function pocmTeamColumns({ projectList, qe, targetDate }) {
   const m  = parseInt(targetDate.slice(5, 7));
   const fy = m >= 4 ? parseInt(targetDate.slice(0, 4)) : parseInt(targetDate.slice(0, 4)) - 1;
@@ -12200,10 +12198,10 @@ app.get('/api/pocm/reports/project-pl', async (req, res) => {
     }
 
     const rows = [];
+    const invOwner = pocmInvoiceOwner();
     for (const project of projectList) {
       const zohoName    = (project.zohoProjectName || project.name || '').trim();
       const startYM     = project.startDate.slice(0, 7);
-      const custNorm    = (project.client || '').toLowerCase().slice(0, 20);
       const salaryRatio = totalPortfolioValue > 0 ? (parseFloat(project.value) || 0) / totalPortfolioValue : 0;
 
       const byMonth = {};
@@ -12244,9 +12242,7 @@ app.get('/api/pocm/reports/project-pl', async (req, res) => {
         for (const inv of invoices) {
           const mo = (inv.date || '').slice(0, 7);
           if (!mo || mo < startYM || mo > targetYM) continue;
-          const invProject  = (inv.inv_project  || '').trim();
-          const invCustomer = (inv.customer      || '').toLowerCase();
-          if (zohoName && invProject !== zohoName && !(custNorm && invCustomer.includes(custNorm))) continue;
+          if (invOwner.owner(inv) !== zohoName) continue;
           for (const li of (inv.line_items || [])) {
             ensure(mo);
             byMonth[mo].actualRevenue += parseFloat(li.item_total) || 0;
@@ -12327,6 +12323,22 @@ app.get('/api/pocm/reports/project-pl', async (req, res) => {
         } : null,
         monthRows,
       });
+    }
+
+    // Invoices without a Zoho project, of a client with several projects: in no project's revenue
+    {
+      const shown = new Set();
+      for (const project of projectList) {
+        const cust = invOwner.customerOf((project.zohoProjectName || project.name || '').trim());
+        if (!cust || shown.has(cust.key)) continue;
+        shown.add(cust.key);
+        let amt = 0, n = 0;
+        for (const invoices of Object.values(invoicesByFY)) for (const inv of invoices) {
+          if ((inv.date || '') > targetDate || (inv.customer || '').toLowerCase().trim() !== cust.key || !invOwner.unallocated(inv)) continue;
+          amt += (inv.line_items || []).reduce((s, li) => s + (parseFloat(li.item_total) || 0), 0); n++;
+        }
+        if (n) warnings.push(`Actual Revenue: ${n} invoice(s) of ${cust.name} worth ₹${Math.round(amt).toLocaleString('en-IN')} (before GST) have no Zoho project, and this client has ${invOwner.projectCount(cust.name)} projects — they are not counted in any project. Tag the project on these invoices in Zoho Books.`);
+      }
     }
 
     // Debug log for each project — helps diagnose zero-data issues

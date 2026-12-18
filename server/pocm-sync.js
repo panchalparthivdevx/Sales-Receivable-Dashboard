@@ -878,6 +878,13 @@ async function syncVendorPayments(opts = {}) {
         needBill.set(a.bill_id, Math.min(needBill.get(a.bill_id) ?? 1, pri));
       }
     }
+    // Unpaid bills the bills cache does not hold → their projects for POCM → Reports → Outstanding Bills
+    for (const b of billList) {
+      if (!['open', 'overdue', 'partially_paid'].includes((b.status || '').toLowerCase()) || cachedBillIds.has(b.bill_id)) continue;
+      const have = store.bill_details[b.bill_id];
+      if (have && (have.error || have.lmt === (b.last_modified_time || ''))) continue;
+      if (!needBill.has(b.bill_id)) needBill.set(b.bill_id, 1);
+    }
     const queue = [...needBill.entries()].sort((a, b) => a[1] - b[1]).map(e => e[0]);
     let billDetailsFetched = 0;
     for (const billId of queue) {
@@ -892,6 +899,7 @@ async function syncVendorPayments(opts = {}) {
             project_name: (li.project_name || header || '').trim(),
             amount: parseFloat(li.item_total) || 0,
           })),
+          po_ids: (bill.purchaseorder_ids || []).map(String),   // project fallback when every line is untagged
         };
       } catch (err) {
         if (err.message?.startsWith('ZOHO_DAILY_LIMIT')) throw err;

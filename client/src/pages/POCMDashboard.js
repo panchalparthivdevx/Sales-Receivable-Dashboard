@@ -828,7 +828,7 @@ function MonthlyWorking({ projects, snapshots = [] }) {
 
   const LS_TTL = 24 * 60 * 60 * 1000; // 24h — sync happens at 11PM so no point expiring during the day
 
-  const lsKey = project ? `pocm_v5_${project.id}_fy${selectedFY}` : null;
+  const lsKey = project ? `pocm_v6_${project.id}_fy${selectedFY}` : null;
 
   // Read from localStorage — returns data if fresh, null if missing/expired
   const readLocalCache = useCallback(() => {
@@ -2250,6 +2250,108 @@ function ProjectPLReport({ projects }) {
   );
 }
 
+// How each report decides the project (shown under the filters)
+const REPORT_RULES = {
+  'vendor-payments':   'Project = the bills each payment settled (split in proportion to the bill lines). The part not yet adjusted against a bill follows the payment\'s PO Number, else its "Project Name-".',
+  'advance-payments':  'Payments with an amount not yet adjusted against any bill. Project = the payment\'s PO Number, else its "Project Name-".',
+  'outstanding-bills': 'Unpaid and part-paid bills. Project = the bill\'s line projects (balance split in proportion); a bill with untagged lines follows its purchase order.',
+  'draft-pos':         'Draft and pending-approval purchase orders. Project = the PO\'s "Project Name-".',
+  'approved-pos':      'Approved / issued purchase orders. Project = the PO\'s "Project Name-". Billed = bills raised against the PO.',
+  'client-invoices':   'Project = the invoice\'s project; an untagged invoice counts for a project only when the client has a single Zoho project. Receipts follow the invoices they settle.',
+  'draft-invoices':    'Draft invoices of any date. Project = the invoice\'s project; untagged → the client\'s project only when the client has a single Zoho project.',
+};
+const UNTAGGED_FILTER = '__untagged__';
+// Why a part has no project, in words
+const untaggedReason = (via) => (via === 'Bill' ? 'bill lines have no project'
+  : /^Advance/.test(via) ? 'no PO Number or Project Name-'
+  : via === 'PO not tagged' ? 'PO has no Project Name-'
+  : via === 'Invoice not tagged' ? 'invoice has no project'
+  : /several projects/.test(via) ? 'client has several projects'
+  : via);
+
+// Which Zoho project(s) a row belongs to, with the amount and how it was decided
+function ProjectSplits({ splits, pending, highlight }) {
+  const list = (splits || []).filter(s => Math.abs(s.amount) >= 0.5 || splits.length === 1);
+  const hl = (highlight || '').toLowerCase();
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      {list.map((s, i) => {
+        const isHl = hl && (hl === UNTAGGED_FILTER ? !s.project : (s.project || '').toLowerCase() === hl);
+        return (
+          <div key={i} style={{ fontSize: '0.72rem', whiteSpace: 'nowrap', color: s.project ? '#1C4942' : '#B45309', fontWeight: isHl ? 700 : 400 }}>
+            {s.project || 'Not tagged'}
+            {list.length > 1 && <span style={{ color: '#5D6C7B', fontWeight: 400 }}> · {fmtFull(s.amount)}</span>}
+            <span style={{ color: '#9BA8B0', fontSize: '0.64rem', fontWeight: 400 }}> ({s.project ? s.via : untaggedReason(s.via)})</span>
+          </div>
+        );
+      })}
+      {pending > 0 && (
+        <div style={{ fontSize: '0.7rem', color: '#B45309', whiteSpace: 'nowrap' }} title="This record is newer than the last sync; its details are being read from Zoho">
+          Project being read from Zoho · {fmtFull(pending)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function rptDownloadCsv(filename, columns, rows) {
+  const esc = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const csv = [columns.map(c => esc(c.label)).join(','), ...rows.map(r => columns.map(c => esc(c.csv(r))).join(','))].join('\n');
+  const url = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' }));
+  const a = document.createElement('a'); a.href = url; a.download = filename; a.click();
+  URL.revokeObjectURL(url);
+}
+const splitsText = (r) => [
+  ...(r.splits || []).map(s => `${s.project || 'Not tagged'}${r.splits.length > 1 ? ` ${Math.round(s.amount)}` : ''} (${s.via})`),
+  ...(r.pending > 0 ? [`Project being read from Zoho ${Math.round(r.pending)}`] : []),
+].join('; ');
+
+// One report table: columns [{ label, right, render, csv, total }], a total row, CSV export
+function RptTable({ title, columns, rows, exportName }) {
+  const hasTotals = columns.some(c => c.total);
+  return (
+    <div style={{ marginBottom: '1.5rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+        <div style={{ color: '#5D6C7B', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+          {title} <span style={{ color: '#9BA8B0', fontWeight: 400 }}>({rows.length})</span>
+        </div>
+        {rows.length > 0 && <button style={S.btnSm} onClick={() => rptDownloadCsv(exportName, columns, rows)}>Export CSV</button>}
+      </div>
+      {rows.length === 0 ? (
+        <div style={{ color: '#5D6C7B', padding: '1.5rem', textAlign: 'center', background: '#FFFFFF', border: '1px solid #DFE7E3', borderRadius: 8 }}>
+          Nothing found for the selected filters.
+        </div>
+      ) : (
+        <div style={{ overflowX: 'auto', background: '#FFFFFF', border: '1px solid #DFE7E3', borderRadius: 8 }}>
+          <table style={S.table}>
+            <thead><tr>{columns.map(c => <th key={c.label} style={c.right ? S.th : S.thLeft}>{c.label}</th>)}</tr></thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={r.id || i} style={{ background: i % 2 === 0 ? 'transparent' : 'rgba(0,18,20,0.025)', verticalAlign: 'top' }}>
+                  {columns.map(c => (
+                    <td key={c.label} style={{ ...(c.right ? S.td : S.tdLeft), color: c.color ? c.color(r) : '#18191B', fontSize: '0.75rem', ...(c.style || {}) }}>
+                      {c.render(r)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+              {hasTotals && (
+                <tr style={{ background: '#EAF4EF', borderTop: '2px solid #C5DDD8' }}>
+                  {columns.map((c, ci) => (
+                    <td key={c.label} style={{ ...(c.right ? S.td : S.tdLeft), fontWeight: 700, color: '#1C4942', fontSize: '0.75rem' }}>
+                      {ci === 0 ? 'Total' : c.total ? fmtFull(rows.reduce((s, r) => s + (c.total(r) || 0), 0)) : ''}
+                    </td>
+                  ))}
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ReportsTab({ projects, snapshots = [] }) {
   const [activeReport, setActiveReport] = useState('vendor-payments');
   const [selectedFY, setSelectedFY]     = useState(DEFAULT_FY);
@@ -2264,15 +2366,13 @@ function ReportsTab({ projects, snapshots = [] }) {
   const isPL = activeReport === 'project-pl';
   const selProject = projects.find(p => p.id === filterProject) || null;
   const isRevenueReport = activeReport === 'client-invoices' || activeReport === 'draft-invoices';
-
-  // Auto-fill client name ONLY for revenue reports; clear for expense reports
-  useEffect(() => {
-    if (isRevenueReport && selProject) setFilterClient(selProject.client || '');
-    else setFilterClient('');
-  }, [filterProject, activeReport]); // eslint-disable-line
+  // The Zoho project name the server filters on ('' = all projects)
+  const projectKey = filterProject === UNTAGGED_FILTER ? UNTAGGED_FILTER
+    : selProject ? (selProject.zohoProjectName || selProject.name || '').trim() : '';
+  const projectLabel = filterProject === UNTAGGED_FILTER ? 'Not tagged to any project' : selProject?.name || '';
 
   // Clear data when report or filters change
-  useEffect(() => { setData(null); setErr(''); }, [activeReport, selectedFY, filterProject, filterClient, filterMonth, filterQuarter]);
+  useEffect(() => { setData(null); setErr(''); }, [activeReport, selectedFY, filterProject, filterMonth, filterQuarter]);
 
   const monthOptions = useMemo(() => {
     const opts = [];
@@ -2285,447 +2385,116 @@ function ReportsTab({ projects, snapshots = [] }) {
     return opts;
   }, [selectedFY]);
 
-  async function fetchReport() {
+  async function fetchReport(refresh = false) {
     setLoading(true); setErr(''); setData(null);
     const [from, to] = getReportDateRange(selectedFY, filterQuarter, filterMonth);
     try {
-      let result;
-      if (activeReport === 'vendor-payments' || activeReport === 'advance-payments') {
-        result = await api.pocmRptVendorPayments(from, to);
-      } else if (activeReport === 'outstanding-bills') {
-        result = await api.pocmRptOutstandingBills(from, to);
-      } else if (activeReport === 'draft-pos') {
-        result = await api.pocmRptPurchaseOrders('draft', from, to);
-      } else if (activeReport === 'approved-pos') {
-        result = await api.pocmRptPurchaseOrders('open', from, to);
-      } else if (activeReport === 'client-invoices') {
-        result = await api.pocmRptClientInvoices(from, to);
-      } else if (activeReport === 'draft-invoices') {
-        result = await api.pocmRptDraftInvoices();
-      }
-      setData(result);
-    } catch(e) {
+      setData(await api.pocmRptRun(activeReport, from, to, projectKey, refresh));
+    } catch (e) {
       setErr(e.response?.data?.error || e.message || 'Failed to fetch report');
     } finally { setLoading(false); }
   }
 
-  // Client-side filter helpers
-  const matchesVendor = (row) => {
-    if (!filterClient) return true;
-    return (row.vendor_name || '').toLowerCase().includes(filterClient.toLowerCase());
+  // Vendor / client name box (optional, on top of the project)
+  const nameMatch = (name) => !filterClient || (name || '').toLowerCase().includes(filterClient.toLowerCase());
+  const projectOn = !!projectKey;
+
+  // ── Column sets ────────────────────────────────────────────────────────────
+  const C = {
+    date:     (label = 'Date', f = 'date') => ({ label, render: r => fmtDate(r[f]), csv: r => r[f] }),
+    text:     (label, f, style) => ({ label, render: r => r[f] || '—', csv: r => r[f], style }),
+    num:      (label, f, color, withTotal = true) => ({ label, right: true, render: r => r[f] == null ? '—' : fmtFull(r[f]), csv: r => (r[f] == null ? '' : Math.round(r[f] * 100) / 100), total: withTotal ? (r => r[f] || 0) : null, color }),
+    project:  () => ({ label: 'Project', render: r => <ProjectSplits splits={r.splits} pending={r.pending} highlight={projectKey} />, csv: splitsText }),
+    forProj:  (label = 'For This Project') => ({ label, right: true, render: r => fmtFull(r.projectAmount), csv: r => Math.round((r.projectAmount || 0) * 100) / 100, total: r => r.projectAmount || 0, color: () => '#1C4942', style: { fontWeight: 700 } }),
+    vendor:   () => ({ label: 'Vendor', render: r => r.vendor, csv: r => r.vendor, style: { maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' } }),
+    customer: () => ({ label: 'Customer', render: r => r.customer, csv: r => r.customer, style: { maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' } }),
+    status:   (f = 'status', label = 'Status') => ({ label, render: r => <span style={{ fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', color: /overdue/.test(r[f]) ? S.negative : /paid|billed/.test(r[f]) ? S.positive : '#1C4942' }}>{(r[f] || '—').replace(/_/g, ' ')}</span>, csv: r => r[f] }),
   };
-  const matchesCustomer = (row) => {
-    if (!filterClient) return true;
-    return (row.customer_name || '').toLowerCase().includes(filterClient.toLowerCase());
-  };
-  // For expense reports: match by project_name on the row (set by Zoho on bills/POs)
-  // For revenue reports: match customer_name against project's client name
-  const matchesProject = (row) => {
-    if (!selProject) return true;
-    const projectName = (selProject.zohoProjectName || selProject.name || '').toLowerCase();
-    if (isRevenueReport) {
-      const clientKey = (selProject.client || '').substring(0, 20).toLowerCase();
-      return !clientKey || (row.customer_name || '').toLowerCase().includes(clientKey);
-    }
-    // Expense: match by project_name field if present; if not present show row (vendor payments have no project_name)
-    const rowProject = (row.project_name || '').toLowerCase();
-    return !rowProject || rowProject.includes(projectName);
-  };
+  const withProject = (cols, label) => (projectOn ? [...cols, C.forProj(label)] : cols);
 
-  // ── Render helpers ────────────────────────────────────────────────────────
-  const TH = (label, right) => <th style={right ? S.th : S.thLeft}>{label}</th>;
+  function renderBody() {
+    if (!data) return null;
+    const rows = (data.rows || []).filter(r => nameMatch(r.vendor ?? r.customer));
+    const base = `${activeReport}-${data.fromDate || 'all'}-${data.toDate || ''}${projectLabel ? '-' + projectLabel : ''}`.replace(/[^\w.-]+/g, '_');
 
-  function renderVendorPayments() {
-    const isAdv = activeReport === 'advance-payments';
-
-    if (!isAdv) {
-      // Payment Report — prefer direct vendor payments; fall back to all bills if none
-      const rawPayments = (data?.payments || []).filter(matchesVendor).filter(matchesProject);
-      const rawBills    = (data?.bills    || []).filter(matchesVendor).filter(matchesProject);
-      const useBills    = rawPayments.length === 0;
-
-      if (!rawPayments.length && !rawBills.length) return (
-        <div style={{ color:'#5D6C7B', padding:'2rem', textAlign:'center' }}>
-          No payments found for the selected filters.
-          <div style={{ marginTop:8, fontSize:'0.75rem' }}>No vendor payment records in Zoho Books for this period.</div>
-        </div>
+    switch (activeReport) {
+      case 'vendor-payments': return (
+        <RptTable title="Vendor Payments" rows={rows} exportName={`${base}.csv`} columns={withProject([
+          C.date(), C.text('Payment #', 'number', { color: '#1C4942' }), C.vendor(),
+          { label: 'Bills Paid', render: r => <span style={{ color: '#5D6C7B', whiteSpace: 'normal', display: 'inline-block', maxWidth: 200 }}>{r.bills || '—'}</span>, csv: r => r.bills },
+          C.project(), C.text('Mode', 'mode', { color: '#5D6C7B' }),
+          C.num('Amount Paid', 'amount'),
+          ...(rows.some(r => r.refunded > 0) ? [C.num('Refunded by Vendor', 'refunded', r => (r.refunded > 0 ? '#B45309' : '#9BA8B0'))] : []),
+          C.num('Not Yet Adjusted', 'unused', r => (r.unused > 0 ? '#B45309' : '#9BA8B0')),
+        ])} />
       );
-
-      if (!useBills) {
-        // ── Direct vendor payment records ─────────────────────────────
-        const total = rawPayments.reduce((s,p) => s + (parseFloat(p.amount)||0), 0);
+      case 'advance-payments': return (
+        <RptTable title="Advance Payments (not yet adjusted against a bill)" rows={rows} exportName={`${base}.csv`} columns={withProject([
+          C.date(), C.text('Payment #', 'number', { color: '#1C4942' }), C.vendor(), C.text('PO Number', 'po_number'),
+          C.project(), C.text('Mode', 'mode', { color: '#5D6C7B' }),
+          C.num('Amount Paid', 'amount'), C.num('Adjusted Against Bills', 'applied', () => '#5D6C7B'),
+          C.num('Unadjusted Balance', 'unused', () => '#B45309'),
+        ], 'Unadjusted — This Project')} />
+      );
+      case 'outstanding-bills': return (
+        <RptTable title="Outstanding Bills" rows={rows} exportName={`${base}.csv`} columns={withProject([
+          C.date('Bill Date'), C.date('Due Date', 'due_date'), C.text('Bill #', 'number', { color: '#1C4942' }), C.vendor(),
+          C.project(), C.status(),
+          C.num('Total', 'total'), C.num('Paid', 'paid', () => S.positive), C.num('Balance Due', 'balance', () => S.negative),
+          { label: 'Days Overdue', right: true, render: r => (r.days_overdue > 0 ? `${r.days_overdue}d` : '—'), csv: r => r.days_overdue,
+            color: r => (r.days_overdue > 30 ? S.negative : r.days_overdue > 0 ? '#B45309' : '#9BA8B0') },
+        ], 'Balance — This Project')} />
+      );
+      case 'draft-pos': return (
+        <RptTable title="Draft / Pending-Approval Purchase Orders" rows={rows} exportName={`${base}.csv`} columns={[
+          C.date('PO Date'), C.text('PO #', 'number', { color: '#1C4942' }), C.vendor(), C.project(),
+          C.text('Category', 'category', { color: '#5D6C7B' }), C.status(),
+          { label: 'Days in Draft', right: true, render: r => `${r.days}d`, csv: r => r.days, color: r => (r.days > 30 ? S.negative : '#B45309') },
+          C.num('PO Total', 'total'),
+        ]} />
+      );
+      case 'approved-pos': return (
+        <RptTable title="Approved / Issued Purchase Orders" rows={rows} exportName={`${base}.csv`} columns={[
+          C.date('PO Date'), C.text('PO #', 'number', { color: '#1C4942' }), C.vendor(), C.project(),
+          C.status(), C.status('billed_status', 'Billed Status'),
+          C.num('PO Total', 'total'), C.num('Billed', 'billed', () => S.positive), C.num('Pending to Bill', 'to_bill', r => (r.to_bill > 0 ? '#B45309' : '#9BA8B0')),
+        ]} />
+      );
+      case 'client-invoices': {
+        const pays = (data.payments || []).filter(r => nameMatch(r.customer));
         return (
-          <div style={{ overflowX:'auto' }}>
-            <table style={S.table}>
-              <thead><tr>
-                {TH('Date')}{TH('Payment #')}{TH('Vendor')}{TH('Project')}
-                {TH('Bill #')}{TH('Mode')}{TH('Amount Paid',true)}{TH('Unused',true)}
-              </tr></thead>
-              <tbody>
-                {rawPayments.map((p,i) => (
-                  <tr key={p.payment_id||i} style={{ background:i%2===0?'transparent':'rgba(0,18,20,0.025)' }}>
-                    <td style={{ ...S.tdLeft, fontSize:'0.75rem' }}>{fmtDate(p.date)}</td>
-                    <td style={{ ...S.tdLeft, color:'#1C4942', fontSize:'0.75rem' }}>{p.payment_number||'—'}</td>
-                    <td style={{ ...S.tdLeft, maxWidth:200, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{p.vendor_name}</td>
-                    <td style={{ ...S.tdLeft, color:'#a78bfa', fontSize:'0.72rem', maxWidth:160, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{p.project_name||'—'}</td>
-                    <td style={{ ...S.tdLeft, color:'#5D6C7B', fontSize:'0.72rem' }}>{(p.bills||[]).map(b=>b.bill_number).join(', ')||'—'}</td>
-                    <td style={{ ...S.tdLeft, color:'#5D6C7B', fontSize:'0.75rem' }}>{p.payment_mode||'—'}</td>
-                    <td style={{ ...S.td, color:'#22c55e', fontWeight:600 }}>{fmtFull(parseFloat(p.amount)||0)}</td>
-                    <td style={{ ...S.td, color:(parseFloat(p.unused_amount)||0)>0?'#fbbf24':'#5D6C7B' }}>{fmtFull(parseFloat(p.unused_amount)||0)}</td>
-                  </tr>
-                ))}
-                <tr style={{ background:'rgba(34,197,94,0.06)', borderTop:'2px solid #14532d' }}>
-                  <td colSpan={6} style={{ ...S.tdLeft, fontWeight:700, color:'#22c55e', fontSize:'0.72rem', textTransform:'uppercase' }}>Total Paid</td>
-                  <td style={{ ...S.td, color:'#22c55e', fontWeight:700 }}>{fmtFull(total)}</td>
-                  <td />
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <>
+            <RptTable title="Invoices" rows={rows} exportName={`${base}-invoices.csv`} columns={[
+              C.date('Invoice Date'), C.text('Invoice #', 'number', { color: '#1C4942' }), C.customer(), C.project(), C.status(),
+              C.num('Total', 'total'), C.num('Received', 'received', () => S.positive), C.num('Outstanding', 'balance', r => (r.balance > 0 ? S.negative : S.positive)),
+            ]} />
+            <RptTable title="Customer Payments Received" rows={pays} exportName={`${base}-receipts.csv`} columns={withProject([
+              C.date('Payment Date'), C.text('Payment #', 'number', { color: '#1C4942' }), C.customer(),
+              { label: 'Invoices', render: r => <span style={{ color: '#5D6C7B', whiteSpace: 'normal', display: 'inline-block', maxWidth: 200 }}>{r.invoices || '—'}</span>, csv: r => r.invoices },
+              C.project(), C.text('Mode', 'mode', { color: '#5D6C7B' }),
+              C.num('Amount', 'amount'), C.num('TDS by Client', 'tds', () => '#5D6C7B'),
+              C.num('Applied to Invoices', 'applied', () => S.positive), C.num('Unused / Advance', 'unused', r => (r.unused > 0 ? '#B45309' : '#9BA8B0')),
+            ])} />
+          </>
         );
       }
-
-      // ── Bill payment tracker fallback ──────────────────────────────
-      const totBilled = rawBills.reduce((s,b) => s + (b.total||0), 0);
-      const totPaid   = rawBills.reduce((s,b) => s + (b.payment_made||0), 0);
-      const totBal    = rawBills.reduce((s,b) => s + (b.balance||0), 0);
-      const sColor = { paid:'#22c55e', partial:'#fbbf24', open:'#1C4942', overdue:'#f87171' };
-      return (
-        <div>
-          <div style={{ fontSize:'0.72rem', color:'#5D6C7B', marginBottom:'0.5rem' }}>No direct vendor payment records — showing bill payment status.</div>
-          <div style={{ display:'flex', gap:'1rem', marginBottom:'0.75rem', flexWrap:'wrap' }}>
-            {[['Total Billed',totBilled,'#c7d2fe','rgba(99,102,241,0.08)','rgba(99,102,241,0.2)'],
-              ['Amount Paid', totPaid,  '#86efac','rgba(34,197,94,0.08)', 'rgba(34,197,94,0.2)'],
-              ['Outstanding', totBal,   '#fca5a5','rgba(239,68,68,0.08)', 'rgba(239,68,68,0.2)']
-            ].map(([label,val,fg,bg,br]) => (
-              <div key={label} style={{ background:bg, border:`1px solid ${br}`, borderRadius:6, padding:'0.5rem 1rem', minWidth:140 }}>
-                <div style={{ fontSize:'0.68rem', color:'#9BA8B0', textTransform:'uppercase', marginBottom:2 }}>{label}</div>
-                <div style={{ fontSize:'1rem', fontWeight:700, color:fg }}>{fmtFull(val)}</div>
-              </div>
-            ))}
-          </div>
-          <div style={{ overflowX:'auto' }}>
-            <table style={S.table}>
-              <thead><tr>
-                {TH('Bill Date')}{TH('Bill #')}{TH('Vendor')}{TH('Project')}
-                {TH('Status')}{TH('Bill Total',true)}{TH('Paid',true)}{TH('Balance',true)}
-              </tr></thead>
-              <tbody>
-                {rawBills.map((b,i) => {
-                  const sc = sColor[(b.status||'').toLowerCase()] || '#9BA8B0';
-                  return (
-                    <tr key={b.bill_id||i} style={{ background:i%2===0?'transparent':'rgba(0,18,20,0.025)' }}>
-                      <td style={{ ...S.tdLeft, fontSize:'0.75rem' }}>{fmtDate(b.date)}</td>
-                      <td style={{ ...S.tdLeft, color:'#1C4942', fontSize:'0.75rem' }}>{b.bill_number||'—'}</td>
-                      <td style={{ ...S.tdLeft, maxWidth:200, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{b.vendor_name}</td>
-                      <td style={{ ...S.tdLeft, color:'#a78bfa', fontSize:'0.72rem', maxWidth:160, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{b.project_name||'—'}</td>
-                      <td style={{ ...S.tdLeft }}><span style={{ color:sc, fontSize:'0.7rem', fontWeight:700, textTransform:'uppercase' }}>{b.status}</span></td>
-                      <td style={{ ...S.td }}>{fmtFull(b.total)}</td>
-                      <td style={{ ...S.td, color:'#22c55e', fontWeight:600 }}>{fmtFull(b.payment_made)}</td>
-                      <td style={{ ...S.td, color:b.balance>0?'#f87171':'#22c55e', fontWeight:600 }}>{fmtFull(b.balance)}</td>
-                    </tr>
-                  );
-                })}
-                <tr style={{ background:'rgba(99,102,241,0.06)', borderTop:'2px solid #312e81' }}>
-                  <td colSpan={5} style={{ ...S.tdLeft, fontWeight:700, color:'#c7d2fe', fontSize:'0.72rem', textTransform:'uppercase' }}>Total</td>
-                  <td style={{ ...S.td, color:'#18191B', fontWeight:700 }}>{fmtFull(totBilled)}</td>
-                  <td style={{ ...S.td, color:'#22c55e', fontWeight:700 }}>{fmtFull(totPaid)}</td>
-                  <td style={{ ...S.td, color:'#f87171', fontWeight:700 }}>{fmtFull(totBal)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
+      case 'draft-invoices': return (
+        <RptTable title="Draft Invoices" rows={rows} exportName={`${base}.csv`} columns={[
+          C.date('Invoice Date'), C.text('Invoice #', 'number', { color: '#1C4942' }), C.customer(), C.project(),
+          C.num('Amount', 'total'),
+          { label: 'Days in Draft', right: true, render: r => `${r.days}d`, csv: r => r.days, color: r => (r.days > 30 ? S.negative : r.days > 7 ? '#B45309' : '#5D6C7B') },
+        ]} />
       );
+      default: return null;
     }
-
-    // Advance Payment Report — direct vendor payments with remaining balance
-    const payments = (data?.payments || []).filter(p => {
-      const apBills = p.bills || [];
-      return apBills.length === 0 || (parseFloat(p.remaining_amount) || 0) > 0;
-    }).filter(matchesVendor).filter(matchesProject);
-    if (!payments.length) return (
-      <div style={{ color:'#5D6C7B', padding:'2rem', textAlign:'center' }}>
-        No advance payments found for the selected filters.
-      </div>
-    );
-    const total = payments.reduce((s,p) => s + (parseFloat(p.amount)||0), 0);
-    return (
-      <div style={{ overflowX:'auto' }}>
-        <table style={S.table}>
-          <thead><tr>
-            {TH('Date')}{TH('Payment #')}{TH('Vendor')}{TH('Project')}
-            {TH('Mode')}{TH('Amount Paid',true)}{TH('Outstanding Balance',true)}
-          </tr></thead>
-          <tbody>
-            {payments.map((p,i) => (
-              <tr key={p.payment_id||i} style={{ background:i%2===0?'transparent':'rgba(0,18,20,0.025)' }}>
-                <td style={{ ...S.tdLeft, fontSize:'0.75rem' }}>{fmtDate(p.date)}</td>
-                <td style={{ ...S.tdLeft, color:'#1C4942', fontSize:'0.75rem' }}>{p.payment_number||'—'}</td>
-                <td style={{ ...S.tdLeft, maxWidth:200, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{p.vendor_name}</td>
-                <td style={{ ...S.tdLeft, color:'#a78bfa', fontSize:'0.72rem', maxWidth:160, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{p.project_name||'—'}</td>
-                <td style={{ ...S.tdLeft, color:'#5D6C7B', fontSize:'0.75rem' }}>{p.payment_mode||'—'}</td>
-                <td style={{ ...S.td, color:'#22c55e', fontWeight:600 }}>{fmtFull(parseFloat(p.amount)||0)}</td>
-                <td style={{ ...S.td, color:'#fbbf24', fontWeight:600 }}>{fmtFull(parseFloat(p.remaining_amount)||0)}</td>
-              </tr>
-            ))}
-            <tr style={{ background:'rgba(34,197,94,0.06)', borderTop:'2px solid #14532d' }}>
-              <td colSpan={6} style={{ ...S.tdLeft, fontWeight:700, color:'#22c55e', fontSize:'0.72rem', textTransform:'uppercase' }}>Total Advance Paid</td>
-              <td style={{ ...S.td, color:'#22c55e', fontWeight:700 }}>{fmtFull(total)}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    );
-  }
-
-  function renderOutstandingBills() {
-    const bills = (data?.bills || []).filter(matchesVendor).filter(matchesProject);
-    if (!bills.length) return <div style={{ color:'#5D6C7B', padding:'2rem', textAlign:'center' }}>No outstanding bills found.</div>;
-    const totBal = bills.reduce((s,b) => s + (parseFloat(b.balance)||0), 0);
-    const totAmt = bills.reduce((s,b) => s + (parseFloat(b.total)||0), 0);
-    return (
-      <div style={{ overflowX:'auto' }}>
-        <table style={S.table}>
-          <thead><tr>
-            {TH('Bill Date')}{TH('Due Date')}{TH('Bill #')}{TH('Vendor')}{TH('Project')}
-            {TH('Status')}{TH('Total', true)}{TH('Paid', true)}{TH('Balance Due', true)}{TH('Days Overdue', true)}
-          </tr></thead>
-          <tbody>
-            {bills.map((b, i) => {
-              const balance = parseFloat(b.balance) || 0;
-              const paid    = (parseFloat(b.total)||0) - balance;
-              const overdue = b.daysOutstanding || 0;
-              return (
-                <tr key={b.bill_id||i} style={{ background: i%2===0?'transparent':'rgba(0,18,20,0.025)' }}>
-                  <td style={{ ...S.tdLeft, fontSize:'0.75rem' }}>{fmtDate(b.date)}</td>
-                  <td style={{ ...S.tdLeft, fontSize:'0.75rem', color: overdue>0?'#ef4444':'#5D6C7B' }}>{fmtDate(b.due_date)}</td>
-                  <td style={{ ...S.tdLeft, color:'#1C4942', fontSize:'0.75rem' }}>{b.bill_number}</td>
-                  <td style={{ ...S.tdLeft, maxWidth:180, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{b.vendor_name}</td>
-                  <td style={{ ...S.tdLeft, color:'#a78bfa', fontSize:'0.72rem' }}>{b.project_name || '—'}</td>
-                  <td style={{ ...S.tdLeft }}>
-                    <span style={{ padding:'1px 6px', borderRadius:4, fontSize:'0.68rem', fontWeight:600,
-                      background: b.status==='partial'?'rgba(251,191,36,0.12)':'rgba(239,68,68,0.12)',
-                      color: b.status==='partial'?'#fbbf24':'#ef4444' }}>{b.status}</span>
-                  </td>
-                  <td style={S.td}>{fmtFull(parseFloat(b.total)||0)}</td>
-                  <td style={{ ...S.td, color:'#22c55e' }}>{fmtFull(paid)}</td>
-                  <td style={{ ...S.td, color:'#ef4444', fontWeight:700 }}>{fmtFull(balance)}</td>
-                  <td style={{ ...S.td, color: overdue>30?'#ef4444':overdue>0?'#f97316':'#22c55e', fontWeight:600 }}>
-                    {overdue > 0 ? `${overdue}d` : '—'}
-                  </td>
-                </tr>
-              );
-            })}
-            <tr style={{ background:'rgba(239,68,68,0.06)', borderTop:'2px solid #7f1d1d' }}>
-              <td colSpan={6} style={{ ...S.tdLeft, fontWeight:700, color:'#ef4444', fontSize:'0.72rem', textTransform:'uppercase' }}>Total</td>
-              <td style={{ ...S.td, color:'#18191B', fontWeight:700 }}>{fmtFull(totAmt)}</td>
-              <td style={{ ...S.td, color:'#22c55e', fontWeight:700 }}>{fmtFull(totAmt - totBal)}</td>
-              <td style={{ ...S.td, color:'#ef4444', fontWeight:700 }}>{fmtFull(totBal)}</td>
-              <td />
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    );
-  }
-
-  function renderPurchaseOrders() {
-    const isDraft = activeReport === 'draft-pos';
-    const pos = (data?.purchaseOrders || []).filter(po => {
-      if (!matchesProject(po)) return false;
-      if (filterClient) return (po.vendor_name||'').toLowerCase().includes(filterClient.toLowerCase());
-      return true;
-    });
-    if (!pos.length) return <div style={{ color:'#5D6C7B', padding:'2rem', textAlign:'center' }}>No purchase orders found.</div>;
-    const totAmt = pos.reduce((s,p) => s + (parseFloat(p.total)||0), 0);
-    const totPending = pos.reduce((s,p) => s + (parseFloat(p.balance)||parseFloat(p.total)||0), 0);
-    return (
-      <div style={{ overflowX:'auto' }}>
-        <table style={S.table}>
-          <thead><tr>
-            {TH('PO Date')}{TH('PO #')}{TH('Vendor')}{TH('Project')}
-            {isDraft ? TH('Days in Draft', true) : TH('Billed Status')}
-            {TH('PO Total', true)}
-            {!isDraft && TH('Billed Amount', true)}
-            {!isDraft && TH('Pending to Bill', true)}
-          </tr></thead>
-          <tbody>
-            {pos.map((po, i) => {
-              const total    = parseFloat(po.total) || 0;
-              const balance  = parseFloat(po.balance) || total;
-              const billed   = total - balance;
-              const billedSt = po.billed_status || po.status;
-              return (
-                <tr key={po.purchaseorder_id||i} style={{ background: i%2===0?'transparent':'rgba(0,18,20,0.025)' }}>
-                  <td style={{ ...S.tdLeft, fontSize:'0.75rem' }}>{fmtDate(po.date)}</td>
-                  <td style={{ ...S.tdLeft, color:'#1C4942', fontSize:'0.75rem' }}>{po.purchaseorder_number}</td>
-                  <td style={{ ...S.tdLeft, maxWidth:180, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{po.vendor_name}</td>
-                  <td style={{ ...S.tdLeft, color:'#a78bfa', fontSize:'0.72rem' }}>{po.project_name || po.reference_number || '—'}</td>
-                  {isDraft
-                    ? <td style={{ ...S.td, color: (po.daysInStatus||0)>30?'#ef4444':'#fbbf24', fontWeight:600 }}>{po.daysInStatus||0}d</td>
-                    : <td style={{ ...S.tdLeft }}>
-                        <span style={{ padding:'1px 6px', borderRadius:4, fontSize:'0.68rem', fontWeight:600,
-                          background: billedSt==='fully_billed'?'rgba(34,197,94,0.12)':billedSt==='partial'||billedSt==='partially_billed'?'rgba(251,191,36,0.12)':'#EAF4EF',
-                          color: billedSt==='fully_billed'?'#22c55e':billedSt==='partial'||billedSt==='partially_billed'?'#fbbf24':'#1C4942' }}>
-                          {billedSt || 'pending'}
-                        </span>
-                      </td>
-                  }
-                  <td style={{ ...S.td, fontWeight:600 }}>{fmtFull(total)}</td>
-                  {!isDraft && <td style={{ ...S.td, color:'#22c55e' }}>{fmtFull(billed)}</td>}
-                  {!isDraft && <td style={{ ...S.td, color: balance>0?'#f97316':'#22c55e', fontWeight:700 }}>{fmtFull(balance)}</td>}
-                </tr>
-              );
-            })}
-            <tr style={{ background:'rgba(99,102,241,0.08)', borderTop:'2px solid #4338ca' }}>
-              <td colSpan={isDraft?4:4} style={{ ...S.tdLeft, fontWeight:700, color:'#818cf8', fontSize:'0.72rem', textTransform:'uppercase' }}>Total</td>
-              <td style={S.td}>—</td>
-              <td style={{ ...S.td, color:'#18191B', fontWeight:700 }}>{fmtFull(totAmt)}</td>
-              {!isDraft && <td style={{ ...S.td, color:'#22c55e', fontWeight:700 }}>{fmtFull(totAmt - totPending)}</td>}
-              {!isDraft && <td style={{ ...S.td, color:'#f97316', fontWeight:700 }}>{fmtFull(totPending)}</td>}
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    );
-  }
-
-  function renderClientInvoices() {
-    const invoices  = (data?.invoices  || []).filter(matchesCustomer).filter(matchesProject);
-    const payments  = (data?.payments  || []).filter(matchesCustomer).filter(matchesProject);
-    const totInv    = invoices.reduce((s,i)  => s + (parseFloat(i.total)||0), 0);
-    const totBal    = invoices.reduce((s,i)  => s + (parseFloat(i.balance)||0), 0);
-    const totPaid   = invoices.reduce((s,i)  => s + ((parseFloat(i.total)||0) - (parseFloat(i.balance)||0)), 0);
-    const totPay    = payments.reduce((s,p)  => s + (parseFloat(p.amount)||0), 0);
-    const totUnused = payments.reduce((s,p)  => s + (parseFloat(p.unused_amount)||0), 0);
-    if (!invoices.length && !payments.length) return <div style={{ color:'#5D6C7B', padding:'2rem', textAlign:'center' }}>No invoices / payments found.</div>;
-    return (
-      <div>
-        {invoices.length > 0 && (
-          <>
-            <div style={{ color:'#5D6C7B', fontSize:'0.75rem', fontWeight:700, textTransform:'uppercase', letterSpacing:'0.05em', marginBottom:'0.5rem' }}>Invoices</div>
-            <div style={{ overflowX:'auto', marginBottom:'1.5rem' }}>
-              <table style={S.table}>
-                <thead><tr>
-                  {TH('Invoice Date')}{TH('Invoice #')}{TH('Customer')}{TH('Status')}
-                  {TH('Total', true)}{TH('Amount Received', true)}{TH('Outstanding', true)}
-                </tr></thead>
-                <tbody>
-                  {invoices.map((inv, i) => {
-                    const balance = parseFloat(inv.balance) || 0;
-                    const received = (parseFloat(inv.total)||0) - balance;
-                    return (
-                      <tr key={inv.invoice_id||i} style={{ background: i%2===0?'transparent':'rgba(0,18,20,0.025)' }}>
-                        <td style={{ ...S.tdLeft, fontSize:'0.75rem' }}>{fmtDate(inv.date)}</td>
-                        <td style={{ ...S.tdLeft, color:'#fbbf24', fontSize:'0.75rem' }}>{inv.invoice_number}</td>
-                        <td style={{ ...S.tdLeft, maxWidth:200, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{inv.customer_name}</td>
-                        <td style={{ ...S.tdLeft }}>
-                          <span style={{ padding:'1px 6px', borderRadius:4, fontSize:'0.68rem', fontWeight:600,
-                            background: inv.status==='paid'?'rgba(34,197,94,0.12)':inv.status==='partial'?'rgba(251,191,36,0.12)':inv.status==='overdue'?'rgba(239,68,68,0.12)':'#EAF4EF',
-                            color: inv.status==='paid'?'#22c55e':inv.status==='partial'?'#fbbf24':inv.status==='overdue'?'#ef4444':'#1C4942' }}>
-                            {inv.status}
-                          </span>
-                        </td>
-                        <td style={S.td}>{fmtFull(parseFloat(inv.total)||0)}</td>
-                        <td style={{ ...S.td, color:'#22c55e' }}>{fmtFull(received)}</td>
-                        <td style={{ ...S.td, color: balance>0?'#ef4444':'#22c55e', fontWeight:700 }}>{fmtFull(balance)}</td>
-                      </tr>
-                    );
-                  })}
-                  <tr style={{ background:'rgba(251,191,36,0.06)', borderTop:'2px solid #78350f' }}>
-                    <td colSpan={4} style={{ ...S.tdLeft, fontWeight:700, color:'#fbbf24', fontSize:'0.72rem', textTransform:'uppercase' }}>Total</td>
-                    <td style={{ ...S.td, color:'#18191B', fontWeight:700 }}>{fmtFull(totInv)}</td>
-                    <td style={{ ...S.td, color:'#22c55e', fontWeight:700 }}>{fmtFull(totPaid)}</td>
-                    <td style={{ ...S.td, color: totBal>0?'#ef4444':'#22c55e', fontWeight:700 }}>{fmtFull(totBal)}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-        {payments.length > 0 && (
-          <>
-            <div style={{ color:'#5D6C7B', fontSize:'0.75rem', fontWeight:700, textTransform:'uppercase', letterSpacing:'0.05em', marginBottom:'0.5rem' }}>Customer Payments Received</div>
-            <div style={{ overflowX:'auto' }}>
-              <table style={S.table}>
-                <thead><tr>
-                  {TH('Payment Date')}{TH('Payment #')}{TH('Customer')}{TH('Mode')}
-                  {TH('Amount', true)}{TH('Applied to Invoices', true)}{TH('Unused / Advance', true)}
-                </tr></thead>
-                <tbody>
-                  {payments.map((p, i) => {
-                    const unused = parseFloat(p.unused_amount) || 0;
-                    const applied = (parseFloat(p.amount)||0) - unused;
-                    return (
-                      <tr key={p.payment_id||i} style={{ background: i%2===0?'transparent':'rgba(0,18,20,0.025)' }}>
-                        <td style={{ ...S.tdLeft, fontSize:'0.75rem' }}>{fmtDate(p.date)}</td>
-                        <td style={{ ...S.tdLeft, color:'#22c55e', fontSize:'0.75rem' }}>{p.payment_number}</td>
-                        <td style={{ ...S.tdLeft, maxWidth:200, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{p.customer_name}</td>
-                        <td style={{ ...S.tdLeft, color:'#5D6C7B', fontSize:'0.75rem' }}>{p.payment_mode || '—'}</td>
-                        <td style={{ ...S.td, fontWeight:600 }}>{fmtFull(parseFloat(p.amount)||0)}</td>
-                        <td style={{ ...S.td, color:'#34d399' }}>{fmtFull(applied)}</td>
-                        <td style={{ ...S.td, color: unused>0?'#fbbf24':'#5D6C7B', fontWeight: unused>0?700:400 }}>{fmtFull(unused)}</td>
-                      </tr>
-                    );
-                  })}
-                  <tr style={{ background:'rgba(34,197,94,0.06)', borderTop:'2px solid #14532d' }}>
-                    <td colSpan={4} style={{ ...S.tdLeft, fontWeight:700, color:'#22c55e', fontSize:'0.72rem', textTransform:'uppercase' }}>Total</td>
-                    <td style={{ ...S.td, color:'#18191B', fontWeight:700 }}>{fmtFull(totPay)}</td>
-                    <td style={{ ...S.td, color:'#34d399', fontWeight:700 }}>{fmtFull(totPay - totUnused)}</td>
-                    <td style={{ ...S.td, color: totUnused>0?'#fbbf24':'#5D6C7B', fontWeight:700 }}>{fmtFull(totUnused)}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-      </div>
-    );
-  }
-
-  function renderDraftInvoices() {
-    const invoices = (data?.invoices || []).filter(matchesCustomer).filter(matchesProject);
-    if (!invoices.length) return <div style={{ color:'#5D6C7B', padding:'2rem', textAlign:'center' }}>No draft invoices found.</div>;
-    return (
-      <div style={{ overflowX:'auto' }}>
-        <table style={S.table}>
-          <thead><tr>
-            {TH('Invoice Date')}{TH('Invoice #')}{TH('Customer')}{TH('Project')}
-            {TH('Amount', true)}{TH('Days in Draft', true)}
-          </tr></thead>
-          <tbody>
-            {invoices.map((inv, i) => {
-              const days = inv.daysInDraft || 0;
-              return (
-                <tr key={inv.invoice_id||i} style={{ background: i%2===0?'transparent':'rgba(0,18,20,0.025)' }}>
-                  <td style={{ ...S.tdLeft, fontSize:'0.75rem' }}>{fmtDate(inv.date)}</td>
-                  <td style={{ ...S.tdLeft, color:'#fbbf24', fontSize:'0.75rem' }}>{inv.invoice_number || '—'}</td>
-                  <td style={{ ...S.tdLeft, maxWidth:200, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{inv.customer_name}</td>
-                  <td style={{ ...S.tdLeft, color:'#a78bfa', fontSize:'0.72rem' }}>{inv.project_name || '—'}</td>
-                  <td style={S.td}>{fmtFull(parseFloat(inv.total)||0)}</td>
-                  <td style={{ ...S.td, color: days>30?'#ef4444':days>7?'#f97316':'#fbbf24', fontWeight:700 }}>{days}d</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    );
-  }
-
-  function renderReport() {
-    if (!data) return null;
-    if (activeReport === 'vendor-payments' || activeReport === 'advance-payments') return renderVendorPayments();
-    if (activeReport === 'outstanding-bills')  return renderOutstandingBills();
-    if (activeReport === 'draft-pos' || activeReport === 'approved-pos') return renderPurchaseOrders();
-    if (activeReport === 'client-invoices')    return renderClientInvoices();
-    if (activeReport === 'draft-invoices')     return renderDraftInvoices();
-    return null;
   }
 
   const [from, to] = getReportDateRange(selectedFY, filterQuarter, filterMonth);
   const curInfo = REPORT_LIST.find(r => r.id === activeReport);
+  // Rows on screen whose details are still being read from Zoho
+  const stillReading = data ? [...(data.rows || []), ...(data.payments || [])]
+    .filter(r => r.pending > 0 || (activeReport === 'approved-pos' && r.billed == null)).length : 0;
+  const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
 
   return (
     <div>
@@ -2746,19 +2515,20 @@ function ReportsTab({ projects, snapshots = [] }) {
 
       {isPL ? <ProjectPLReport projects={projects} /> : (<>
       {/* Filters */}
-      <div style={{ background:'#FFFFFF', border:'1px solid #DFE7E3', borderRadius:10, padding:'1rem', marginBottom:'1.25rem', display:'flex', gap:'0.75rem', flexWrap:'wrap', alignItems:'flex-end' }}>
+      <div style={{ background:'#FFFFFF', border:'1px solid #DFE7E3', borderRadius:10, padding:'1rem', marginBottom:'0.6rem', display:'flex', gap:'0.75rem', flexWrap:'wrap', alignItems:'flex-end' }}>
         <div style={{ minWidth:130 }}>
           <label style={S.label}>Financial Year</label>
           <select style={{ ...S.select, background:'#F9F9F9', border:'1px solid #DFE7E3', color:'#1C4942', fontWeight:700 }}
-            value={selectedFY} onChange={e => setSelectedFY(parseInt(e.target.value))}>
+            value={selectedFY} onChange={e => setSelectedFY(parseInt(e.target.value))} disabled={activeReport === 'draft-invoices'}>
             {FY_OPTIONS.map(o => <option key={o.value} value={o.value}>FY {o.label}</option>)}
           </select>
         </div>
-        <div style={{ minWidth:180 }}>
+        <div style={{ minWidth:200 }}>
           <label style={S.label}>Project Name</label>
           <select style={S.select} value={filterProject} onChange={e => setFilterProject(e.target.value)}>
             <option value="">— All Projects —</option>
             {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            <option value={UNTAGGED_FILTER}>— Not tagged to any project —</option>
           </select>
         </div>
         <div style={{ minWidth:180 }}>
@@ -2768,40 +2538,54 @@ function ReportsTab({ projects, snapshots = [] }) {
         </div>
         <div style={{ minWidth:130 }}>
           <label style={S.label}>Quarter</label>
-          <select style={S.select} value={filterQuarter} onChange={e => { setFilterQuarter(e.target.value); setFilterMonth(''); }}>
+          <select style={S.select} value={filterQuarter} disabled={activeReport === 'draft-invoices'}
+            onChange={e => { setFilterQuarter(e.target.value); setFilterMonth(''); }}>
             <option value="">— Full Year —</option>
             {[1,2,3,4].map(q => <option key={q} value={q}>{QUARTER_LABELS[q]}</option>)}
           </select>
         </div>
         <div style={{ minWidth:140 }}>
           <label style={S.label}>Month</label>
-          <select style={S.select} value={filterMonth} onChange={e => { setFilterMonth(e.target.value); setFilterQuarter(''); }}>
+          <select style={S.select} value={filterMonth} disabled={activeReport === 'draft-invoices'}
+            onChange={e => { setFilterMonth(e.target.value); setFilterQuarter(''); }}>
             <option value="">— All Months —</option>
             {monthOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
         </div>
         <div>
           <label style={S.label}>&nbsp;</label>
-          <button style={S.btn} onClick={fetchReport} disabled={loading}>
+          <button style={S.btn} onClick={() => fetchReport(false)} disabled={loading}>
             {loading ? 'Loading…' : 'Run Report'}
           </button>
         </div>
       </div>
+      <div style={{ color:'#9BA8B0', fontSize:'0.7rem', marginBottom:'0.9rem', padding:'0 0.2rem' }}>{REPORT_RULES[activeReport]}</div>
 
       {/* Range info */}
       {!loading && data && (
-        <div style={{ color:'#5D6C7B', fontSize:'0.72rem', marginBottom:'0.75rem' }}>
-          {curInfo?.label} · {from} to {to}
-          {(() => {
-            const raw = data.payments?.length || data.bills?.length || data.purchaseOrders?.length || (data.invoices?.length || 0) + (data.payments?.length || 0) || 0;
-            return raw > 0 ? <span style={{ marginLeft:8, color:'#5D6C7B' }}>· {raw} record{raw!==1?'s':''} fetched from Zoho</span> : null;
-          })()}
-          {filterClient && <span style={{ marginLeft:8, color:'#1C4942' }}>· {isRevenueReport ? 'Client' : 'Vendor'}: {filterClient}</span>}
+        <div style={{ color:'#5D6C7B', fontSize:'0.72rem', marginBottom:'0.75rem', display:'flex', gap:8, flexWrap:'wrap', alignItems:'center' }}>
+          <span>{curInfo?.label} · {activeReport === 'draft-invoices' ? 'all dates' : `${from} to ${to}`}</span>
+          <span>· {data.fetched.toLocaleString('en-IN')} record{data.fetched !== 1 ? 's' : ''} fetched from Zoho at {fmtTime(data.generatedAt)}</span>
+          {projectKey && (
+            <span style={{ color:'#1C4942', fontWeight:700 }}>
+              · {projectLabel}: {data.rows.length} of {data.totalRows} {activeReport === 'client-invoices' ? 'invoices' : 'rows'}
+              {data.payments ? `, ${data.payments.length} of ${data.totalPayments} receipts` : ''}
+            </span>
+          )}
+          {!projectKey && data.untaggedRows > 0 && <span style={{ color:'#B45309' }}>· {data.untaggedRows} row{data.untaggedRows !== 1 ? 's' : ''} not tagged to a project (choose “Not tagged to any project” to list them)</span>}
+          {filterClient && <span style={{ color:'#1C4942' }}>· {isRevenueReport ? 'Client' : 'Vendor'}: {filterClient}</span>}
+          <button style={{ ...S.btnSm, marginLeft:'auto' }} onClick={() => fetchReport(true)} title="Read the lists from Zoho again now">⟳ Refresh from Zoho</button>
+        </div>
+      )}
+      {!loading && stillReading > 0 && (
+        <div style={{ ...S.notice, marginBottom:'0.75rem' }}>
+          Zoho details of {stillReading} row{stillReading !== 1 ? 's' : ''} below are still being read in the background
+          ({activeReport === 'approved-pos' ? 'Billed shows “—”' : 'project shows “being read”'}). Click Run Report again in a minute for the complete figures.
         </div>
       )}
 
       {err && <div style={S.notice}>{err}</div>}
-      {loading && <div style={{ textAlign:'center', padding:'2rem', color:'#5D6C7B' }}>Fetching from Zoho Books…</div>}
+      {loading && <div style={{ textAlign:'center', padding:'2rem', color:'#5D6C7B' }}>Fetching from Zoho Books… (the first run of the day can take up to a minute)</div>}
 
       {!loading && !data && !err && (
         <div style={{ textAlign:'center', padding:'3rem', color:'#5D6C7B' }}>
@@ -2810,7 +2594,7 @@ function ReportsTab({ projects, snapshots = [] }) {
         </div>
       )}
 
-      {renderReport()}
+      {!loading && renderBody()}
       </>)}
     </div>
   );
@@ -2829,7 +2613,7 @@ function SummaryTab({ projects, snapshots = [] }) {
 
   const readCache = (projectId) => {
     try {
-      const raw = localStorage.getItem(`pocm_v5_${projectId}_fy${selectedFY}`);
+      const raw = localStorage.getItem(`pocm_v6_${projectId}_fy${selectedFY}`);
       if (!raw) return null;
       const { data, ts } = JSON.parse(raw);
       return Date.now() - ts < LS_TTL ? data : null;
@@ -2838,7 +2622,7 @@ function SummaryTab({ projects, snapshots = [] }) {
 
   const saveCache = (projectId, data) => {
     try {
-      localStorage.setItem(`pocm_v5_${projectId}_fy${selectedFY}`, JSON.stringify({ data, ts: Date.now() }));
+      localStorage.setItem(`pocm_v6_${projectId}_fy${selectedFY}`, JSON.stringify({ data, ts: Date.now() }));
     } catch {}
   };
 

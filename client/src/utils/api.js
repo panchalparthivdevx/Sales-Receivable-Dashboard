@@ -180,11 +180,8 @@ export const api = {
   pocmQuarterlyEstimates:     ()     => axios.get(`${BASE}/pocm/quarterly-estimates`).then(r => r.data),
   pocmSaveQuarterlyEstimate:  (body) => axios.post(`${BASE}/pocm/quarterly-estimates`, body).then(r => r.data),
   pocmQuarterlyEstimatesAudit:(projectId) => axios.get(`${BASE}/pocm/quarterly-estimates/audit${projectId ? `?projectId=${projectId}` : ''}`).then(r => r.data),
-  pocmRptPurchaseOrders:  (status, f, t) => axios.get(`${BASE}/pocm/reports/purchase-orders?status=${status}&fromDate=${f}&toDate=${t}`, { timeout: 60000 }).then(r => r.data),
-  pocmRptVendorPayments:  (f, t)         => axios.get(`${BASE}/pocm/reports/vendor-payments?fromDate=${f}&toDate=${t}`, { timeout: 60000 }).then(r => r.data),
-  pocmRptOutstandingBills:(f, t)         => axios.get(`${BASE}/pocm/reports/outstanding-bills?fromDate=${f}&toDate=${t}`, { timeout: 60000 }).then(r => r.data),
-  pocmRptClientInvoices:  (f, t)         => axios.get(`${BASE}/pocm/reports/client-invoices?fromDate=${f}&toDate=${t}`, { timeout: 60000 }).then(r => r.data),
-  pocmRptDraftInvoices:   ()             => axios.get(`${BASE}/pocm/reports/draft-invoices`, { timeout: 60000 }).then(r => r.data),
+  // Reports tab — every row tied to Zoho projects on the server; project = Zoho project name or '__untagged__'
+  pocmRptRun:             (report, f, t, project, refresh) => axios.get(`${BASE}/pocm/reports/run`, { params: { report, fromDate: f, toDate: t, project: project || undefined, refresh: refresh ? 1 : undefined }, timeout: 180000 }).then(r => r.data),
   pocmRptProjectPL:       (asOnDate, ids) => axios.get(`${BASE}/pocm/reports/project-pl?asOnDate=${asOnDate}${ids ? `&projectIds=${encodeURIComponent(ids)}` : ''}`, { timeout: 300000 }).then(r => r.data),
   pocmRptProjectUtilisation:   (asOnDate, projectId) => axios.get(`${BASE}/pocm/reports/project-utilisation?asOnDate=${asOnDate}&projectId=${encodeURIComponent(projectId)}`, { timeout: 60000 }).then(r => r.data),
   pocmRptUtilisationExceptions:(asOnDate) => axios.get(`${BASE}/pocm/reports/utilisation-exceptions?asOnDate=${asOnDate}`, { timeout: 60000 }).then(r => r.data),
