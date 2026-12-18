@@ -4,7 +4,7 @@ The monthly management cash flow in the user's own format (the workbook "Cashflo
 
 The page opens on the **Cashflow Summary**. Tabs:
 - **Inflow:** Cashflow Summary, Bank Balances, Client Receivables, Other Inflows (below).
-- **Outflow, Phase 1:** Overview, Brokerage Charges, Rent Expense (the Client Receivables layout since 14 Dec 2026 — below), Electricity Charges (the rest of this file). The outflow rows of the summary follow once the user shares the Outflow format.
+- **Outflow, Phase 1:** Overview, Brokerage Charges, Rent Expense (the Client Receivables layout since 14 Dec 2026 — below), Electricity Charges (the same layout since 18 Dec 2026 — below; the rest of this file still drives the Overview and Brokerage). The outflow rows of the summary follow once the user shares the Outflow format.
 
 ## Inflow (the "Cashflow Format" workbook)
 
@@ -71,9 +71,20 @@ The **Rent Expense** tab was rebuilt in the Client Receivables layout at the use
 - **Download owner list / Import from Excel**: one sheet "Rent Expense" — a "Rent" section then a "Maintenance (CAM)" section; Branch Name, Office No., Owner, the terms, Effective From (blank = from the beginning), the last billed amount, **Row ID (do not change)**. A row lands on its line by Row ID (else kind + branch + owner + office); an Office No. typed there becomes the line's office number; untouched rows change nothing; values changed in the app are never overwritten (reported as kept).
 - Rights: the module tick sees everything and downloads the list; **Plan** changes terms, office numbers, a month's amount, and imports.
 
+## Electricity Charges — the same layout, in the user's format (since 18 Dec 2026)
+
+The **Electricity Charges** tab follows the user's Excel format and **replaces** the Phase 1 electricity tab (its budgets, initiations and stored entries are kept, no longer shown on that tab; the Overview still counts electricity). Same code as Rent Expense with `register: 'electricity'`: `lib/rent.js` (`buildRent`, `partsOf(…, { offices: false })`, `metersOf`), `lib/rentList.js` (`elecWorkbook`, `parseList(…, { register })`, `applyList(…, { fields, offices })`), `rentRoutes.js` (`SPECS.electricity` → `/api/cashflow/elec/*`), client `cashflow/ElectricityTab.js`. Entries live in `elec_<co>` (never in `rent_<co>`).
+
+- **One table, Branch → Vendor:** a line per vendor per branch (never per office or meter). Bill lines on the "Electricity Expense" account tree (Settings → Categories), also on a landlord's bill — the electricity share of that bill only.
+- **Meters:** the meter / consumer numbers read from the bill lines ("CONSUMER NO.-4000857", or a bare 9–12 digit number such as "15127003589") show under the vendor; GIFT Power's two Gift City meters are one line. Most vendors carry their connection in the vendor name instead.
+- **Fixed columns:** Branch Name, Vendor Name, **Monthly Billing/ Contract Amount/ Budgeted Amount** — the only hand-kept field (first entry, a change from a date, or a correction; taken back in the vendor pop-up). Other contract fields and office numbers are refused here.
+- **Per month:** **(A)** the monthly amount (or a month's own amount typed in its cell), **Difference Amount (C) = (A) − (B)** (blank counts as 0; empty when neither; red when negative), **Basic Amount (B)**, **GST**, **Bill Amount** (B + GST), **Payment Processed Date**, **Payment Processed Amount** and **Outstanding Amount** as of the "Payables as of" date (Zoho's net less payments and credits — a bill with TDS shows "after TDS" under it). Branch and grand totals; bills before the opening month still unpaid are a notice.
+- **Vendor pop-up** (click the vendor): its branches, meters, monthly amount and outstanding on every bill read; **Download vendor list / Import from Excel**: sheet "Electricity Charges" — Branch Name, Vendor Name, Meter / Consumer No., the monthly amount, Effective From, last billed, Row ID; only the amount, Effective From and a changed Branch Name are taken back.
+- Checked 18 Dec 2026 on a copy of the PC's bills (from Nov-26): 32 vendor lines in 20 branches; 2 lines with two meters (GIFT Power at Gift City, Maharashtra State Electricity at MCCIA 6th Floor); 37 earlier bills still unpaid.
+
 ## Outflow, Phase 1
 
-Phase 1 covers three outflow categories, each with its own tab: **Brokerage Charges**, **Rent Expense** and **Electricity Charges**, plus the monthly overview. The other outflow categories follow once the user shares the Outflow format. (Since 14 Dec 2026 the Rent Expense tab shows the layout above; the rules below still drive the Overview and the other two tabs.)
+Phase 1 covers three outflow categories, each with its own tab: **Brokerage Charges**, **Rent Expense** and **Electricity Charges**, plus the monthly overview. The other outflow categories follow once the user shares the Outflow format. (Since 14 Dec 2026 the Rent Expense tab, and since 18 Dec 2026 the Electricity Charges tab, show the layout above; the rules below still drive the Overview and the Brokerage tab.)
 
 ## Where the figures come from
 
@@ -140,4 +151,5 @@ Admins have every right. The module is shown only to admins and to users ticked 
 - the classifier;
 - reading Zoho through a stand-in;
 - the API;
-- the inflow side (`inflow.test.js`, `inflow_api.test.js`): the ₹1,18,000 / ₹2,000 / ₹70,000 / ₹46,000 example, TDS on payments, advances, credit notes, write-offs, groups = summary, bank mapping / real zero / incomplete, other inflows add and move, months past March 2027, reading Zoho (line items read once more without payment calls), rights, edits kept across refreshes, item lines (changes from a date, corrections, the amount in force escalating, like for like per item), the client list download and the Excel import with Effective From.
+- the inflow side (`inflow.test.js`, `inflow_api.test.js`): the ₹1,18,000 / ₹2,000 / ₹70,000 / ₹46,000 example, TDS on payments, advances, credit notes, write-offs, groups = summary, bank mapping / real zero / incomplete, other inflows add and move, months past March 2027, reading Zoho (line items read once more without payment calls), rights, edits kept across refreshes, item lines (changes from a date, corrections, the amount in force escalating, like for like per item), the client list download and the Excel import with Effective From;
+- Rent Expense (`rent.test.js`) and Electricity Charges (`elec.test.js`): office numbers vs a line per vendor per branch, meter numbers, the bill shares (GST, TDS, payments), the monthly amount and a month's own amount, rights, the two stores kept apart, the owner / vendor list download → fill → import.

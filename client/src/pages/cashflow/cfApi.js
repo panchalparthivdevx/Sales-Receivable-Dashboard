@@ -56,6 +56,14 @@ export const cf = {
   rentList:      (company)             => axios.get(`${B}/rent/list`, { params: { company }, responseType: 'blob' })
     .then(r => ({ blob: r.data, name: (/filename="([^"]+)"/.exec(r.headers['content-disposition'] || '') || [])[1] || 'Rent Expense owner list.xlsx' }))
     .catch(async e => { const b = e.response && e.response.data; if (b && typeof b.text === 'function') { try { e.response.data = JSON.parse(await b.text()); } catch { /* not JSON */ } } throw e; }),
+  // Electricity Charges (the same layout, a line per vendor per branch — the elec routes of server/cashflow/rentRoutes.js, 18 Dec 2026)
+  elecView:      (params)              => axios.get(`${B}/elec/view`, { params }).then(d),
+  elecSave:      (id, body)            => axios.put(`${B}/elec/rows/${id}`, body).then(d),
+  elecDelVersion: (id, from, company)  => axios.delete(`${B}/elec/rows/${id}/versions/${from}`, { params: { company } }).then(d),
+  elecImport:    (company, file, dry)  => { const f = new FormData(); f.append('company', company); if (dry) f.append('dry_run', '1'); f.append('file', file); return axios.post(`${B}/elec/import`, f).then(d); },
+  elecList:      (company)             => axios.get(`${B}/elec/list`, { params: { company }, responseType: 'blob' })
+    .then(r => ({ blob: r.data, name: (/filename="([^"]+)"/.exec(r.headers['content-disposition'] || '') || [])[1] || 'Electricity Charges vendor list.xlsx' }))
+    .catch(async e => { const b = e.response && e.response.data; if (b && typeof b.text === 'function') { try { e.response.data = JSON.parse(await b.text()); } catch { /* not JSON */ } } throw e; }),
   addClient:     (body)                => axios.post(`${B}/inflow/clients`, body).then(d),
   saveClient:    (id, body)            => axios.put(`${B}/inflow/clients/${encodeURIComponent(id)}`, body).then(d),
   delClient:     (id, company)         => axios.delete(`${B}/inflow/clients/${encodeURIComponent(id)}`, { params: { company } }).then(d),

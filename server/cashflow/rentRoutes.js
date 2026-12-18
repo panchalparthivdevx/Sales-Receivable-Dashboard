@@ -4,6 +4,9 @@
  *   module ticked   the tables, the owner pop-up, the drill-downs, the owner list download
  *   cf_plan         change a line's terms (from a date, or a correction), its office number, a month's own amount; import
  * Zoho Books is only read (the bills are the ones the outflow reading already keeps). Manual entries live in rent_<company>.
+ *
+ * Electricity Charges (/api/cashflow/elec/*, 18 Dec 2026, the user's format) are mounted from the same code: one table, a line per
+ * vendor per branch, the monthly amount the only hand-kept column, entries in elec_<company>. SPECS below holds what differs.
  */
 
 'use strict';
@@ -19,26 +22,50 @@ const RL = require('./lib/rentList');
 const docDef = () => ({ rows: {}, imports: [] });
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const CAM_ROOTS = ['Property Maintenance'];
+const rootsOf = (cfg, k, def) => (cfg.categories[k] && cfg.categories[k].account_roots && cfg.categories[k].account_roots.length ? cfg.categories[k].account_roots : def);
+
+/** What differs between the registers mounted here */
+const SPECS = {
+  rent: {
+    path: 'rent', doc: 'rent', register: 'rent', offices: true, fields: null, name: 'Rent Expense',
+    roots: cfg => ({ rent: rootsOf(cfg, 'rent', ['Office Rent']), cam: CAM_ROOTS }),
+    list: RL.listWorkbook, listName: 'Rent Expense owner list', changed: 'rent_line_changed', imported: 'rent_import',
+  },
+  electricity: {
+    path: 'elec', doc: 'elec', register: 'electricity', offices: false, fields: ['monthly_amount'], name: 'Electricity Charges',
+    roots: cfg => ({ electricity: rootsOf(cfg, 'electricity', ['Electricity Expense']) }),
+    list: RL.elecWorkbook, listName: 'Electricity Charges vendor list', changed: 'electricity_line_changed', imported: 'electricity_import',
+  },
+};
 
 function mount(router, h) {
+  mountRegister(router, h, SPECS.rent);
+  mountRegister(router, h, SPECS.electricity);
+}
+
+function mountRegister(router, h, spec) {
   const { gate, wrap, bad, byName, audit, companyOf, need, today } = h;
   const now = () => new Date().toISOString();
+  const P = `/${spec.path}`;
+  const docKey = co => `${spec.doc}_${co.id}`;
+  const kinds = R.REGISTERS[spec.register].kinds;
 
-  /** The Rent Expense view of one company: its bills (as the outflow reading keeps them), the chart of accounts, the team's entries */
+  /** The register's view of one company: its bills (as the outflow reading keeps them), the chart of accounts, the team's entries */
   async function viewOf(req, q) {
     const co = companyOf(req, q.company && q.company !== 'all' ? q.company : req.cfg.companies[0].id);
     const icfg = await need().inflow.inflowCfg();
     const t = today();
     const rg = IN.rangeOf({ from: q.from, to: q.to, start: icfg.start_month, today: t });
     const asOf = M.isDate(q.as_of) ? q.as_of : IN.FAR;
-    const [bills, coaDoc, doc, status] = await Promise.all([need().sync.loadBills(co.id), store.read(`coa_${co.id}`, null), store.read(`rent_${co.id}`, docDef()), store.read(`status_${co.id}`, {})]);
-    const roots = { rent: { account_roots: (req.cfg.categories.rent && req.cfg.categories.rent.account_roots) || ['Office Rent'] }, cam: { account_roots: CAM_ROOTS } };
+    const [bills, coaDoc, doc, status] = await Promise.all([need().sync.loadBills(co.id), store.read(`coa_${co.id}`, null), store.read(docKey(co), docDef()), store.read(`status_${co.id}`, {})]);
+    const rootList = spec.roots(req.cfg);
+    const roots = Object.fromEntries(Object.entries(rootList).map(([k, r]) => [k, { account_roots: r }]));
     const accKind = CL.accountCategories((coaDoc && coaDoc.rows) || [], roots);
-    const v = R.buildRent({ bills, accKind, doc, months: rg.months, from: rg.from, asOf, today: t, company: co });
+    const v = R.buildRent({ bills, accKind, doc, months: rg.months, from: rg.from, asOf, today: t, company: co, register: spec.register });
     return { co, doc, view: { ...v, branches: branchesOf(bills), months: rg.months, from: rg.from, to: rg.to, as_of: asOf === IN.FAR ? '' : asOf, today: t, coa_ready: !!coaDoc, statuses: { [co.id]: status },
-      roots: { rent: roots.rent.account_roots, cam: CAM_ROOTS }, fields: K.LABEL } };
+      roots: rootList, fields: K.LABEL } };
   }
-  router.get('/rent/view', gate(), wrap(async (req, res) => { res.json((await viewOf(req, req.query)).view); }));
+  router.get(`${P}/view`, gate(), wrap(async (req, res) => { res.json((await viewOf(req, req.query)).view); }));
   /** The branches a line can be moved to: those of the company's bills in Zoho */
   const branchesOf = bills => [...new Set(bills.map(b => b.br).filter(Boolean))].sort();
 
@@ -47,7 +74,7 @@ function mount(router, h) {
     const row = doc.rows[id];
     if (row && !row.deleted) return row;
     const b = body.line || {};
-    const kind = R.KINDS.includes(b.kind) ? b.kind : '';
+    const kind = kinds.includes(b.kind) ? b.kind : '';
     const vid = String(b.vid || ''), branch = String(b.branch || ''), office = String(b.office_auto || '');
     if (!kind || !/^\d{1,25}$/.test(vid) || R.rowId(kind, vid, branch, office) !== id) throw fail(400, 'Unknown line');
     return { id, kind, vid, owner: String(b.owner || '').slice(0, 200), branch, office_auto: office, office_label: '', branch_label: '', src: {}, history: [],
@@ -57,7 +84,7 @@ function mount(router, h) {
 
   async function saveLine(req, co, id, fn) {
     if (!ROW_ID.test(id)) throw fail(400, 'Unknown line');
-    const out = await store.update(`rent_${co.id}`, docDef(), doc => {
+    const out = await store.update(docKey(co), docDef(), doc => {
       doc.rows = doc.rows || {};
       const row = rowFor(doc, id, req.body || {});
       row.contract = row.contract || { versions: [], by_month: {}, src_by_month: {} };
@@ -69,15 +96,18 @@ function mount(router, h) {
       doc.rows[id] = row;
       return { out: { row, changed: changes.map(c => c.field) }, doc };
     });
-    if (out.changed.length) await audit(byName(req), 'rent_line_changed', `${co.name} · ${R.KIND_LABEL[out.row.kind]} · ${out.row.owner} · ${out.row.branch_label || out.row.branch} ${out.row.office_label || out.row.office_auto || '(office not stated)'}: ${out.changed.join(', ')}`, co.id);
+    if (out.changed.length) await audit(byName(req), spec.changed, `${co.name} · ${R.KIND_LABEL[out.row.kind]} · ${out.row.owner} · ${out.row.branch_label || out.row.branch}${spec.offices ? ` ${out.row.office_label || out.row.office_auto || '(office not stated)'}` : ''}: ${out.changed.join(', ')}`, co.id);
     return out;
   }
 
   // a line's terms (from a date, or a correction), a month's own amount, its office number, its branch (when Zoho's is wrong)
-  router.put('/rent/rows/:id', gate('plan'), wrap(async (req, res) => {
+  router.put(`${P}/rows/:id`, gate('plan'), wrap(async (req, res) => {
     const co = companyOf(req);
     const body = req.body || {};
     const terms = cleanTerms(body.fields || {});
+    const other = spec.fields ? Object.keys(terms).filter(f => !spec.fields.includes(f)) : [];
+    if (other.length) throw fail(400, `${spec.name} keeps only ${spec.fields.map(f => K.LABEL[f] || f).join(', ')} — not ${other.map(f => K.LABEL[f] || f).join(', ')}`);
+    if (!spec.offices && body.office_label !== undefined) throw fail(400, `${spec.name} lines have no office number`);
     const byMonth = cleanByMonth(body.by_month);
     const from = M.isDate(body.from) ? body.from : '';
     if (body.from && !from) throw fail(400, 'The effective date is not a date');
@@ -120,7 +150,7 @@ function mount(router, h) {
   }));
 
   // a dated change taken back
-  router.delete('/rent/rows/:id/versions/:from', gate('plan'), wrap(async (req, res) => {
+  router.delete(`${P}/rows/:id/versions/:from`, gate('plan'), wrap(async (req, res) => {
     const co = companyOf(req);
     const from = String(req.params.from);
     if (!M.isDate(from)) throw fail(400, 'Only a dated change can be taken back');
@@ -134,33 +164,33 @@ function mount(router, h) {
     res.json({ ok: true, changed: out.changed });
   }));
 
-  // the owner list (Excel) to fill in and import back
-  router.get('/rent/list', gate(), wrap(async (req, res) => {
+  // the owner / vendor list (Excel) to fill in and import back
+  router.get(`${P}/list`, gate(), wrap(async (req, res) => {
     const { co, view } = await viewOf(req, { company: req.query.company });
     const t = today();
-    const buf = RL.listWorkbook({ view, company: co, today: t });
-    const name = `Rent Expense owner list - ${co.name} - ${t}.xlsx`.replace(/[^\w .()-]/g, '');
+    const buf = spec.list({ view, company: co, today: t });
+    const name = `${spec.listName} - ${co.name} - ${t}.xlsx`.replace(/[^\w .()-]/g, '');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
     res.send(buf);
   }));
 
-  router.post('/rent/import', gate('plan'), h.upload.single('file'), wrap(async (req, res) => {
+  router.post(`${P}/import`, gate('plan'), h.upload.single('file'), wrap(async (req, res) => {
     const co = companyOf(req);
     if (!req.file) return bad(res, 400, 'Choose the Excel file');
     if (!/\.(xlsx|xlsm|xls)$/i.test(req.file.originalname || '')) return bad(res, 400, 'An Excel workbook (.xlsx) is needed');
     const dry = String(req.body.dry_run || req.query.dry_run || '') === '1';
-    const parsed = RL.parseList(req.file.buffer);
+    const parsed = RL.parseList(req.file.buffer, { register: spec.register });
     const { view } = await viewOf(req, { company: co.id });
     const file = Buffer.from(req.file.originalname || 'file', 'latin1').toString('utf8').slice(0, 120);
     let report;
-    await store.update(`rent_${co.id}`, docDef(), doc => {
-      report = RL.applyList(doc, parsed, { view, by: byName(req), at: now(), file });
+    await store.update(docKey(co), docDef(), doc => {
+      report = RL.applyList(doc, parsed, { view, by: byName(req), at: now(), file, fields: spec.fields, offices: spec.offices });
       if (dry) return store.update.SKIP;
       doc.imports = [...(doc.imports || []), { at: now(), by: byName(req), file, counts: report.counts }].slice(-20);
       return doc;
     });
-    if (!dry) await audit(byName(req), 'rent_import', `${co.name} · ${file}: ${Object.entries(report.counts).map(([k, v]) => `${k} ${v}`).join(', ')}`, co.id);
+    if (!dry) await audit(byName(req), spec.imported, `${co.name} · ${file}: ${Object.entries(report.counts).map(([k, v]) => `${k} ${v}`).join(', ')}`, co.id);
     res.json({ dry_run: dry, sheet: parsed.sheet, rows: parsed.rows.length, warnings: parsed.warnings, ...report });
   }));
 }
@@ -197,4 +227,4 @@ function cleanByMonth(obj) {
   return out;
 }
 
-module.exports = { mount, cleanTerms };
+module.exports = { mount, cleanTerms, SPECS };

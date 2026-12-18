@@ -7,6 +7,10 @@
  * the last billed amount, and Row ID (do not change). Filled in and imported back, each row lands on its line by its Row ID; the
  * Office No. typed for an "Office not stated" line (or a corrected one) becomes the line's office number, and a Branch Name changed to
  * another branch of the bills moves the line there (Zoho unchanged).
+ *
+ * Electricity Charges (18 Dec 2026): "Download vendor list" — one sheet, "Electricity Charges", a row per vendor per branch: Branch
+ * Name, Vendor Name, Meter / Consumer No. (read from the bills, for reference), Monthly Billing / Contract Amount / Budgeted Amount,
+ * Effective From, the last billed amount and Row ID. Only the monthly amount (and a changed Branch Name) is taken back.
  */
 
 'use strict';
@@ -65,6 +69,40 @@ function listWorkbook({ view, company, today }) {
   return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 }
 
+const E_HEAD = ['Branch Name', 'Vendor Name', 'Meter / Consumer No. (from the Zoho bills)', 'Monthly Billing / Contract Amount / Budgeted Amount',
+  'Effective From (blank = from the beginning)', 'Last billed (from Zoho)', 'Row ID (do not change)'];
+const E_WIDTH = [30, 46, 26, 22, 18, 28, 22];
+
+/** Electricity Charges: view = buildRent(register 'electricity'); company: { name }; today → xlsx Buffer */
+function elecWorkbook({ view, company, today }) {
+  const aoa = [
+    [`Electricity Charges — vendor list — ${company.name} — downloaded ${dmy(today)}`],
+    ['One row per vendor and branch. Fill "Monthly Billing / Contract Amount / Budgeted Amount" — the amount expected every month (each month of the Electricity Charges tab shows it as (A), next to the Zoho bills). Effective From: blank = from the beginning; a date = the new amount applies from that date (earlier months keep the earlier amount). Change Branch Name to move a line billed under the wrong branch (Zoho is not changed). Keep "Row ID" as it is. Then: Management Cash Flow → Electricity Charges → Import from Excel.'],
+    [],
+  ];
+  const data = [];
+  for (const t of view.tables || []) {
+    aoa.push(E_HEAD);
+    for (const v of t.rows) {
+      const n = v.contract.now;
+      const since = v.contract.versions.filter(x => x.from && x.from <= today).map(x => x.from).sort().pop() || '';
+      const last = Object.keys(v.cells).sort().pop();
+      data.push(aoa.length);
+      aoa.push([v.branch, v.owner, (v.meters || []).join(', '), blank(n.monthly_amount) ? '' : Number(n.monthly_amount), since,
+        last ? `${MON[Number(last.slice(5)) - 1]}-${last.slice(2, 4)}: ${inr(v.cells[last].basic)}` : '', v.id]);
+    }
+  }
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  for (const r of data) {
+    const a = ws[XLSX.utils.encode_cell({ r, c: 3 })]; if (a && typeof a.v === 'number') { a.z = '#,##0.00'; delete a.w; }
+    const e = ws[XLSX.utils.encode_cell({ r, c: 4 })]; if (e && typeof e.v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.v)) { e.t = 'n'; e.v = serial(e.v); e.z = 'dd-mmm-yyyy'; delete e.w; }
+  }
+  ws['!cols'] = E_WIDTH.map(wch => ({ wch }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Electricity Charges');
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+}
+
 const HEADS = [
   ['branch', t => t === 'branch name' || t === 'branch'],
   ['office', t => /^office( no| number)?\b/.test(t)],
@@ -81,28 +119,32 @@ const HEADS = [
 ];
 const KIND = { monthly_amount: 'amount', security_deposit: 'amount', escalation_pct: 'pct', agreement_start: 'date', agreement_end: 'date', lockin_end: 'date', escalation_date: 'date' };
 
-/** The workbook → { sheet, rows: [{ row, kind, branch, office, owner, row_id, effective_from, values, problems }], warnings } */
-function parseList(buffer) {
+/**
+ * The workbook → { sheet, rows: [{ row, kind, branch, office, owner, row_id, effective_from, values, problems }], warnings }
+ * register 'electricity': the heading row has Branch Name and Vendor Name; every row is of kind electricity (owner = the vendor).
+ */
+function parseList(buffer, { register = 'rent' } = {}) {
+  const elec = register === 'electricity';
   let wb;
   try { wb = XLSX.read(buffer, { type: 'buffer', cellDates: false }); } catch (e) { throw Object.assign(new Error(`The file could not be read as an Excel workbook: ${e.message}`), { status: 400 }); }
-  const sheet = wb.SheetNames.find(n => /rent/i.test(n)) || wb.SheetNames[0];
+  const sheet = wb.SheetNames.find(n => (elec ? /electric/i : /rent/i).test(n)) || wb.SheetNames[0];
   const ws = wb.Sheets[sheet];
   if (!ws || !ws['!ref']) throw Object.assign(new Error('The file has no sheet with data'), { status: 400 });
   const rg = XLSX.utils.decode_range(ws['!ref']);
   const out = [], warnings = [];
-  let kind = 'rent', cols = null;
+  let kind = elec ? 'electricity' : 'rent', cols = null;
   for (let R0 = rg.s.r; R0 <= rg.e.r; R0++) {
     const cell = C => ws[XLSX.utils.encode_cell({ r: R0, c: C })];
     const text = C => { const c = cell(C); return c ? String(c.w ?? c.v ?? '').trim() : ''; };
     const first = norm(text(rg.s.c));
     const heads = []; for (let C = rg.s.c; C <= Math.min(rg.e.c, rg.s.c + 40); C++) heads.push(norm(text(C)));
-    if (heads.includes('owner') && heads.some(h => /^office/.test(h))) {
+    if (elec ? heads.some(h => /^vendor( name)?$/.test(h)) && heads.some(h => /^branch( name)?$/.test(h)) : heads.includes('owner') && heads.some(h => /^office/.test(h))) {
       cols = {};
       heads.forEach((t, i) => { if (!t) return; for (const [k, test] of HEADS) if (cols[k] === undefined && test(t)) { cols[k] = rg.s.c + i; break; } });
       continue;
     }
-    if (/^maintenance|^cam\b/.test(first) && !heads.slice(1).some(Boolean)) { kind = 'cam'; cols = null; continue; }
-    if (/^rent$/.test(first) && !heads.slice(1).some(Boolean)) { kind = 'rent'; cols = null; continue; }
+    if (!elec && /^maintenance|^cam\b/.test(first) && !heads.slice(1).some(Boolean)) { kind = 'cam'; cols = null; continue; }
+    if (!elec && /^rent$/.test(first) && !heads.slice(1).some(Boolean)) { kind = 'rent'; cols = null; continue; }
     if (!cols || cols.owner === undefined) continue;
     const owner = text(cols.owner);
     if (!owner) continue;
@@ -124,7 +166,7 @@ function parseList(buffer) {
     }
     out.push(r);
   }
-  if (!out.length) warnings.push('No owner rows were found (the heading row needs "Office No." and "Owner").');
+  if (!out.length) warnings.push(elec ? 'No vendor rows were found (the heading row needs "Branch Name" and "Vendor Name").' : 'No owner rows were found (the heading row needs "Office No." and "Owner").');
   return { sheet, rows: out, warnings };
 }
 
@@ -133,7 +175,7 @@ function parseList(buffer) {
  * A row lands on its line by Row ID, else by kind + branch + owner + office. Untouched rows change nothing.
  * → { actions, counts }
  */
-function applyList(doc, parsed, { view, by = 'import', at = new Date().toISOString(), file = '' }) {
+function applyList(doc, parsed, { view, by = 'import', at = new Date().toISOString(), file = '', fields = null, offices = true }) {
   doc.rows = doc.rows || {};
   const lines = view.tables.flatMap(t => t.rows);
   const byId = new Map(lines.map(v => [v.id, v]));
@@ -141,15 +183,17 @@ function applyList(doc, parsed, { view, by = 'import', at = new Date().toISOStri
   const counts = { updated: 0, unchanged: 0, not_found: 0, duplicate: 0, kept_app_edits: 0 };
   const seen = new Set();
   const via = `import${file ? ` (${file})` : ''}`;
-  for (const x of parsed.rows) {
+  for (let x of parsed.rows) {
     const a = { row: x.row, kind: x.kind, branch: x.branch, office: x.office, owner: x.owner, changes: [], kept: [], problems: [...x.problems] };
+    // a register that keeps only some fields (Electricity Charges: the monthly amount) takes only those from the file
+    if (fields) x = { ...x, values: Object.fromEntries(Object.entries(x.values).filter(([f]) => fields.includes(f))) };
     let v = x.row_id ? byId.get(x.row_id) : null;
     if (!v) {
       const cands = lines.filter(l => l.kind === x.kind && (norm(l.branch) === norm(x.branch) || norm(l.branch_auto) === norm(x.branch)) && norm(l.owner) === norm(x.owner));
       v = cands.length === 1 ? cands[0] : cands.find(l => norm(l.office) === norm(x.office)) || null;
     }
-    if (!v) { a.action = 'not_found'; a.problems.push('No such line (owner, branch and office) in the bills read — left out'); counts.not_found++; actions.push(a); continue; }
-    a.id = v.id; a.match = `${v.owner} · ${v.branch} · ${v.office || 'office not stated'}`;
+    if (!v) { a.action = 'not_found'; a.problems.push(offices ? 'No such line (owner, branch and office) in the bills read — left out' : 'No such line (vendor and branch) in the bills read — left out'); counts.not_found++; actions.push(a); continue; }
+    a.id = v.id; a.match = offices ? `${v.owner} · ${v.branch} · ${v.office || 'office not stated'}` : `${v.owner} · ${v.branch}`;
     if (seen.has(v.id)) { a.action = 'duplicate'; a.problems.push('The same line appears earlier in the file — skipped'); counts.duplicate++; actions.push(a); continue; }
     seen.add(v.id);
     if (x.skip) { a.action = 'unchanged'; counts.unchanged++; actions.push(a); continue; }
@@ -189,4 +233,4 @@ function applyList(doc, parsed, { view, by = 'import', at = new Date().toISOStri
   return { actions, counts };
 }
 
-module.exports = { listWorkbook, parseList, applyList, HEAD, KIND_LABEL: R.KIND_LABEL };
+module.exports = { listWorkbook, elecWorkbook, parseList, applyList, HEAD, E_HEAD, KIND_LABEL: R.KIND_LABEL };

@@ -67,7 +67,7 @@ export function ItemPicker({ company, clientId, value, onPick, exclude = [] }) {
  * edit: { client, contract (null = a new line), field }
  */
 export function TermEditor({ edit, onClose, onSaved }) {
-  // edit.save / labels / sub / name: another kind of line (a Rent Expense owner line) saved its own way, with its own field names
+  // edit.save / labels / sub / name / hint: another kind of line (a Rent Expense owner line, an Electricity Charges vendor line) saved its own way, with its own field names
   const { client: c, contract: k, field } = edit;
   const kind = KIND[field];
   const label = { ...LABEL, ...(edit.labels || {}) }[field];
@@ -110,7 +110,7 @@ export function TermEditor({ edit, onClose, onSaved }) {
           <Field label={`New ${label}`}>
             <input style={full} autoFocus onFocus={e => { if (kind !== 'date') e.target.select(); }} aria-label={`New ${label}`} type={kind === 'date' ? 'date' : 'text'} inputMode={kind === 'date' ? undefined : 'decimal'} value={val} placeholder={kind === 'pct' ? 'e.g. 5' : kind === 'amount' ? 'e.g. 100000' : ''} onChange={e => setVal(e.target.value)} />
           </Field>
-          {field === 'monthly_amount' && <div style={{ ...S.small, marginTop: 4 }}>The first amount is the amount before the Escalation Date. A changed amount is the amount in force from its date; later escalations apply to it.</div>}
+          {field === 'monthly_amount' && <div style={{ ...S.small, marginTop: 4 }}>{edit.hint !== undefined ? edit.hint : 'The first amount is the amount before the Escalation Date. A changed amount is the amount in force from its date; later escalations apply to it.'}</div>}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 10, alignItems: 'end' }}>
             <Field label={needsDate ? 'Effective from (required)' : 'Effective from (optional)'}>
               <input style={full} type="date" aria-label="Effective from" disabled={correction} value={from} onChange={e => setFrom(e.target.value)} />

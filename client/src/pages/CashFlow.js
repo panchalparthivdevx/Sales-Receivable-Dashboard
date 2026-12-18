@@ -13,14 +13,18 @@ import BankTab from './cashflow/inflow/BankTab';
 import ReceivablesTab from './cashflow/inflow/ReceivablesTab';
 import OtherInflowsTab from './cashflow/inflow/OtherInflowsTab';
 import RentTab from './cashflow/RentTab';
+import ElectricityTab from './cashflow/ElectricityTab';
 
 // ─── Management Cash Flow ───
 // Inflow (the user's "Cashflow Format" workbook): Cashflow Summary (default), Bank Balances, Client Receivables, Other Inflows.
-// Outflow, Phase 1: Overview, Brokerage Charges, Rent Expense (the Client Receivables layout since 14 Dec 2026 — RentTab), Electricity Charges.
+// Outflow, Phase 1: Overview, Brokerage Charges, Rent Expense (the Client Receivables layout since 14 Dec 2026 — RentTab), Electricity Charges
+// (the same layout, a line per vendor per branch, since 18 Dec 2026 — ElectricityTab).
 // Server: server/cashflow (reads Zoho Books only). Every figure opens what is behind it.
 
 const INFLOW_TABS = [['summary', 'Cashflow Summary'], ['bank', 'Bank Balances'], ['receivables', 'Client Receivables'], ['others', 'Other Inflows']];
 const OUTFLOW_KEYS = ['overview', 'brokerage', 'rent', 'electricity'];
+// the registers in the Client Receivables layout: their own view, with the inflow tabs' filters (opening month, up to, as of)
+const REG_TABS = ['rent', 'electricity'];
 
 export default function CashFlow() {
   const [meta, setMeta] = useState(null);
@@ -38,9 +42,10 @@ export default function CashFlow() {
   const [audit, setAudit] = useState(null);
 
   const isInflow = INFLOW_TABS.some(([k]) => k === tab);
-  const isRent = tab === 'rent';                 // its own view, with the inflow tabs' filters (opening month, up to, as of)
+  const isRent = REG_TABS.includes(tab);         // Rent Expense or Electricity Charges: its own view, with the inflow tabs' filters
   const isOutflow = OUTFLOW_KEYS.includes(tab) && !isRent;
-  const [rview, setRview] = useState(null);
+  const [reg, setReg] = useState({});             // tab → its view (each shown only on its own tab)
+  const rview = reg[tab] || null;
   const [rloading, setRloading] = useState(false);
 
   const loadMeta = useCallback(() => cf.meta().then(m => {
@@ -70,13 +75,18 @@ export default function CashFlow() {
   const inflowKey = filters ? `${filters.company}|${filters.from}|${filters.to}|${filters.asOf}` : '';
   useEffect(() => { if (isInflow) loadInflow(); }, [inflowKey, isInflow]); // eslint-disable-line react-hooks/exhaustive-deps
   const loadRent = useCallback(async () => {
-    if (!filters) return;
+    if (!filters || !REG_TABS.includes(tab)) return;
+    const which = tab;
     setRloading(true);
-    try { setRview(await cf.rentView({ company: filters.company === 'all' ? undefined : filters.company, from: filters.from, to: filters.to || undefined, as_of: filters.asOf || undefined })); setError(''); }
+    try {
+      const params = { company: filters.company === 'all' ? undefined : filters.company, from: filters.from, to: filters.to || undefined, as_of: filters.asOf || undefined };
+      const v = await (which === 'electricity' ? cf.elecView(params) : cf.rentView(params));
+      setReg(r => ({ ...r, [which]: v })); setError('');
+    }
     catch (e) { setError(errMsg(e)); }
     finally { setRloading(false); }
-  }, [filters]);
-  useEffect(() => { if (isRent) loadRent(); }, [inflowKey, isRent]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [filters, tab]);
+  useEffect(() => { if (isRent) loadRent(); }, [inflowKey, tab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // keep the open drawer on the fresh figures after a change
   const openObj = useMemo(() => {
@@ -222,7 +232,8 @@ export default function CashFlow() {
       {isOutflow && !view && <div style={S.center}>{loading ? 'Loading…' : 'No data.'}</div>}
       {view && tab === 'overview' && <Overview view={view} categories={meta.categories} onOpenPart={openPart} onOpenBudget={openBudget} onTab={setTab} />}
       {isRent && !rview && <div style={S.center}>{rloading ? 'Loading…' : 'No data.'}</div>}
-      {rview && isRent && <RentTab view={rview} meta={meta} rights={rights} filters={filters} onChanged={rentChanged} />}
+      {rview && tab === 'rent' && <RentTab view={rview} meta={meta} rights={rights} filters={filters} onChanged={rentChanged} />}
+      {rview && tab === 'electricity' && <ElectricityTab view={rview} meta={meta} rights={rights} filters={filters} onChanged={rentChanged} />}
       {view && !isRent && meta.categories.some(c => c.key === tab) && (
         <CategoryTab key={tab} cat={tab} catLabel={catLabel(tab)} view={view} meta={meta} filters={filters} rights={rights}
           onOpenPart={openPart} onOpenBudget={openBudget} copyBudgets={copyBudgets}

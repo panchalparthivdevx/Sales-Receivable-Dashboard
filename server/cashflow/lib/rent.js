@@ -14,6 +14,10 @@
  * escalation as Client Receivables — or a month's own amount), Basic Amount, Bill Amt. (Basic + GST), TDS, Payable Amount (Zoho's net),
  * Payment Date, Payment Amount and Outstanding as of a date. A payment made before the bill's date (an advance) counts from the day
  * Zoho applied it.
+ *
+ * Electricity Charges in the same layout (18 Dec 2026, the user's format): one table, Branch → Vendor (one row per vendor per branch;
+ * no office numbers — the meter / consumer numbers read from the bill lines are shown under the vendor). Its hand-kept column is the
+ * monthly amount only. register: 'rent' (the default) or 'electricity' picks the kinds and whether lines are split per office.
  */
 
 'use strict';
@@ -22,11 +26,18 @@ const crypto = require('crypto');
 const M = require('./months');
 const K = require('./contracts');
 const IN = require('./inflow');
+const CL = require('./classify');
 
 const { r2, num, norm, FAR } = IN;
 const sum = (a, f) => a.reduce((s, x) => s + (Number(f(x)) || 0), 0);
 const KINDS = ['rent', 'cam'];
-const KIND_LABEL = { rent: 'Rent', cam: 'Maintenance (CAM)' };
+const KIND_LABEL = { rent: 'Rent', cam: 'Maintenance (CAM)', electricity: 'Electricity Charges' };
+/** The registers in this layout: the kinds (tables) of each and whether its lines are split per office */
+const REGISTERS = {
+  rent: { kinds: KINDS, offices: true },
+  electricity: { kinds: ['electricity'], offices: false },
+};
+const registerOf = r => REGISTERS[r] || REGISTERS.rent;
 const NOT_STATED = '';
 
 // ── Office numbers ────────────────────────────────────────────────────────────
@@ -51,6 +62,21 @@ function nameOffices(vn) {
 }
 const officeText = list => list.join(' & ');
 
+// ── Meter / consumer numbers (electricity) ───────────────────────────────────
+
+// a bare consumer number on a bill line ("15127003589", "Customer ID : 100674234") — 9 to 12 digits, not part of an amount or a date
+const BARE_NO = /(?<![\d.,/-])\d{9,12}(?![\d.,/-])/g;
+/** Meter / consumer numbers in the lines of an electricity bill: "CONSUMER NO.-4000857" (classify.connectionOf), else a bare 9–12 digit number */
+function metersOf(vn, texts) {
+  const out = new Set();
+  for (const d of texts) {
+    const t = String(d || '');
+    const m = CL.connectionOf(vn, t).meter;
+    if (m) out.add(m.toUpperCase()); else for (const x of t.match(BARE_NO) || []) out.add(x);
+  }
+  return [...out].sort();
+}
+
 /** Row id: kind × owner × branch × office as read (stable — the team's own office number is kept on the row, not in its id) */
 const rowId = (kind, vid, branch, office) => `r${crypto.createHash('sha1').update([kind, vid, branch, office].join('\u0001')).digest('hex').slice(0, 18)}`;
 
@@ -60,11 +86,11 @@ const rowId = (kind, vid, branch, office) => `r${crypto.createHash('sha1').updat
  * bills: compact bills (lib/classify.compactBill); accKind: Map account id → 'rent' | 'cam'.
  * → parts [{ key, kind, office, bill fields, basic, gst, gross, tds, net, bal, pays, creds, lines }]
  */
-function partsOf(bills, accKind) {
+function partsOf(bills, accKind, { offices = true } = {}) {
   // offices named on a line, per owner × branch × kind — a line without one takes the owner's only one (an owner billing "405"
   // on some lines and nothing on others is office 405, even when the name says "404 & 405")
   const seen = new Map();
-  for (const b of bills) for (const l of b.lines || []) {
+  if (offices) for (const b of bills) for (const l of b.lines || []) {
     const kind = accKind.get(l.acc);
     if (!kind) continue;
     const d = descOffices(l.d);
@@ -77,13 +103,13 @@ function partsOf(bills, accKind) {
   for (const b of bills) {
     let allBasic = 0, allGross = 0, lineTds = 0;
     const groups = new Map();
-    const nameOff = nameOffices(b.vn);
+    const nameOff = offices ? nameOffices(b.vn) : [];
     for (const l of b.lines || []) {
       allBasic += l.amt; allGross += l.amt + l.tax; lineTds += l.tds || 0;
       const kind = accKind.get(l.acc);
       if (!kind) continue;
-      let off = descOffices(l.d);
-      if (!off.length) {
+      let off = offices ? descOffices(l.d) : [];
+      if (offices && !off.length) {
         const s = seen.get(`${kind}|${b.vid}|${b.br}`);
         off = s && s.size === 1 ? [...s][0].split(' & ') : nameOff;
       }
@@ -98,7 +124,7 @@ function partsOf(bills, accKind) {
       const w = allGross > 0 ? (g.basic + g.gst) / allGross : (allBasic > 0 ? g.basic / allBasic : 1);
       const tds = lineTds > 0 ? g.tds : (allBasic > 0 ? b.tds * g.basic / allBasic : 0);
       out.push({
-        key: `${b.id}:${g.kind}:${g.office}`, kind: g.kind, office: g.office, w,
+        key: `${b.id}:${g.kind}:${g.office}`, kind: g.kind, office: g.office, w, meters: offices ? [] : metersOf(b.vn, g.lines.map(l => l.d)),
         bill_id: b.id, no: b.no, date: b.date, due: b.due, status: b.status, vid: b.vid, vn: b.vn, branch: b.br, ref: b.ref,
         basic: r2(g.basic), gst: r2(g.gst), gross: r2(g.basic + g.gst), tds: r2(tds), net: r2(b.total * w), bal: r2(b.bal * w),
         lines: g.lines.map(l => ({ desc: l.d, account: l.an, amount: l.amt, tax: r2(l.tax) })),
@@ -130,19 +156,23 @@ function partAt(p, asOf = FAR) {
 
 // ── The view ──────────────────────────────────────────────────────────────────
 
-const CELL_NUM = ['basic', 'inv', 'tds', 'rec', 'received', 'credits', 'out'];
-const blankCell = () => ({ basic: 0, inv: 0, tds: 0, rec: 0, received: 0, credits: 0, out: 0, n: 0, dates: [], bills: [] });
+const CELL_NUM = ['basic', 'gst', 'inv', 'tds', 'rec', 'received', 'credits', 'out'];
+const blankCell = () => ({ basic: 0, gst: 0, inv: 0, tds: 0, rec: 0, received: 0, credits: 0, out: 0, n: 0, dates: [], bills: [] });
 const naturalOffice = (a, b) => (a === NOT_STATED) - (b === NOT_STATED) || String(a).localeCompare(String(b), undefined, { numeric: true });
 
 /**
- * bills, accKind, doc (rent_<co>: { rows: { id → saved row } }), months, from (first month shown), asOf, today, company
+ * bills, accKind, doc (rent_<co> / elec_<co>: { rows: { id → saved row } }), months, from (first month shown), asOf, today, company,
+ * register ('rent' | 'electricity')
  * → { tables: [{ kind, label, rows, totals }], bills (drill-downs), owners (vid → all their lines), notices }
  */
-function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today = M.todayIST(), company = { id: 'devx', name: '' } }) {
+function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today = M.todayIST(), company = { id: 'devx', name: '' }, register = 'rent' }) {
+  const reg = registerOf(register);
   const inRange = new Set(months);
-  const saved = Object.values(doc.rows || {}).filter(r => r && !r.deleted);
+  const saved = Object.values(doc.rows || {}).filter(r => r && !r.deleted && reg.kinds.includes(r.kind));
   const byId = new Map();
-  const notices = { earlier: { rent: { count: 0, out: 0 }, cam: { count: 0, out: 0 }, rows: [] }, mismatches: [], not_stated: 0 };
+  const earlier = { rows: [] };
+  for (const k of reg.kinds) earlier[k] = { count: 0, out: 0 };
+  const notices = { earlier, mismatches: [], not_stated: 0 };
   const billsOut = {};
   const contractOf = s => (s && s.contract) || { versions: [], by_month: {} };
   const view = (id, base, s) => {
@@ -156,8 +186,8 @@ function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today =
       office_auto: base.office_auto, office_label: (s && s.office_label) || '', saved: !!s,
       contract: { now: K.termsAt(c, today), upcoming: K.nextChange(c, today), by_month: { ...(c.by_month || {}) },
         versions: [...(c.versions || [])].sort((a, b) => (a.from || '').localeCompare(b.from || '')).map(x => ({ from: x.from || '', fields: { ...x.fields }, at: x.at || '', by: x.by || '', via: x.via || '' })), budget: {} },
-      budget: {}, cells: {}, out_all: 0, n_all: 0, history: ((s && s.history) || []).slice(-30), updated_by: (s && s.updated_by) || '', updated_at: (s && s.updated_at) || '',
-      _c: c,
+      budget: {}, cells: {}, out_all: 0, n_all: 0, meters: [], history: ((s && s.history) || []).slice(-30), updated_by: (s && s.updated_by) || '', updated_at: (s && s.updated_at) || '',
+      _c: c, _meters: new Set(),
     };
     byId.set(id, v);
     return v;
@@ -165,11 +195,12 @@ function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today =
   for (const s of saved) view(s.id, { kind: s.kind, vid: s.vid, owner: s.owner, branch: s.branch, office_auto: s.office_auto || '' }, s);
   const savedById = new Map(saved.map(s => [s.id, s]));
 
-  for (const p of partsOf(bills, accKind)) {
-    if (p.status === 'void' || p.status === 'draft') continue;
+  for (const p of partsOf(bills, accKind, { offices: reg.offices })) {
+    if (p.status === 'void' || p.status === 'draft' || !reg.kinds.includes(p.kind)) continue;
     const id = rowId(p.kind, p.vid, p.branch, p.office);
     const v = view(id, { kind: p.kind, vid: p.vid, owner: p.vn, branch: p.branch, office_auto: p.office }, savedById.get(id));
     if (p.vn) v.owner = (savedById.get(id) && savedById.get(id).owner) || p.vn;
+    for (const x of p.meters || []) v._meters.add(x);
     const at = partAt(p, asOf);
     if (asOf === FAR) { const now = partAt(p, FAR); if (now && Math.abs(now.out - p.bal) > 1) notices.mismatches.push({ key: p.key, no: p.no, owner: p.vn, ours: now.out, zoho: p.bal }); }
     if (!at) continue;
@@ -177,7 +208,7 @@ function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today =
     const m = p.date.slice(0, 7);
     const key = `${company.id}:${p.key}`;
     billsOut[key] = { key, id: p.bill_id, no: p.no, date: p.date, due: p.due, status: p.status, kind: p.kind, office: p.office, owner: p.vn, branch: p.branch, row: v.key,
-      lines: p.lines, zoho_balance: p.bal, share: r2(p.w * 10000) / 10000, at };
+      lines: p.lines, meters: p.meters || [], zoho_balance: p.bal, share: r2(p.w * 10000) / 10000, at };
     if (m < from) {
       if (at.out > 0.5) { const e = notices.earlier[p.kind]; e.count++; e.out = r2(e.out + at.out); notices.earlier.rows.push({ key, kind: p.kind, no: p.no, date: p.date, owner: p.vn, branch: p.branch, office: p.office, out: at.out }); }
       continue;
@@ -191,20 +222,21 @@ function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today =
   }
 
   const owners = {};
-  const tables = KINDS.map(kind => ({ kind, label: KIND_LABEL[kind], rows: [], totals: {} }));
+  const tables = reg.kinds.map(kind => ({ kind, label: KIND_LABEL[kind], rows: [], totals: {} }));
   for (const v of byId.values()) {
-    v.office = v.office_label || v.office_auto || NOT_STATED;
+    v.office = reg.offices ? (v.office_label || v.office_auto || NOT_STATED) : '';
+    v.meters = [...v._meters].sort(); delete v._meters;
     for (const m of Object.keys(v.cells)) v.cells[m].dates = [...new Set(v.cells[m].dates)].sort();
     for (const m of months) {
       const b = K.contractMonth({ versions: v._c.versions || [], by_month: v._c.by_month || {} }, m);
       if (b) { v.contract.budget[m] = b; v.budget[m] = b; }
     }
     delete v._c;
-    (owners[v.vid] = owners[v.vid] || []).push({ key: v.key, id: v.id, kind: v.kind, branch: v.branch, office: v.office, out: v.out_all, bills: v.n_all, monthly: v.contract.now.monthly_amount });
+    (owners[v.vid] = owners[v.vid] || []).push({ key: v.key, id: v.id, kind: v.kind, branch: v.branch, office: v.office, out: v.out_all, bills: v.n_all, monthly: v.contract.now.monthly_amount, meters: v.meters });
     // a line is shown while it has bills in the months shown or the team has kept details for it
     if (!(v.saved || Object.keys(v.cells).length)) continue;
-    if (v.office === NOT_STATED) notices.not_stated++;
-    tables[KINDS.indexOf(v.kind)].rows.push(v);
+    if (reg.offices && v.office === NOT_STATED) notices.not_stated++;
+    tables[reg.kinds.indexOf(v.kind)].rows.push(v);
   }
   for (const t of tables) {
     t.rows.sort((a, b) => a.branch.localeCompare(b.branch) || naturalOffice(a.office, b.office) || a.owner.localeCompare(b.owner));
@@ -219,4 +251,4 @@ function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today =
   return { tables, bills: billsOut, owners, notices };
 }
 
-module.exports = { KINDS, KIND_LABEL, NOT_STATED, descOffices, nameOffices, rowId, partsOf, partAt, buildRent };
+module.exports = { KINDS, KIND_LABEL, REGISTERS, NOT_STATED, descOffices, nameOffices, metersOf, rowId, partsOf, partAt, buildRent };
