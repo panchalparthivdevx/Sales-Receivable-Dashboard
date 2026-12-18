@@ -1228,7 +1228,7 @@ function recordLookup(sp) {
       const key = set.KEY(sp, entityId);
       if (!cache.has(key)) cache.set(key, await store.read(key, set.EMPTY()));
       const u = cache.get(key).uploads.find(x => x.id === id);
-      return u && { record: u, label: `${set.name} · ${set.labelOf(u.slot)}${u.title ? ` · "${u.title}"` : ''}${u.status === 'withdrawn' ? ' (withdrawn)' : ''}`, period: `FY ${u.fy}` };
+      return u && { record: u, label: `${set.name} · ${set.labelOf(u.slot, set.regOf(u))}${u.title ? ` · "${u.title}"` : ''}${u.status === 'withdrawn' ? ' (withdrawn)' : ''}`, period: `FY ${u.fy}` };
     }
     return null;
   };

@@ -70,7 +70,8 @@ export default function DocSetPage({ cat, set, stamp, onChange }) {
 
   if (!m) return mErr ? <Note tone="error">{mErr}</Note> : <Empty>Loading…</Empty>;
   const toggle = id => setOpen(s => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
-  const allIds = list => list.flatMap(n => (n.children ? [n.id, ...allIds(n.children)] : n.titled ? [n.id] : []));
+  const regsOf = type => (data && data.regs && data.regs[type]) || [];
+  const allIds = list => list.flatMap(n => (n.children ? [n.id, ...(n.split_by ? [...regsOf(n.split_by).map(r => `${n.id}@${r.id}`), `${n.id}@none`] : []), ...allIds(n.children)] : n.titled ? [n.id] : []));
   const company = m.companies.find(c => c.id === sel.entity_id);
   const done = (text, x) => { setMsg(text); setErr(''); if (x) load(); onChange && onChange(); };
   // Payroll: the month chosen; its parts are the sections shown
@@ -80,7 +81,8 @@ export default function DocSetPage({ cat, set, stamp, onChange }) {
   const where = picked ? monthLabel(picked, sel.fy) : '';
   // Download choices: everything; Financial Statements: each section and its sub-categories; Payroll: each month, and the chosen
   // month's parts (those with a folder)
-  const withFolder = (list, level) => list.flatMap(n => (n.folder ? [[n.id, n.label, level], ...(n.children ? withFolder(n.children, level + 1) : [])] : []));
+  const withFolder = (list, level) => list.flatMap(n => (n.folder ? [[n.id, n.label, level], ...(n.split_by ? regsOf(n.split_by).map(r => [`${n.id}@${r.id}`, r.label, level + 1]) : []),
+    ...(n.children ? withFolder(n.children, level + 1) : [])] : []));
   const options = [['all', 'All documents', 0], ...(picking
     ? m.tree.flatMap(mo => [[mo.id, monthLabel(mo, sel.fy), 0], ...(picked && mo.id === picked.id ? withFolder(mo.children, 1) : [])])
     : m.tree.flatMap(s => [[s.id, `${s.no}. ${s.label}`, 0], ...(s.children || []).map(c => [c.id, c.label, 1])]))];
@@ -164,11 +166,13 @@ function Section({ node, depth, open, toggle, data, m, sel, where, onUploaded, o
   );
   const body = !isOpen ? null : (
     <div id={id} style={{ padding: depth === 0 ? '0 14px 14px' : '8px 0 4px 14px' }}>
-      {node.children
-        ? node.children.map(c => (c.children || c.titled          // a period of Other Supporting Documents is a drop-down too
-          ? <div key={c.id} style={{ border: '1px solid #EEF0F6', borderRadius: 9, marginTop: 8 }}><Section node={c} depth={depth + 1} open={open} toggle={toggle} {...pass} /></div>
-          : <Slot key={c.id} node={c} {...pass} />))
-        : <Slot node={node} {...pass} />}
+      {node.split_by
+        ? <PerRegistration node={node} open={open} toggle={toggle} {...pass} />
+        : node.children
+          ? node.children.map(c => (c.children || c.titled          // a period of Other Supporting Documents is a drop-down too
+            ? <div key={c.id} style={{ border: '1px solid #EEF0F6', borderRadius: 9, marginTop: 8 }}><Section node={c} depth={depth + 1} open={open} toggle={toggle} {...pass} /></div>
+            : <Slot key={c.id} node={c} {...pass} />))
+          : <Slot node={node} {...pass} />}
     </div>
   );
   if (depth > 0) return <>{head}{body}</>;
@@ -176,10 +180,54 @@ function Section({ node, depth, open, toggle, data, m, sel, where, onUploaded, o
 }
 
 /**
- * One upload option: its button (several files at once) and the files uploaded there. In Other Supporting Documents (node.titled) it
- * is "+ Add Document" instead: type the file name, choose the document, upload — one document at a time.
+ * A node kept per registration (Payroll → Provident Fund, per PF code — 18 Dec 2026): a drop-down for each of the company's codes recorded
+ * in Companies & GSTINs, each with the node's upload options. No code recorded: the options as they are, with a note. Files uploaded
+ * before the codes were recorded: in a group of their own (no new uploads there — the server asks for the code).
  */
-function Slot({ node, data, m, sel, where, onUploaded, onDone, setErr }) {
+function PerRegistration({ node, open, toggle, data, ...pass }) {
+  const regs = (data.regs && data.regs[node.split_by]) || [];
+  const under = u => u.slot === node.id || u.slot.startsWith(`${node.id}.`);
+  const loose = data.uploads.filter(u => under(u) && !u.reg_id);
+  const slots = (reg, noUpload) => node.children.map(c => <Slot key={c.id} node={c} reg={reg} noUpload={noUpload} data={data} {...pass} />);
+  if (!regs.length) {
+    return (
+      <>
+        <p style={{ ...S.small, margin: '2px 0 4px' }}>No {node.label} code is recorded for this company — the files are kept for the company as a whole. To keep them per code, record the codes in Companies &amp; GSTINs (registration type {node.split_by}, with its City).</p>
+        {slots(null, false)}
+      </>
+    );
+  }
+  const group = (gid, label, n, content, tag) => {
+    const on = open.has(gid);
+    return (
+      <div key={gid} style={{ border: '1px solid #EEF0F6', borderRadius: 9, marginTop: 8 }}>
+        <button type="button" aria-expanded={on} onClick={() => toggle(gid)}
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, width: '100%', textAlign: 'left', border: 'none', cursor: 'pointer', fontFamily: 'inherit',
+            background: on ? '#F7F6FE' : '#FAFAFD', color: '#485570', fontSize: 13, fontWeight: 600, padding: '10px 12px', borderRadius: 8 }}>
+          <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{label}{tag}</span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <Badge tone={n ? 'green' : 'grey'}>{n} file{n === 1 ? '' : 's'}</Badge>
+            <span aria-hidden="true" style={{ display: 'inline-block', transition: 'transform .15s', transform: on ? 'rotate(90deg)' : 'none', color: C.lav }}>▶</span>
+          </span>
+        </button>
+        {on && <div style={{ padding: '8px 0 4px 14px' }}>{content}</div>}
+      </div>
+    );
+  };
+  return (
+    <>
+      {regs.map(r => group(`${node.id}@${r.id}`, r.label, data.counts[`${node.id}@${r.id}`] || 0, slots(r, !!r.inactive), r.inactive ? <> <Badge tone="grey">inactive</Badge></> : null))}
+      {loose.length > 0 && group(`${node.id}@none`, `${node.label} code not chosen (uploaded before the codes were recorded)`, loose.filter(u => u.status === 'active').length, slots(null, true))}
+    </>
+  );
+}
+
+/**
+ * One upload option: its button (several files at once) and the files uploaded there. In Other Supporting Documents (node.titled) it
+ * is "+ Add Document" instead: type the file name, choose the document, upload — one document at a time. reg: the PF code the option
+ * is shown for (Payroll → Provident Fund); noUpload: files only (an inactive code, or files from before the codes were recorded).
+ */
+function Slot({ node, reg = null, noUpload = false, data, m, sel, where, onUploaded, onDone, setErr }) {
   const input = useRef(null);
   const [busy, setBusy] = useState('');
   const [adding, setAdding] = useState(false);
@@ -187,7 +235,7 @@ function Slot({ node, data, m, sel, where, onUploaded, onDone, setErr }) {
   const [doc, setDoc] = useState(null);
   const [formErr, setFormErr] = useState('');
   const set = m.set.id;
-  const files = data.uploads.filter(u => u.slot === node.id);
+  const files = data.uploads.filter(u => u.slot === node.id && (u.reg_id || '') === (reg ? reg.id : ''));
   const label = `Upload ${node.label}`;
   // where the files went, for the message: the option (Financial Statements) or the month and the option's place in it (Payroll)
   const target = r => (where && r ? `${where} › ${String(r.upload.slot_label).split(' › ').slice(1).join(' › ')}` : node.label);
@@ -201,7 +249,7 @@ function Slot({ node, data, m, sel, where, onUploaded, onDone, setErr }) {
     if (!doc) { setFormErr('Choose the document to upload.'); return; }
     if (doc.size > m.max_upload_mb * 1024 * 1024) { setFormErr(`${doc.name} is larger than ${m.max_upload_mb} MB — not uploaded.`); return; }
     const form = new FormData();
-    form.append('entity_id', sel.entity_id); form.append('fy', sel.fy); form.append('slot', node.id); form.append('title', t); form.append('file', doc);
+    form.append('entity_id', sel.entity_id); form.append('fy', sel.fy); form.append('slot', node.id); if (reg) form.append('reg', reg.id); form.append('title', t); form.append('file', doc);
     try {
       const r = await api.dmUpload(set, form, progress);
       setBusy(''); closeForm();
@@ -220,7 +268,7 @@ function Slot({ node, data, m, sel, where, onUploaded, onDone, setErr }) {
     for (let i = 0; i < list.length; i++) {
       const f = list[i];
       const form = new FormData();
-      form.append('entity_id', sel.entity_id); form.append('fy', sel.fy); form.append('slot', node.id); form.append('file', f);
+      form.append('entity_id', sel.entity_id); form.append('fy', sel.fy); form.append('slot', node.id); if (reg) form.append('reg', reg.id); form.append('file', f);
       try {
         last = await api.dmUpload(set, form, p => setBusy(`Uploading ${list.length > 1 ? `${i + 1} of ${list.length} ` : ''}— ${p.total ? Math.round((p.loaded / p.total) * 100) : 0}%`));
         okCount += 1;
@@ -254,12 +302,12 @@ function Slot({ node, data, m, sel, where, onUploaded, onDone, setErr }) {
     <div style={{ borderTop: '1px solid #EEF0F6', padding: '10px 2px 6px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         {node.titled
-          ? (m.can_upload
+          ? (m.can_upload && !noUpload
             ? (adding ? addForm : <><Btn kind="soft" onClick={() => setAdding(true)}>+ Add Document</Btn><span style={S.small}>Type the file name, then choose the document to upload</span></>)
             : !files.length && <span style={S.muted}>No document added yet.</span>)
-          : m.can_upload
+          : m.can_upload && !noUpload
             ? <>
-              <input ref={input} type="file" multiple hidden onChange={pick} aria-label={`Choose files: ${label}`} accept={ACCEPT} />
+              <input ref={input} type="file" multiple hidden onChange={pick} aria-label={`Choose files: ${label}${reg ? ` — ${reg.label}` : ''}`} accept={ACCEPT} />
               <Btn kind="soft" disabled={!!busy} onClick={() => input.current && input.current.click()}>{busy || `⬆ ${label}`}</Btn>
               <span style={S.small}>PDF, Excel, Word, CSV, images or ZIP · up to {m.max_upload_mb} MB each · several files at once</span>
             </>

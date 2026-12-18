@@ -90,7 +90,7 @@ test('a new FY, and a registration added later, create only their own subtree', 
   pf.data_status = 'approved';
   const n0 = sim.calls.creates.length;
   await PV.apply({ graph: sim, mapping, planned: FO.plan(org, { fys: ['2026-27', '2027-28'] }) });
-  assert.equal(sim.calls.creates.length - n0, 2 * 13 + 1, 'PF code folder + 12 months, in each of the two years, + its company-documents folder');
+  assert.equal(sim.calls.creates.length - n0, 2 * 13 + 1 + 2 * 12, 'PF code folder + 12 months, in each of the two years, + its company-documents folder + its folder in each month of Documents Management → Payroll → Provident Fund');
   assert.ok(sim.calls.creates.length > before);
 });
 

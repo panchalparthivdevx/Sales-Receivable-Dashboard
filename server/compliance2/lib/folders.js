@@ -34,6 +34,7 @@ const U = require('./util');
 const V = require('./validate');
 const DE = require('./dueEngine');
 const DSETS = require('./docSets');
+const DS = require('./docSet');
 const DC = require('./docCategories');
 
 const ROOT_NAME = 'Finance & Compliance';
@@ -177,7 +178,17 @@ function plan(org, { fys = [], entityIds, trigger = 'saved', live = true, hold =
       // Documents Management categories built so far (Financial Statements, Payroll …; lib/docSets.js): a folder for every option that
       // has one, made up front (12 Dec 2026, the user's choice). The keys are those routeFile gives an upload, so the first file lands in
       // the folder already made. Options without a folder of their own (Payroll's "ECR Copy" …) keep their files in their parent's.
-      const dmTree = (list, parent) => { for (const n of list) { if (!n.folder) continue; const k = add(`${parent}|DM:${n.id.split('.').pop()}`, parent, n.folder, 'folder', e.id); if (n.children) dmTree(n.children, k); } };
+      // A node kept per registration (Payroll → Provident Fund: per PF code, 18 Dec 2026) gets a folder for each of the company's
+      // registrations of that type active in the year ("Ahmedabad_GJAHD0075001000"); its children go inside each.
+      const dmTree = (list, parent) => {
+        for (const n of list) {
+          if (!n.folder) continue;
+          const k = add(`${parent}|DM:${n.id.split('.').pop()}`, parent, n.folder, 'folder', e.id);
+          const own = n.splitBy ? regs.filter(r => r.type === n.splitBy) : [];
+          const under = own.length ? own.map(r => add(`${k}|DM:reg-${r.id}`, k, DS.regFolder(r), 'folder', e.id)) : [k];
+          if (n.children) for (const u of under) dmTree(n.children, u);
+        }
+      };
       for (const set of DSETS.SETS) dmTree(set.TREE, `${F}|C:${set.catCode}`);
     }
     for (const r of org.registrations.filter(x => x.entity_id === e.id && x.status !== 'inactive' && !ok(x))) pending.push({ entity_id: e.id, text: `${e.short_code} ${r.type} ${r.number}: not approved yet — its folders follow approval` });
@@ -386,10 +397,12 @@ function routeFile({ file, link, record, entity, org }) {
     if (!U.validFy(x.fy) || !set.isSlot(set.legacy(x.slot))) return { unrouted: 'The upload has no financial year or upload option' };
     const C = yearCat(x.fy, set.catCode);
     let parent = C;
-    for (const n of set.chain(x.slot)) parent = add(`${parent}|DM:${n.id.split('.').pop()}`, parent, n.folder);
+    // an upload made for a registration (a PF code): its folder below the split node, named as the registration is recorded today
+    const rg = x.reg_id ? (org.registrations.find(r => r.id === x.reg_id) ? DS.regInfo(org.registrations.find(r => r.id === x.reg_id)) : set.regOf(x)) : null;
+    for (const n of set.chain(x.slot, rg)) parent = add(`${parent}|DM:${n.id.split('.').pop()}`, parent, n.folder);
     // "+ Add Document" options: the file name typed by the user; elsewhere the uploaded file's own name
     const base = (x.title || String(file.original_name || 'file').replace(/\.[A-Za-z0-9]{1,6}$/, '')).slice(0, 60);
-    return { path, fy: x.fy, category: set.name, file_name: nameOf([sc, `FY${x.fy}`, set.tokenOf(x.slot), base, String(file.id).slice(-6)], ext) };
+    return { path, fy: x.fy, category: set.name, file_name: nameOf([sc, `FY${x.fy}`, set.tokenOf(x.slot, rg), base, String(file.id).slice(-6)], ext) };
   }
   return { unrouted: `The folder structure has no place for ${MODULE_LABEL[link.module] || link.module} files` };
 }

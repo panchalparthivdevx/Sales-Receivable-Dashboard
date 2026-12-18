@@ -79,6 +79,63 @@ test('OneDrive: FY / 15_Labour_and_Payroll / <month> / 01_Salary_Sheet | 02_Comp
   assert.equal(plan.nodes.filter(n => n.key.includes('|C:labour|DM:')).length, 12 * (1 + 1 + 1 + 4), 'Payroll: 84 folders per company and year');
 });
 
+test('Provident Fund per PF code: the code goes in the label, the file name and a folder of its own; counted and bundled per code', () => {
+  const DS = require('../lib/docSet');
+  assert.deepEqual(PY.SPLIT_TYPES, ['PF']);
+  assert.equal(PY.splitOf('jan.compliance.pf.ecr').id, 'jan.compliance.pf');
+  assert.equal(PY.splitOf('jan.compliance.esic.challan'), null, 'ESIC is not kept per code');
+  assert.equal(PY.publicTree()[9].children[1].children[0].split_by, 'PF');
+  const amd = DS.regInfo({ id: 'R-a', number: 'GJAHD0075001000', city: 'Ahmedabad' });
+  const vad = DS.regInfo({ id: 'R-v', number: 'GJVAD0075002000', city: 'Vadodara' });
+  assert.deepEqual([amd.label, amd.folder, amd.token], ['Ahmedabad (GJAHD0075001000)', 'Ahmedabad_GJAHD0075001000', 'Ahmedabad']);
+  assert.equal(DS.regInfo({ id: 'R-x', number: 'GJAHD0075009000' }).folder, 'GJAHD0075009000', 'no city recorded: the code alone');
+  assert.equal(PY.labelOf('jan.compliance.pf.ecr', amd), 'January › Compliance › Provident Fund › Ahmedabad (GJAHD0075001000) › ECR Copy');
+  assert.equal(PY.tokenOf('jan.compliance.pf.ecr', vad), 'Jan-PF-Vadodara-ECR');
+  const doc = PY.EMPTY();
+  const file = (id, sha, name) => ({ id, sha256: sha.repeat(64).slice(0, 64), original_name: name, size: 10, mime: 'text/plain', scan: { status: 'clean' } });
+  PY.add(doc, { fy: '2026-27', slot: 'jan.compliance.pf.ecr', file: file('F-1', '1', 'ecr amd.txt'), actor, reg: amd });
+  PY.add(doc, { fy: '2026-27', slot: 'jan.compliance.pf.ecr', file: file('F-2', '1', 'ecr amd.txt'), actor, reg: vad });   // same file, other code: allowed
+  assert.throws(() => PY.add(doc, { fy: '2026-27', slot: 'jan.compliance.pf.ecr', file: file('F-3', '1', 'again.txt'), actor, reg: amd }), /already uploaded here/);
+  PY.add(doc, { fy: '2026-27', slot: 'jan.compliance.pf.challan', file: file('F-4', '4', 'challan vad.pdf'), actor, reg: vad });
+  PY.add(doc, { fy: '2026-27', slot: 'jan.compliance.pf.other', file: file('F-5', '5', 'old.pdf'), actor });                  // before codes were recorded
+  const c = PY.counts(doc, '2026-27');
+  assert.deepEqual([c['jan.compliance.pf'], c['jan.compliance.pf@R-a'], c['jan.compliance.pf@R-v'], c['jan.compliance.pf.ecr@R-v'], c['jan.compliance@R-a']], [4, 1, 2, 1, undefined]);
+  assert.equal(doc.uploads[0].reg_label, 'Ahmedabad (GJAHD0075001000)', 'the code is kept with the upload');
+  assert.deepEqual(PY.bundle(doc, '2026-27', 'jan.compliance.pf').map(x => x.path), [
+    '10_January/02_Compliance/01_Provident_Fund/Ahmedabad_GJAHD0075001000/ECR Copy - ecr amd.txt', '10_January/02_Compliance/01_Provident_Fund/Vadodara_GJVAD0075002000/ECR Copy - ecr amd.txt',
+    '10_January/02_Compliance/01_Provident_Fund/Vadodara_GJVAD0075002000/Challan Copy - challan vad.pdf', '10_January/02_Compliance/01_Provident_Fund/Other Supporting Documents - old.pdf']);
+  assert.deepEqual(PY.bundle(doc, '2026-27', 'jan.compliance.pf@R-v').map(x => x.path.split('/').slice(-2).join('/')), ['Vadodara_GJVAD0075002000/ECR Copy - ecr amd.txt', 'Vadodara_GJVAD0075002000/Challan Copy - challan vad.pdf']);
+  assert.equal(PY.bundle(doc, '2026-27', 'jan.compliance.pf.ecr@R-a').length, 1);
+  assert.equal(PY.checkScope('jan.compliance.pf@R-a'), 'jan.compliance.pf@R-a');
+  assert.throws(() => PY.checkScope('jan.compliance.esic@R-a'), /Unknown download choice/, 'ESIC is not per code');
+  assert.throws(() => PY.checkScope('jan.compliance.pf@R-a@x'), /Unknown download choice/);
+  assert.throws(() => PY.checkScope('jan.compliance.pf@<x>'), /Unknown download choice/);
+  // a city corrected later: the bundle uses the code as recorded today
+  const now = u => (u.reg_id === 'R-a' ? DS.regInfo({ id: 'R-a', number: 'GJAHD0075001000', city: 'Ahmedabad City' }) : null);
+  assert.equal(PY.bundle(doc, '2026-27', 'jan.compliance.pf@R-a', now)[0].path.split('/')[3], 'Ahmedabad_City_GJAHD0075001000');
+});
+
+test('Provident Fund per PF code in OneDrive: each month\'s 01_Provident_Fund holds a folder per code (made up front); a file goes into its code\'s', () => {
+  const org = ORG.EMPTY();
+  const e = ORG.upsert(org, 'entity', { legal_name: 'Synthetic Payroll Limited', short_code: 'SYNPY', type: 'PUBLIC', pan: 'ZZZPY7801K', listed: false }, { actor }).record;
+  const a = ORG.upsert(org, 'registration', { entity_id: e.id, type: 'PF', number: 'GJAHD0075001000', state: 'GJ', city: 'Ahmedabad' }, { actor }).record;
+  const v = ORG.upsert(org, 'registration', { entity_id: e.id, type: 'PF', number: 'GJVAD0075002000', state: 'GJ', city: 'Vadodara' }, { actor }).record;
+  const DS = require('../lib/docSet');
+  const route = (slot, reg) => FO.routeFile({ file: { id: 'F-00000000000abc123', original_name: 'ecr.txt' }, link: { module: 'pay_doc', id: 'PYU-1' },
+    record: { id: 'PYU-1', fy: '2026-27', slot, ...(reg ? { reg_id: reg.id, reg_number: reg.number, reg_label: 'old label', reg_folder: 'Old_Folder', reg_token: 'Old' } : {}) }, entity: e, org });
+  const r = route('jan.compliance.pf.ecr', a);
+  assert.equal(r.path.map(n => n.name).join(' / '), 'FY 2026-27 / 15_Labour_and_Payroll / 10_January / 02_Compliance / 01_Provident_Fund / Ahmedabad_GJAHD0075001000', 'named as recorded today');
+  assert.equal(r.file_name, 'SYNPY_FY2026-27_Jan-PF-Ahmedabad-ECR_ecr_abc123.txt');
+  assert.equal(route('jan.compliance.pf.ecr').path.slice(-1)[0].name, '01_Provident_Fund', 'no code: the Provident Fund folder itself');
+  const plan = FO.plan(org, { fys: ['2026-27'] });
+  const planned = new Map(plan.nodes.map(n => [n.key, n]));
+  for (const reg of [a, v]) for (const n of route('mar.compliance.pf.other', reg).path) assert.equal(planned.get(n.key)?.name, n.name, n.key);
+  const pfKey = r.path.slice(-2)[0].key;
+  assert.deepEqual(plan.nodes.filter(n => n.parent === pfKey).map(n => n.name), ['Ahmedabad_GJAHD0075001000', 'Vadodara_GJVAD0075002000']);
+  assert.equal(plan.nodes.filter(n => n.key.includes('|C:labour|DM:')).length, 84 + 12 * 2, 'two codes: two more folders in each month');
+  void DS;
+});
+
 // ── Through the routes ────────────────────────────────────────────────────────
 test.describe('routes', () => {
   const sim = GS.create();
@@ -143,5 +200,43 @@ test.describe('routes', () => {
     assert.equal((await call('1', 'DELETE', `/docmgmt/payroll/${ecr.id}`)).status, 403);
     const audit = ok(await call('1', 'GET', '/audit?limit=200')).entries.map(x => x.action);
     for (const a of ['docmgmt_payroll_uploaded', 'docmgmt_payroll_withdrawn', 'docmgmt_payroll_bundle']) assert.ok(audit.includes(a), a);
+  });
+  test('Provident Fund per PF code: the company\'s codes listed; an upload needs its code once codes are recorded; files before that stay; bundles per code', async () => {
+    const G = ok(await call('1', 'POST', '/org/entity', { legal_name: 'Synthetic Two Codes Limited', short_code: 'SYNTC', type: 'PUBLIC', pan: 'ZZZTC7802K', cin: 'U74999GJ2020PLC780002', listed: false })).record;
+    const base = { entity_id: G.id, fy: '2026-27' };
+    // no PF code recorded yet: Provident Fund takes files without a code, as before
+    const early = ok(await up('ini', { ...base, slot: 'feb.compliance.pf.other' }, Buffer.from('%PDF-1.4 before codes'), 'before codes.pdf')).upload;
+    assert.equal(early.reg_id, undefined);
+    const A = ok(await call('1', 'POST', '/org/registration', { entity_id: G.id, type: 'PF', number: 'GJAHD0078001000', state: 'GJ', city: 'Ahmedabad' })).record;
+    const V = ok(await call('1', 'POST', '/org/registration', { entity_id: G.id, type: 'PF', number: 'GJVAD0078002000', state: 'GJ', city: 'Vadodara' })).record;
+    let v = ok(await call('c', 'GET', `/docmgmt/payroll?entity_id=${G.id}&fy=2026-27`));
+    assert.deepEqual(v.regs.PF.map(r => r.label), ['Ahmedabad (GJAHD0078001000)', 'Vadodara (GJVAD0078002000)']);
+    // now a code is required for Provident Fund, and only there
+    assert.match((await up('ini', { ...base, slot: 'feb.compliance.pf.ecr' }, Buffer.from('#~#ECR a'), 'ecr.txt')).body.error, /Choose the Provident Fund code: Ahmedabad \(GJAHD0078001000\), Vadodara \(GJVAD0078002000\)/);
+    const otherCo = ok(await call('1', 'POST', '/org/registration', { entity_id: (await call('1', 'GET', '/org')).body.entities.find(x => x.id !== G.id).id, type: 'PF', number: 'GJAHD0078009000', state: 'GJ', city: 'Surat' })).record;
+    assert.match((await up('ini', { ...base, slot: 'feb.compliance.pf.ecr', reg: otherCo.id }, Buffer.from('#~#ECR a'), 'ecr.txt')).body.error, /Choose one of the company's Provident Fund codes/, 'another company\'s code');
+    assert.match((await up('ini', { ...base, slot: 'feb.compliance.esic.challan', reg: A.id }, Buffer.from('%PDF-1.4 esic'), 'esic.pdf')).body.error, /not kept per registration/);
+    const ea = ok(await up('ini', { ...base, slot: 'feb.compliance.pf.ecr', reg: A.id }, Buffer.from('#~#ECR ahmedabad'), 'ecr.txt')).upload;
+    assert.equal(ea.slot_label, 'February › Compliance › Provident Fund › Ahmedabad (GJAHD0078001000) › ECR Copy');
+    ok(await up('ini', { ...base, slot: 'feb.compliance.pf.ecr', reg: V.id }, Buffer.from('#~#ECR ahmedabad'), 'ecr.txt'));      // same file for the other code: allowed
+    assert.equal((await up('ini', { ...base, slot: 'feb.compliance.pf.ecr', reg: A.id }, Buffer.from('#~#ECR ahmedabad'), 'ecr again.txt')).status, 409);
+    v = await waitFor(async () => { const x = ok(await call('c', 'GET', `/docmgmt/payroll?entity_id=${G.id}&fy=2026-27`)); return x.uploads.every(u => u.onedrive.status === 'in_onedrive') ? x : null; });
+    assert.deepEqual([v.counts['feb.compliance.pf'], v.counts[`feb.compliance.pf@${A.id}`], v.counts[`feb.compliance.pf@${V.id}`]], [3, 1, 1]);
+    assert.ok(v.uploads.some(u => u.id === early.id && !u.reg_id), 'the file from before the codes is still listed');
+    assert.match(v.uploads.find(u => u.id === ea.id).onedrive.path, /15_Labour_and_Payroll \/ 11_February \/ 02_Compliance \/ 01_Provident_Fund \/ Ahmedabad_GJAHD0078001000 \/ SYNTC_FY2026-27_Feb-PF-Ahmedabad-ECR_ecr_[0-9a-f]{6}\.txt$/);
+    assert.match(v.uploads.find(u => u.id === early.id).onedrive.path, /02_Compliance \/ 01_Provident_Fund \/ SYNTC_FY2026-27_Feb-PF-Supporting_before-codes_[0-9a-f]{6}\.pdf$/);
+    assert.match(ok(await call('c', 'GET', '/documents-index')).rows.find(r => r.id === ea.file_id).linked, /Provident Fund › Ahmedabad \(GJAHD0078001000\) › ECR Copy$/);
+    // bundles: one code, or the whole of Provident Fund
+    const one = await call('c', 'GET', `/docmgmt/payroll/bundle?entity_id=${G.id}&fy=2026-27&scope=${encodeURIComponent(`feb.compliance.pf@${A.id}`)}`);
+    assert.match(one.headers.get('content-disposition'), /SYNTC_FY2026-27_Payroll_Feb-PF-Ahmedabad\.zip/);
+    assert.deepEqual(H.unzip(one.raw).map(x => x.name), ['SYNTC_FY2026-27_Payroll/11_February/02_Compliance/01_Provident_Fund/Ahmedabad_GJAHD0078001000/ECR Copy - ecr.txt', 'SYNTC_FY2026-27_Payroll/00_Index.csv']);
+    assert.equal(H.unzip((await call('c', 'GET', `/docmgmt/payroll/bundle?entity_id=${G.id}&fy=2026-27&scope=feb.compliance.pf`)).raw).length, 4, 'both codes + the earlier file + index');
+    assert.equal((await call('c', 'GET', `/docmgmt/payroll/bundle?entity_id=${G.id}&fy=2026-27&scope=${encodeURIComponent(`feb.compliance.esic@${A.id}`)}`)).status, 400);
+    // a code marked inactive later still shows while it has files this year
+    const vNow = ok(await call('1', 'GET', '/org')).registrations.find(r => r.id === V.id);
+    ok(await call('1', 'PUT', `/org/registration/${V.id}`, { ...vNow, status: 'inactive', active_to: '2027-03-31' }));
+    v = ok(await call('c', 'GET', `/docmgmt/payroll?entity_id=${G.id}&fy=2026-27`));
+    assert.deepEqual(v.regs.PF.map(r => [r.label, !!r.inactive]), [['Ahmedabad (GJAHD0078001000)', false], ['Vadodara (GJVAD0078002000)', true]]);
+    assert.match((await up('ini', { ...base, slot: 'mar.compliance.pf.ecr', reg: V.id }, Buffer.from('#~#ECR new'), 'ecr.txt')).body.error, /Choose one of the company's Provident Fund codes/, 'no new files for an inactive code');
   });
 });

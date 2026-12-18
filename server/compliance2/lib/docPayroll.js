@@ -9,6 +9,11 @@
  *        Professional Tax            Challan Copy · Payment Receipt Copy · Other Supporting Documents   (fields not given by the user —
  *        Labour Welfare Fund         Challan Copy · Payment Receipt Copy · Other Supporting Documents    the ESIC list used; easy to change)
  *
+ * Provident Fund is kept PER PF CODE (18 Dec 2026, the user: "we have 2 Provident Fund Code i.e. one is for Ahmedabad and one is for
+ * Vadodara"): its four fields are offered once for every PF registration of the company recorded in Companies & GSTINs (type PF, with
+ * its City) — splitBy: 'PF' (lib/docSet.js). Folder: … / 01_Provident_Fund / Ahmedabad_GJAHD0075001000 / <file>. A company with no
+ * PF code recorded keeps one set of fields; files uploaded before codes were recorded stay where they are ("PF code not chosen").
+ *
  * (The user wrote "Three Sub-Section" and named four — PF, ESIC, Professional Tax, Labour Welfare Fund — all four are here; ESIC was
  * "four attachment fields" with three named — the three named are here.)
  *
@@ -41,7 +46,7 @@ const TREE = MONTHS.map(([m, label, token], i) => ({
   children: [
     { id: `${m}.salary`, no: 1, label: 'Salary Sheet', folder: '01_Salary_Sheet', token: 'SalarySheet', kind: 'pay_salary' },
     { id: `${m}.compliance`, no: 2, label: 'Compliance', folder: '02_Compliance', token: 'Compliance', skipToken: true, children:
-      SUBS.map(([s, sl, sf, st, kind, fields]) => ({ id: `${m}.compliance.${s}`, label: sl, folder: sf, token: st, kind, children: fields(`${m}.compliance.${s}`) })) },
+      SUBS.map(([s, sl, sf, st, kind, fields]) => ({ id: `${m}.compliance.${s}`, label: sl, folder: sf, token: st, kind, ...(s === 'pf' ? { splitBy: 'PF' } : {}), children: fields(`${m}.compliance.${s}`) })) },
   ],
 }));
 
