@@ -119,7 +119,7 @@ test('OneDrive: FY / 01_Financials / 03 … 07 after the planned 01_Standalone a
   const plan = FO.plan(org, { fys: ['2026-27'] });
   const planned = new Map(plan.nodes.map(n => [n.key, n]));
   for (const slot of DF.SLOTS) for (const n of route(slot).path) assert.equal(planned.get(n.key)?.name, n.name, `${slot}: ${n.key}`);
-  assert.equal(plan.nodes.filter(n => n.key.includes('|DM:')).length, 1 + 4 + 8 + 3 + 1 + 2 + 8, 'Financial Statements: 27 folders per company and year');
+  assert.equal(plan.nodes.filter(n => n.key.includes('|C:financials|DM:')).length, 1 + 4 + 8 + 3 + 1 + 2 + 8, 'Financial Statements: 27 folders per company and year');
   // the other categories: existing folders reused, 17–21 new, added categories 22, 23 … (in the order they were added)
   const F = `E:${e.id}|FY:2026-27`;
   const fyKids = plan.nodes.filter(n => n.parent === F).map(n => n.name);

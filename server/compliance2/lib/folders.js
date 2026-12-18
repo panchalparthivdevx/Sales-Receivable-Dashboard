@@ -33,7 +33,7 @@
 const U = require('./util');
 const V = require('./validate');
 const DE = require('./dueEngine');
-const DF = require('./docFinancials');
+const DSETS = require('./docSets');
 const DC = require('./docCategories');
 
 const ROOT_NAME = 'Finance & Compliance';
@@ -128,10 +128,6 @@ function plan(org, { fys = [], entityIds, trigger = 'saved', live = true, hold =
           for (const p of byFreq[freq]) { const P = add(`${PR}|P:${p.key}`, PR, periodName(p), 'period', e.id); for (const d of FIN_DOCS) add(`${P}|D:${d}`, P, d, 'doc', e.id); }
         }
       }
-      // Documents Management → Financial Statements: a folder for every upload option, made up front (12 Dec 2026, the user's choice);
-      // the keys are those routeFile gives an upload, so the first file lands in the folder already made
-      const dmTree = (list, parent) => { for (const n of list) { const k = add(`${parent}|DM:${n.id.split('.').pop()}`, parent, n.folder, 'folder', e.id); if (n.children) dmTree(n.children, k); } };
-      dmTree(DF.TREE, fin);
       const regs = org.registrations.filter(r => r.entity_id === e.id && ok(r) && (!r.active_from || r.active_from <= end) && (!r.active_to || r.active_to >= start));
       // 02 GST — one folder per GSTIN (several in one state are separate)
       const gst = cat('gst');
@@ -178,6 +174,11 @@ function plan(org, { fys = [], entityIds, trigger = 'saved', live = true, hold =
       for (const c of MORE_CATS) cat(c);                                  // their sub-folders are made as documents arrive
       for (const c of DM_CATS) cat(c);                                    // Documents Management: 17_Banking … 21_Audit
       for (const a of dmAdded) add(`${F}|C:${a.code}`, F, a.name, 'category', e.id);   // categories added by users: 22, 23 …
+      // Documents Management categories built so far (Financial Statements, Payroll …; lib/docSets.js): a folder for every option that
+      // has one, made up front (12 Dec 2026, the user's choice). The keys are those routeFile gives an upload, so the first file lands in
+      // the folder already made. Options without a folder of their own (Payroll's "ECR Copy" …) keep their files in their parent's.
+      const dmTree = (list, parent) => { for (const n of list) { if (!n.folder) continue; const k = add(`${parent}|DM:${n.id.split('.').pop()}`, parent, n.folder, 'folder', e.id); if (n.children) dmTree(n.children, k); } };
+      for (const set of DSETS.SETS) dmTree(set.TREE, `${F}|C:${set.catCode}`);
     }
     for (const r of org.registrations.filter(x => x.entity_id === e.id && x.status !== 'inactive' && !ok(x))) pending.push({ entity_id: e.id, text: `${e.short_code} ${r.type} ${r.number}: not approved yet — its folders follow approval` });
   }
@@ -289,7 +290,7 @@ function fileName({ task, doc, version, entity, registration, c }) {
 const SECTION_CAT = { GST: 'gst', 'Provident Fund': 'pf', ESIC: 'esic', 'Professional Tax': 'pt', 'Income Tax': 'income_tax', 'ROC / LLP': 'roc', 'SEBI / exchange': 'sebi', 'FEMA / RBI': 'fema', 'Other statutory': 'other_pay', TDS: 'tds' };
 const SLOT_LABEL = { gst_certificate: 'GSTCertificate', tan_letter: 'TANLetter', pf_letter: 'PFLetter', esic_letter: 'ESICLetter', prc_letter: 'PRCLetter', pec_letter: 'PECLetter' };
 const MODULE_LABEL = { registration: 'Registration certificate / letter', tdsw_challan: 'TDS challan (Returns and Challans)', tds_challan: 'TDS challan (section-wise register)', payment: 'Payment register', recon: 'Reconciliation', import_batch: 'Payroll import', taxaudit_payment: 'Tax-audit payment',
-  fs_doc: 'Documents Management → Financial Statements' };
+  fs_doc: 'Documents Management → Financial Statements', pay_doc: 'Documents Management → Payroll' };
 const isYm = s => /^\d{4}-\d{2}$/.test(String(s || ''));
 const monthOf = ym => DE.monthPeriod(+String(ym).slice(0, 4), +String(ym).slice(5, 7));
 const extOf = name => (String(name || '').match(/\.([A-Za-z0-9]{1,6})$/) || [null, 'bin'])[1].toLowerCase();
@@ -377,17 +378,18 @@ function routeFile({ file, link, record, entity, org }) {
     add(`${TA}|PAY`, TA, 'Payments_Clause_20b_26');
     return { path, fy, category: 'Income Tax', file_name: nameOf([sc, 'TaxAuditPayment', x.paid_date, x.reference], ext) };
   }
-  if (link.module === 'fs_doc') {
-    // Documents Management → Financial Statements: FY / 01_Financials / <section> / … / <slot> (lib/docFinancials.js)
+  const set = DSETS.byModule(link.module);
+  if (set) {
+    // Documents Management (Financial Statements, Payroll …): FY / <category folder> / <option folders> (lib/docSets.js)
     // (a folder's key is its parent's key + one step — provision.js finds the parent from the key)
     const x = record;
-    if (!U.validFy(x.fy) || !DF.isSlot(DF.legacy(x.slot))) return { unrouted: 'The upload has no financial year or upload option' };
-    const C = yearCat(x.fy, 'financials');
+    if (!U.validFy(x.fy) || !set.isSlot(set.legacy(x.slot))) return { unrouted: 'The upload has no financial year or upload option' };
+    const C = yearCat(x.fy, set.catCode);
     let parent = C;
-    for (const n of DF.chain(x.slot)) parent = add(`${parent}|DM:${n.id.split('.').pop()}`, parent, n.folder);
-    // Other Supporting Documents: the file name typed by the user; elsewhere the uploaded file's own name
+    for (const n of set.chain(x.slot)) parent = add(`${parent}|DM:${n.id.split('.').pop()}`, parent, n.folder);
+    // "+ Add Document" options: the file name typed by the user; elsewhere the uploaded file's own name
     const base = (x.title || String(file.original_name || 'file').replace(/\.[A-Za-z0-9]{1,6}$/, '')).slice(0, 60);
-    return { path, fy: x.fy, category: 'Financial Statements', file_name: nameOf([sc, `FY${x.fy}`, DF.tokenOf(x.slot), base, String(file.id).slice(-6)], ext) };
+    return { path, fy: x.fy, category: set.name, file_name: nameOf([sc, `FY${x.fy}`, set.tokenOf(x.slot), base, String(file.id).slice(-6)], ext) };
   }
   return { unrouted: `The folder structure has no place for ${MODULE_LABEL[link.module] || link.module} files` };
 }

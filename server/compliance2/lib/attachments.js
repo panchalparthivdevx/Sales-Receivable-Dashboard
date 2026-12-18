@@ -18,6 +18,8 @@ const KINDS = {
   registration_doc: 'Registration certificate / letter',
   // Documents Management → Financial Statements (lib/docFinancials.js)
   fs_financials: 'Financial statements', fs_tax_audit: 'Tax audit report', fs_itr: 'ITR acknowledgement and STI', fs_3ca_3cd: 'Form 3CA & 3CD', fs_support: 'Supporting document (financial statements)',
+  // Documents Management → Payroll (lib/docPayroll.js)
+  pay_salary: 'Salary sheet', pay_pf: 'Provident Fund document', pay_esic: 'ESIC document', pay_pt: 'Professional Tax document', pay_lwf: 'Labour Welfare Fund document',
   other: 'Other',
 };
 const EMPTY = () => ({ files: [] });

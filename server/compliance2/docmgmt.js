@@ -5,10 +5,10 @@
  * Rights: everyone with the module sees the categories; adding one = master or admin (it becomes a category for every company and,
  * once documents are kept in it, a OneDrive folder). Auditors read only. Categories are never deleted (module rule).
  *
- * 1. Financial Statements (12 Dec 2026): for a company and a financial year, files are uploaded into the options of
- * lib/docFinancials.js (Financials Q-1 … Q-4 & H-2 standalone / consolidated, Tax Audit Report, ITR Acknowledgement and STI, 3CA & 3CD,
- * Other Supporting Documents), copied to the company's OneDrive folder, and downloaded as a ZIP bundle — everything or one option.
- * Uploading / withdrawing = Initiator (prepare / file), Master data or Administer; everyone in scope views and downloads.
+ * 1. Financial Statements (12 Dec 2026) and 4. Payroll (18 Dec 2026): for a company and a financial year, files are uploaded into the
+ * options of lib/docFinancials.js / lib/docPayroll.js (one engine: lib/docSet.js; the list: lib/docSets.js), copied to the company's
+ * OneDrive folder, and downloaded as a ZIP bundle — everything or one part. Uploading / withdrawing = Initiator (prepare / file), Master
+ * data or Administer; everyone in scope views and downloads.
  */
 
 'use strict';
@@ -21,7 +21,8 @@ const AT = require('./lib/attachments');
 const BL = require('./lib/blobs');
 const EXP = require('./lib/exporter');
 const DC = require('./lib/docCategories');
-const DF = require('./lib/docFinancials');
+const DS = require('./lib/docSet');
+const DSETS = require('./lib/docSets');
 const FO = require('./lib/folders');
 
 const UPLOADERS = ['prepare', 'file', 'master'];
@@ -56,7 +57,10 @@ function mount(router, h) {
     res.json(out);
   }));
 
-  // ── 1. Financial Statements ─────────────────────────────────────────────────
+  // ── Categories with documents by company and year: 1. Financial Statements, 4. Payroll (lib/docSets.js) ──
+  // /docmgmt/fs/… and /docmgmt/payroll/… — the same routes for every set (Financial Statements kept its URLs of 12 Dec).
+  const SET = `:set(${DSETS.SETS.map(x => x.id).join('|')})`;
+  const setOf = req => DSETS.byId(req.params.set);
   /** The company (visible to the user) and year of a request */
   const companyOf = async (src, req, entityId) => {
     const { org } = await S.load(src, req.c2.sp, ['org']);
@@ -64,7 +68,7 @@ function mount(router, h) {
     if (!e || !AC.canSeeEntity(req.c2.actor, e.id)) throw U.httpError(400, 'Choose the company');
     return e;
   };
-  const yearOf = (req, fy) => DF.checkFy(String(fy || ''), S.todayFor(req.c2.sp, {}));
+  const yearOf = (req, fy) => DS.checkFy(String(fy || ''), S.todayFor(req.c2.sp, {}));
   /** Where a stored file stands in OneDrive (its copy record, written by index.js copyFile) */
   const placeOf = (f, od) => {
     const r = f?.remote;
@@ -75,83 +79,88 @@ function mount(router, h) {
     return { status: 'waiting', reason: r?.reason || 'Not copied yet' };
   };
 
-  router.get('/docmgmt/fs/meta', gate(), wrap(async (req, res) => {
+  router.get(`/docmgmt/${SET}/meta`, gate(), wrap(async (req, res) => {
     const { sp, actor } = req.c2;
+    const set = setOf(req);
     const { org } = await S.load(store, sp, ['org']);
     const companies = S.visibleEntities(org, actor).map(e => ({ id: e.id, short_code: e.short_code, legal_name: e.legal_name, inactive: e.status === 'inactive' }))
       .sort((a, b) => Number(a.inactive) - Number(b.inactive) || String(a.short_code).localeCompare(String(b.short_code)));
-    res.json({ companies, fys: DF.fyList(S.todayFor(sp, {})), tree: DF.publicTree(), can_upload: canUpload(actor), max_upload_mb: h.maxMb(req.c2.settings) });
+    res.json({ set: { id: set.id, name: set.name, pick: set.pick }, companies, fys: DS.fyList(S.todayFor(sp, {})), tree: set.publicTree(), can_upload: canUpload(actor), max_upload_mb: h.maxMb(req.c2.settings) });
   }));
 
-  router.get('/docmgmt/fs', gate(), wrap(async (req, res) => {
+  router.get(`/docmgmt/${SET}`, gate(), wrap(async (req, res) => {
     const { sp } = req.c2;
+    const set = setOf(req);
     const e = await companyOf(store, req, req.query.entity_id);
     const fy = yearOf(req, req.query.fy);
-    const doc = await store.read(DF.KEY(sp, e.id), DF.EMPTY());
+    const doc = await store.read(set.KEY(sp, e.id), set.EMPTY());
     const { files } = await S.load(store, sp, ['files']);
     const od = await h.oneDrive(sp);
     const byId = new Map(files.files.map(f => [f.id, f]));
-    // a first-version Other Supporting Documents option is shown under its period (DF.legacy)
-    const uploads = doc.uploads.filter(u => u.fy === fy).map(u => ({ ...u, slot: DF.legacy(u.slot), slot_label: DF.labelOf(u.slot), onedrive: placeOf(byId.get(u.file_id), od) }))
+    // an upload under an option of an earlier version is shown where it belongs now (set.legacy)
+    const uploads = doc.uploads.filter(u => u.fy === fy).map(u => ({ ...u, slot: set.legacy(u.slot), slot_label: set.labelOf(u.slot), onedrive: placeOf(byId.get(u.file_id), od) }))
       .sort((a, b) => String(b.at).localeCompare(String(a.at)));
-    res.json({ entity: { id: e.id, short_code: e.short_code, legal_name: e.legal_name }, fy, uploads, counts: DF.counts(doc, fy), onedrive: od });
+    res.json({ entity: { id: e.id, short_code: e.short_code, legal_name: e.legal_name }, fy, uploads, counts: set.counts(doc, fy), onedrive: od });
   }));
 
-  router.post('/docmgmt/fs/upload', gate(UPLOADERS), upload.single('file'), wrap(async (req, res) => {
+  router.post(`/docmgmt/${SET}/upload`, gate(UPLOADERS), upload.single('file'), wrap(async (req, res) => {
     writer(req);
     const { sp, actor, settings } = req.c2;
+    const set = setOf(req);
     const b = req.body || {};
     const e = await companyOf(store, req, b.entity_id);
     const fy = yearOf(req, b.fy);
-    const slot = DF.checkSlot(b.slot);
-    const title = DF.titleFor(slot, b.title);                          // Other Supporting Documents: the typed file name (required)
+    const slot = set.checkSlot(b.slot);
+    const title = set.titleFor(slot, b.title);                         // "+ Add Document" options: the typed file name (required)
     const prepared = await DOC.prepare(sp, req.file, { maxMb: h.maxMb(settings) });
     const out = await store.transaction(async t => {
       const { files } = await S.load(t, sp, ['files']);
-      const doc = await t.get(DF.KEY(sp, e.id), DF.EMPTY());
+      const doc = await t.get(set.KEY(sp, e.id), set.EMPTY());
       // each upload is a file record of its own (copied into its own option's folder), even when the same content is stored already
-      const f = AT.add(files, { prepared, entity_id: e.id, kind: DF.kindOf(slot), actor, sample: sp === 'demo', separate: true });
-      const u = DF.add(doc, { fy, slot, file: f, actor, title });
-      AT.addLink(f, { module: 'fs_doc', id: u.id });
+      const f = AT.add(files, { prepared, entity_id: e.id, kind: set.kindOf(slot), actor, sample: sp === 'demo', separate: true });
+      const u = set.add(doc, { fy, slot, file: f, actor, title });
+      AT.addLink(f, { module: set.module, id: u.id });
       S.set(t, sp, 'files', files);
-      t.set(DF.KEY(sp, e.id), doc);
-      await audit(t, req, { action: 'docmgmt_fs_uploaded', object_type: 'fs_doc', object_id: u.id, entity_id: e.id,
-        summary: `Financial Statements FY ${fy} › ${DF.labelOf(slot)}: ${title ? `"${title}" — file ` : ''}"${prepared.original_name}" (sha256 ${prepared.sha.slice(0, 12)}…, scan ${prepared.scan.status})` });
-      return { u, f, counts: DF.counts(doc, fy) };
+      t.set(set.KEY(sp, e.id), doc);
+      await audit(t, req, { action: `docmgmt_${set.id}_uploaded`, object_type: set.module, object_id: u.id, entity_id: e.id,
+        summary: `${set.name} FY ${fy} › ${set.labelOf(slot)}: ${title ? `"${title}" — file ` : ''}"${prepared.original_name}" (sha256 ${prepared.sha.slice(0, 12)}…, scan ${prepared.scan.status})` });
+      return { u, f, counts: set.counts(doc, fy) };
     });
     h.autoCopyFiles(sp, [out.f.id]);                                    // copied to the company's OneDrive folder (live: when copying is on)
-    res.json({ upload: { ...out.u, slot_label: DF.labelOf(out.u.slot) }, counts: out.counts });
+    res.json({ upload: { ...out.u, slot_label: set.labelOf(out.u.slot) }, counts: out.counts });
   }));
 
-  router.post('/docmgmt/fs/:id/withdraw', gate(UPLOADERS), wrap(async (req, res) => {
+  router.post(`/docmgmt/${SET}/:id/withdraw`, gate(UPLOADERS), wrap(async (req, res) => {
     writer(req);
     const { sp, actor } = req.c2;
+    const set = setOf(req);
     const e = await companyOf(store, req, req.body?.entity_id);
     const out = await store.transaction(async t => {
-      const doc = await t.get(DF.KEY(sp, e.id), DF.EMPTY());
-      const u = DF.withdraw(doc, String(req.params.id), req.body?.reason, actor);
-      t.set(DF.KEY(sp, e.id), doc);
-      await audit(t, req, { action: 'docmgmt_fs_withdrawn', object_type: 'fs_doc', object_id: u.id, entity_id: e.id, reason: u.withdrawn.reason,
-        summary: `Financial Statements FY ${u.fy} › ${DF.labelOf(u.slot)}: "${u.original_name}" withdrawn — ${u.withdrawn.reason}` });
-      return { u, counts: DF.counts(doc, u.fy) };
+      const doc = await t.get(set.KEY(sp, e.id), set.EMPTY());
+      const u = set.withdraw(doc, String(req.params.id), req.body?.reason, actor);
+      t.set(set.KEY(sp, e.id), doc);
+      await audit(t, req, { action: `docmgmt_${set.id}_withdrawn`, object_type: set.module, object_id: u.id, entity_id: e.id, reason: u.withdrawn.reason,
+        summary: `${set.name} FY ${u.fy} › ${set.labelOf(u.slot)}: "${u.title || u.original_name}" withdrawn — ${u.withdrawn.reason}` });
+      return { u, counts: set.counts(doc, u.fy) };
     });
     res.json({ upload: out.u, counts: out.counts });
   }));
 
   /** The download bundle: a ZIP written as it is read (streamed — large bundles are not capped online), with 00_Index.csv */
-  router.get('/docmgmt/fs/bundle', gate(), wrap(async (req, res) => {
+  router.get(`/docmgmt/${SET}/bundle`, gate(), wrap(async (req, res) => {
     const { sp } = req.c2;
+    const set = setOf(req);
     const e = await companyOf(store, req, req.query.entity_id);
     const fy = yearOf(req, req.query.fy);
-    const scope = DF.checkScope(req.query.scope);
-    const doc = await store.read(DF.KEY(sp, e.id), DF.EMPTY());
-    const list = DF.bundle(doc, fy, scope);
-    const what = scope === 'all' ? 'all documents' : DF.labelOf(scope);
+    const scope = set.checkScope(req.query.scope);
+    const doc = await store.read(set.KEY(sp, e.id), set.EMPTY());
+    const list = set.bundle(doc, fy, scope);
+    const what = scope === 'all' ? 'all documents' : set.labelOf(scope);
     if (!list.length) throw U.httpError(404, `Nothing is uploaded under ${what} for FY ${fy}`);
-    const root = `${EXP.safeName(e.short_code || 'COMPANY').replace(/\s+/g, '_')}_FY${fy}_Financial_Statements`;
-    const name = `${root}${scope === 'all' ? '' : `_${DF.tokenOf(scope)}`}.zip`.replace(/[^A-Za-z0-9_.&-]/g, '_');
-    await store.transaction(t => audit(t, req, { action: 'docmgmt_fs_bundle', object_type: 'fs_doc', object_id: `${e.id}:${fy}:${scope}`, entity_id: e.id,
-      summary: `Financial Statements FY ${fy} — ${what}: bundle of ${list.length} file(s) downloaded` }));
+    const root = `${EXP.safeName(e.short_code || 'COMPANY').replace(/\s+/g, '_')}_FY${fy}_${set.zipName}`;
+    const name = `${root}${scope === 'all' ? '' : `_${set.tokenOf(scope)}`}.zip`.replace(/[^A-Za-z0-9_.&-]/g, '_');
+    await store.transaction(t => audit(t, req, { action: `docmgmt_${set.id}_bundle`, object_type: set.module, object_id: `${e.id}:${fy}:${scope}`, entity_id: e.id,
+      summary: `${set.name} FY ${fy} — ${what}: bundle of ${list.length} file(s) downloaded` }));
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
     res.setHeader('Cache-Control', 'private, no-store');
@@ -167,9 +176,9 @@ function mount(router, h) {
         if (buf) await put(z.entry(`${root}/${x.path}`, buf));
         rows.push({ u, path: buf ? x.path : u.scan === 'infected' ? '(left out: failed the malware scan)' : '(missing from storage — restore it from the backup)' });
       }
-      const cols = [['Upload option', r => DF.labelOf(r.u.slot)], ['File name (as typed)', r => r.u.title || ''], ['File in this bundle', r => r.path], ['Original file name', r => r.u.original_name], ['Uploaded by', r => r.u.by], ['Uploaded at', r => r.u.at],
+      const cols = [['Upload option', r => set.labelOf(r.u.slot)], ['File name (as typed)', r => r.u.title || ''], ['File in this bundle', r => r.path], ['Original file name', r => r.u.original_name], ['Uploaded by', r => r.u.by], ['Uploaded at', r => r.u.at],
         ['Bytes', r => r.u.size], ['SHA-256', r => r.u.sha256], ['Malware scan', r => r.u.scan]].map(([label, get]) => ({ label, get }));
-      const context = { Company: `${e.short_code} — ${e.legal_name}`, 'Financial year': `FY ${fy}`, Bundle: what, Files: rows.filter(r => !/^\(/.test(r.path)).length, Downloaded: `${U.todayIST()} by ${req.c2.actor.name}` };
+      const context = { Company: `${e.short_code} — ${e.legal_name}`, 'Financial year': `FY ${fy}`, Category: set.name, Bundle: what, Files: rows.filter(r => !/^\(/.test(r.path)).length, Downloaded: `${U.todayIST()} by ${req.c2.actor.name}` };
       await put(z.entry(`${root}/00_Index.csv`, EXP.csv(cols, rows, context)));
       res.end(z.finish());
     } catch (err) {

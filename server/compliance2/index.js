@@ -45,7 +45,7 @@ const AT = require('./lib/attachments');
 const TDS = require('./lib/tds');
 const TC = require('./lib/tdsChallans');
 const UP = require('./lib/updates');
-const DF = require('./lib/docFinancials');
+const DSETS = require('./lib/docSets');
 const DC = require('./lib/docCategories');
 const { background } = require('../background');
 
@@ -1223,11 +1223,12 @@ function recordLookup(sp) {
       const fy = p && ta.lots.find(l => l.id === p.allocations?.[0]?.lot_id)?.fy;
       return p && { record: { ...p, fy }, label: `Tax-audit payment ${p.reference || ''} · ${p.paid_date}`, period: fy || '' };
     }
-    if (m === 'fs_doc') {                                               // Documents Management → Financial Statements (docmgmt.js)
-      const key = DF.KEY(sp, entityId);
-      if (!cache.has(key)) cache.set(key, await store.read(key, DF.EMPTY()));
+    const set = DSETS.byModule(m);
+    if (set) {                                                          // Documents Management: Financial Statements, Payroll … (docmgmt.js)
+      const key = set.KEY(sp, entityId);
+      if (!cache.has(key)) cache.set(key, await store.read(key, set.EMPTY()));
       const u = cache.get(key).uploads.find(x => x.id === id);
-      return u && { record: u, label: `Financial Statements · ${DF.labelOf(u.slot)}${u.title ? ` · "${u.title}"` : ''}${u.status === 'withdrawn' ? ' (withdrawn)' : ''}`, period: `FY ${u.fy}` };
+      return u && { record: u, label: `${set.name} · ${set.labelOf(u.slot)}${u.title ? ` · "${u.title}"` : ''}${u.status === 'withdrawn' ? ' (withdrawn)' : ''}`, period: `FY ${u.fy}` };
     }
     return null;
   };
