@@ -173,6 +173,18 @@ the SHA-256 of the original bytes.
 
 **On each document version:** `remote` = `{ status: uploaded | simulated | failed | unrouted, item_id, web_url, path, file_name, error, reason, attempts, at }`.
 
+### Loans (`<sp>_loans`, `<sp>_loan_*`, 19 Dec 2026)
+
+| Store | Holds |
+|---|---|
+| `<sp>_loans` | Loan Master: `{ counters: { '<entity id>\|<FY>': last number }, loans: [loan] }`. Loan: `id` (`LN-…`), `loan_no`, `former_nos[]`, `entity_id`, `lender_id`, `category_id`, `loan_type`, `sanction_paise`, `disbursed_paise`, `rate_pct`, `rate_type`, `interest_method`, `tenure_value`, `tenure_unit`, `tenure_months`, `start_date`, `end_date`, `instalment_day` (1–31 or `last`), `escrow` (Yes/No), `status` (Draft, Active, Closed, Foreclosed, Cancelled), `status_log[]` `{ from, to, at, by, by_id, reason, date }`, `status_before_end`, `closed_on`, `rate_history[]` `{ from, rate_pct, rate_type, note }` (entry 0 = rate at sanction; later revisions add entries), `created_by/_id/_at`, `modified_by/_id/_at`, `rev`, `schema`. |
+| `<sp>_loan_lenders` | Lender Master: `{ lenders: [{ id, name, created_by, created_by_id, created_at }] }` — group-wide, one record per name (capitals / spacing ignored). |
+| `<sp>_loan_categories` | Category Master — only the categories users added: `{ categories: [{ id, name, created_by, created_by_id, created_at }] }`. Bank, NBFC, NCD, ICD, Sale & Lease Back are built in. |
+| `<sp>_loan_escrow` | `{ <loan id>: { active, holder, bank, account: { k, iv, tag, data } (AES-256-GCM), account_last4, account_len, account_fp (keyed fingerprint), ifsc, branch, updated_at, updated_by, past[≤20], inactive_since, inactive_by } }`. |
+| `<sp>_loan_clients` | `{ <loan id>: [{ id, branch, client, source (cashflow\|manual), ref, monthly_revenue_paise, lockin_end, agreement_end, fetched, added_by, added_at }] }`. |
+| `<sp>_loan_contacts` | `{ <loan id>: [{ id, name, email, mobile (+91…), primary, added_by, added_at }] }` — up to five, one primary. |
+| `<sp>_loan_hist_<loan id>` | Change history of one loan: `{ entries: [{ action, at, by, by_id, status, reason, note, changes: [{ section, field, label, kind, from, to }] }] }` — account numbers masked. |
+
 ### Roles (User Settings ticks → rights)
 
 | Tick | Rights |

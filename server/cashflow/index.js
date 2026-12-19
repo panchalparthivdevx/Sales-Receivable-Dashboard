@@ -489,6 +489,37 @@ inflowRoutes.mount(router, {
 // Rent Expense in the Client Receivables layout (14 Dec 2026) — rentRoutes.js
 rentRoutes.mount(router, { gate, wrap, bad, byName, audit, companyOf, need, today, upload });
 
+// ── Client list for other modules (read only) ─────────────────────────────────
+// Compliance Dashboard Vr.2.0 → Loans → Client Details (19 Dec 2026) offers a company's clients by branch with the terms in force today.
+// Nothing is read from Zoho here and nothing is written: only what Client Receivables already keeps (its clients, their contracts and
+// the invoices already read, months of the default view). The company is found by its Zoho organisation, else by its name.
+// → null when Cash Flow keeps no such company; else { company, as_of, rows: [{ id, branch, client, group_label, monthly_amount, lockin_end, agreement_end }] }
+const coKey = s => String(s || '').toLowerCase().replace(/\(.*?\)/g, ' ').replace(/\b(private|pvt|limited|ltd|llp|the)\b\.?/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+router.clientDirectory = async ({ orgId, name } = {}) => {
+  const cfg = await cfgNow();
+  const co = cfg.companies.find(c => orgId && String(c.org_id) === String(orgId)) || cfg.companies.find(c => name && coKey(c.name) && coKey(c.name) === coKey(name));
+  if (!co) return null;
+  const IN = require('./lib/inflow');
+  const icfg = await need().inflow.inflowCfg();
+  const t = today();
+  const rg = IN.rangeOf({ start: icfg.start_month, today: t });
+  const [doc, invoices, idx] = await Promise.all([store.read(`inflow_${co.id}`, { clients: {}, others: [], bank: {}, imports: [] }), need().inflow.loadInvoices(co.id), need().inflow.loadIndex(co.id)]);
+  const v = IN.buildInflow({ parts: [{ co, doc, invoices, rows: (idx && idx.rows) || {} }], months: rg.months, from: rg.from, icNames: icfg.intercompany_names, windowStart: M.monthStart(icfg.start_month), today: t });
+  const has = x => x !== '' && x !== null && x !== undefined;
+  const rows = [];
+  for (const g of v.groups) {
+    for (const c of g.clients) {
+      const terms = (c.contracts || []).map(k => k.now || {});
+      // dates of the main contract (the largest monthly amount), else of any item that has them; amount = all items together
+      const main = [...terms].sort((a, b) => (Number(b.monthly_amount) || 0) - (Number(a.monthly_amount) || 0))[0] || {};
+      const pick = f => (has(main[f]) ? main[f] : (terms.find(x => has(x[f])) || {})[f] || '');
+      const amounts = terms.filter(x => has(x.monthly_amount)).map(x => Number(x.monthly_amount) || 0);
+      rows.push({ id: c.key, branch: c.branch || '', client: c.client || '', group_label: g.label, monthly_amount: amounts.length ? r2(amounts.reduce((a, b) => a + b, 0)) : null, lockin_end: pick('lockin_end'), agreement_end: pick('agreement_end') });
+    }
+  }
+  return { company: co.name, as_of: t, rows };
+};
+
 // ── Errors ────────────────────────────────────────────────────────────────────
 // eslint-disable-next-line no-unused-vars
 router.use((err, req, res, next) => {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, errMsg, setContext, clean } from './compliance2/api';
 import { C, S, GlobalStyle, Note, Btn, Select, Empty } from './compliance2/ui';
 import { Pills, fyOf } from './compliance2/ui2';
@@ -21,6 +21,7 @@ import MastersTab from './compliance2/MastersTab';
 import RulesTab from './compliance2/RulesTab';
 import SettingsTab from './compliance2/SettingsTab';
 import DocumentsTab from './compliance2/DocumentsTab';
+import LoansTab from './compliance2/LoansTab';
 import TaskDrawer from './compliance2/TaskDrawer';
 
 // ─── Compliance Dashboard Vr.2.0 ──────────────────────────────────────────────
@@ -31,7 +32,7 @@ import TaskDrawer from './compliance2/TaskDrawer';
 
 const TABS = [
   ['overview', 'Overview', true], ['reports', 'Reports'], ['register', 'Compliance register', true], ['calendar', 'Calendar', true], ['gst', 'GST workspace', true],
-  ['tds', 'TDS', true], ['payroll', 'Provident Fund & PT', true], ['imports', 'Payroll imports'], ['taxaudit', 'Tax audit'], ['updates', 'Compliance Updates'],
+  ['tds', 'TDS', true], ['payroll', 'Provident Fund & PT', true], ['loans', 'Loans'], ['imports', 'Payroll imports'], ['taxaudit', 'Tax audit'], ['updates', 'Compliance Updates'],
   ['coverage', 'Coverage & rules'], ['masters', 'Companies & GSTINs'], ['evidence', 'Evidence vault'], ['folders', 'Document Folders'], ['team', 'Team & approvals', true], ['prompt', 'Claude build prompt'], ['settings', 'Settings & audit'], ['documents', 'Documents Management'],
 ];
 const OLD = { approvals: 'team', workload: 'team', rules: 'coverage' };          // tab ids saved by the previous layout
@@ -81,6 +82,10 @@ export default function Compliance2() {
   const [registerView, setRegisterView] = useState(null);
   const [openTask, setOpenTask] = useState(null);
   const [stamp, setStamp] = useState(0);
+  // a tab with unsaved work (the loan form) may hold back a move to another tab or space until the user says so: guard(go) → false = it asked
+  const leaveGuard = useRef(null);
+  const setLeaveGuard = useCallback(fn => { leaveGuard.current = fn; }, []);
+  const leave = useCallback(go => { const g = leaveGuard.current; if (g && g(go) === false) return; go(); }, []);
 
   setContext({ space, persona });
   const loadAll = useCallback(() => {
@@ -126,7 +131,7 @@ export default function Compliance2() {
             </div>
           )}
           <div role="group" aria-label="Data space" style={{ display: 'flex', background: '#1C2846', border: '1px solid #3A4870', borderRadius: 10, padding: 3 }}>
-            {[['live', 'Live'], ['demo', 'Demo']].map(([k, l]) => <Btn key={k} small kind={space === k ? 'primary' : 'onNavy'} onClick={() => switchSpace(k)} aria-pressed={space === k} style={{ border: 'none' }}>{l}</Btn>)}
+            {[['live', 'Live'], ['demo', 'Demo']].map(([k, l]) => <Btn key={k} small kind={space === k ? 'primary' : 'onNavy'} onClick={() => leave(() => switchSpace(k))} aria-pressed={space === k} style={{ border: 'none' }}>{l}</Btn>)}
           </div>
           <div style={{ textAlign: 'right' }}>
             <span style={{ display: 'inline-block', border: '1px solid #9A86E4', color: '#C9BFEE', background: demo ? '#2A2560' : '#163A3A', borderRadius: 4, padding: '3px 8px', fontSize: 11, letterSpacing: 0.5 }}>{demo ? 'INTERACTIVE REVIEW DEMO' : 'LIVE SPACE'}</span>
@@ -140,7 +145,7 @@ export default function Compliance2() {
         {err && <Note tone="error">{err}</Note>}
         <nav className="c2-tabs" aria-label="Compliance sections" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 18 }}>
           {TABS.map(([id, label]) => (
-            <button key={id} type="button" aria-current={tab === id ? 'page' : undefined} onClick={() => { setTab(id); if (id === 'register') setRegisterView(null); if (id === 'reports') setReportPage(null); }}
+            <button key={id} type="button" aria-current={tab === id ? 'page' : undefined} onClick={() => leave(() => { setTab(id); if (id === 'register') setRegisterView(null); if (id === 'reports') setReportPage(null); })}
               style={{ border: 'none', borderRadius: 9, padding: '10px 13px', fontSize: 13, cursor: 'pointer', fontFamily: 'inherit', background: tab === id ? '#6554C5' : 'transparent', color: tab === id ? '#fff' : '#485570', boxShadow: tab === id ? '0 3px 10px #6554C51a' : 'none', fontWeight: tab === id ? 600 : 500 }}>{label}</button>
           ))}
         </nav>
@@ -153,6 +158,7 @@ export default function Compliance2() {
         {tab === 'gst' && <GstTab {...common} params={gstParams} />}
         {tab === 'tds' && <TdsTab {...common} params={tdsParams} />}
         {tab === 'payroll' && <PayrollTab {...common} />}
+        {tab === 'loans' && <LoansTab {...common} setLeaveGuard={setLeaveGuard} />}
         {tab === 'imports' && <ImportsTab {...common} />}
         {tab === 'taxaudit' && <TaxAuditTab {...common} />}
         {tab === 'updates' && <UpdatesTab {...common} />}

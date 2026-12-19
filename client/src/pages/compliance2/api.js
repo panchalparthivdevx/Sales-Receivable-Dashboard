@@ -103,6 +103,11 @@ export const api = {
   noteUpdate: (id, text) => post(`/updates/${id}/note`, { text }), markUpdate: (id, what, on) => post(`/updates/${id}/mark`, { what, on }), addAction: body => post('/updates/actions', body),
   setAction: (id, status) => post(`/updates/actions/${id}`, { status }), proposeRule: (id, body) => post(`/updates/${id}/propose-rule`, body), updateSettings: body => put('/updates/settings', body),
   addSource: body => post('/updates/sources', body), setSource: (id, body) => put(`/updates/sources/${id}`, body), runMonitor: () => post('/updates/run', {}, { timeout: 600000 }),
+  // Loans → Add New Loans (server/compliance2/loans.js)
+  loansMeta: () => get('/loans/meta'), loans: () => get('/loans'), loan: id => get(`/loans/${id}`), loanHistory: id => get(`/loans/${id}/history`),
+  loanDirectory: (entity_id, refresh) => get('/loans/directory', { entity_id, refresh: refresh ? '1' : '' }),
+  loanSave: (body, id) => (id ? put(`/loans/${id}`, body) : post('/loans', body)), loanStatus: (id, body) => post(`/loans/${id}/status`, body),
+  loanReveal: id => post(`/loans/${id}/reveal`, {}), loanAddCategory: name => post('/loans/categories', { name }), loanAddLender: name => post('/loans/lenders', { name }),
   reportPayments: params => get('/reports/payments', params), reportTrends: params => get('/reports/trends', params), reportTasks: params => get('/reports/tasks', params), reportRecon: (page, params) => get(`/reports/recon/${page}`, params),
 };
 

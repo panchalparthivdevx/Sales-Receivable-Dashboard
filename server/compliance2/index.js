@@ -48,6 +48,7 @@ const UP = require('./lib/updates');
 const DSETS = require('./lib/docSets');
 const DC = require('./lib/docCategories');
 const DM = require('./lib/docMaster');
+const LN = require('./lib/loans');
 const { background } = require('../background');
 
 const router = express.Router();
@@ -57,11 +58,14 @@ let usersOf = loadUsers;
 let graphOverride = null, msauthOverride = null, fetchOverride = null;
 // TDS working: the read-only Zoho reader (tests inject a stand-in), the central sync data by Zoho organisation (vendors' PAN), pacing options
 let zrOverride = null, liveZr = null, readSyncedFn = async () => null, tdswOptions = {}, gstr1Options = {};
+// Loans → Client Details: a company's clients by branch from Management Cash Flow (server/index.js hands it over; tests a stand-in)
+let clientDirectoryFn = null;
 const zohoReader = () => zrOverride || liveZr || (liveZr = require('../gstr2b/lib/zohoRead').create({}));
 router.init = (deps = {}) => {
   if (deps.loadUsers) usersOf = deps.loadUsers;
   if (deps.zr) zrOverride = deps.zr;
   if (deps.readSynced) readSyncedFn = deps.readSynced;
+  if (deps.clientDirectory !== undefined) clientDirectoryFn = deps.clientDirectory;
   if (deps.tdsWorking) tdswOptions = { ...deps.tdsWorking };
   if (deps.gstr1) gstr1Options = { ...deps.gstr1 };
   if (deps.fetcher) fetchOverride = deps.fetcher;
@@ -142,12 +146,14 @@ async function resetDemo(actor, { onlyIfEmpty } = {}) {
   const built = await DEMO.build();
   const work = await DEMO2.build({ org: built.org, snapshot: built.meta.snapshot_date });
   const old = (await store.list('demo_tasks_')).map(k => k.slice('demo_tasks_'.length));
+  const oldLoanHist = await store.list('demo_loan_hist_');
   await store.transaction(async tx => {
     if (onlyIfEmpty && (await tx.get('demo_meta', {})).initialised_at) return;
     for (const n of ['org', 'rules', 'applic', 'events', 'team', 'docs', 'meta']) S.set(tx, 'demo', n, built[n]);
     for (const n of S.WORKSPACE) S.set(tx, 'demo', n, work[n]);
     for (const fy of U.uniq([...old, ...Object.keys(built.tasksDocs)])) tx.set(T.taskKey('demo', fy), built.tasksDocs[fy] || { tasks: [] });
     tx.set('demo_folders', PV.EMPTY());                    // the simulated OneDrive starts empty again
+    for (const k of [...Object.values(LN.KEYS('demo')), ...oldLoanHist]) tx.set(k, null);   // Loans: its illustrative loans are made again on opening
     tx.set('demo_graphsim', null);
     demoSim = null;
     await AU.append(tx, 'demo', { actor, action: 'demo_reset', summary: `Demo space rebuilt with ILLUSTRATIVE data (snapshot ${built.meta.snapshot_date}): ${Object.values(built.tasksDocs).reduce((a, d) => a + d.tasks.length, 0)} sample tasks` });
@@ -1627,6 +1633,8 @@ function dmCategoryFolders(sp, actor) {
   })().catch(e => console.error('[compliance2] folders:', e.message)));
 }
 require('./docmgmt').mount(router, { gate, wrap, audit, store, upload, autoCopyFiles, oneDrive: oneDriveState, maxMb: settings => Math.min(MAX_MB(), settings.max_upload_mb || 25), categoryFolders: dmCategoryFolders, purgeReplaced: purgeReplacedLater });
+// Loans → Add New Loans (19 Dec 2026): the loan register — loans.js, lib/loans.js
+require('./loans').mount(router, { gate, wrap, audit, store, get clientDirectory() { return clientDirectoryFn; } });
 
 // ── No deletion in this module ────────────────────────────────────────────────
 // Nothing in Compliance Dashboard Vr.2.0 is deleted (3 Dec 2026, at the user's request): records are edited, closed (a registration's

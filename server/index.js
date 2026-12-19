@@ -16487,6 +16487,8 @@ compliance2.init({
     const co = Object.values(companyCtx.COMPANIES).find(c => String(c.orgId) === String(orgId));
     return co && _companyEngines[co.id] ? _companyEngines[co.id].readSyncedData(entity) : null;
   },
+  // Loans → Client Details: a company's clients by branch from Management Cash Flow → Client Receivables (read only)
+  clientDirectory: q => require('./cashflow').clientDirectory(q),
 });
 app.use('/api/compliance2', compliance2);
 
