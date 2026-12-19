@@ -43,6 +43,8 @@ export const cf = {
   addContract:   (id, body)            => axios.post(`${B}/inflow/clients/${encodeURIComponent(id)}/contracts`, body).then(d),
   saveContract:  (id, cid, body)       => axios.put(`${B}/inflow/clients/${encodeURIComponent(id)}/contracts/${cid}`, body).then(d),
   delContract:   (id, cid, company)    => axios.delete(`${B}/inflow/clients/${encodeURIComponent(id)}/contracts/${cid}`, { params: { company } }).then(d),
+  // a comment on a month's Difference (client row, or an item line's row when contract is given; empty text removes it)
+  saveDiffNote:  (id, body)            => axios.put(`${B}/inflow/clients/${encodeURIComponent(id)}/diff-notes`, body).then(d),
   delVersion:    (id, cid, from, company) => axios.delete(`${B}/inflow/clients/${encodeURIComponent(id)}/contracts/${cid}/versions/${from}`, { params: { company } }).then(d),
   // Download client list (Excel to fill in and import back) → { blob, name }
   clientList:    (company)             => axios.get(`${B}/inflow/client-list`, { params: { company }, responseType: 'blob' })

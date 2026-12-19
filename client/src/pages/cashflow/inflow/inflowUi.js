@@ -28,6 +28,13 @@ export function budgetHow(b) {
   return lines;
 }
 
+/** The team's comment on a month's Difference (19 Dec 2026), in the client's month pop-up */
+function DiffNote({ note }) {
+  if (!note) return null;
+  return <div data-diff-note-drill="1" style={{ margin: '2px 0 2px 10px', paddingLeft: 6, borderLeft: '2px solid #A7C4BC', whiteSpace: 'pre-line', color: '#18191B' }}>
+    Comment: {note.text}<span style={{ color: '#9BA8B0' }}> — {note.by}, {dtm(note.at)}</span></div>;
+}
+
 /** Sticky first columns for wide month tables */
 export const stick = (left, extra = {}) => ({ position: 'sticky', left, zIndex: 2, background: '#FFFFFF', ...extra });
 export const stickHead = (left, extra = {}) => ({ position: 'sticky', left, top: 0, zIndex: 4, background: '#F9F9F9', ...extra });
@@ -142,6 +149,8 @@ export function InflowDrill({ drill, view, onClose, onTab }) {
         <div>Monthly Billing / Contract Amount / Budgeted Amount for {longMonth(month)}: <b>{b ? inr2(b.amount) : 'not entered'}</b></div>
         {(() => { const basic = (c.cells[month] && c.cells[month].basic) || 0, d = diffOf(b && b.amount, basic);
           return d === null ? null : <div data-diff="client">Difference: Monthly Billing {inr2(b ? b.amount : 0)} less Basic Amount {inr2(basic)} = <b style={d < -0.5 ? { color: '#B91C1C' } : {}}>{inr2(d)}</b></div>; })()}
+        <DiffNote note={(c.diff_notes || {})[month]} />
+
         {(c.contracts || []).map(k => {
           const kb = k.budget[month], kc = k.cells[month];
           const diff = kb || kc ? diffOf(kb && kb.amount, kc && kc.amt) : null;
@@ -149,6 +158,7 @@ export function InflowDrill({ drill, view, onClose, onTab }) {
             <div key={k.id} style={{ paddingLeft: 10, marginTop: 3 }} data-item-line={k.item_name}>
               <div><b>{k.item_name || '(item not chosen)'}</b>: {kb ? inr2(kb.amount) : 'no amount this month'} · invoiced {kc ? inr2(kc.amt) : inr2(0)}{diff !== null ? <span style={{ color: diff < -0.5 ? '#B91C1C' : undefined }}> · Difference {inr2(diff)}</span> : null}</div>
               {budgetHow(kb).map((l, i) => <div key={i} style={{ paddingLeft: 10 }}>{l}</div>)}
+              <DiffNote note={(k.diff_notes || {})[month]} />
             </div>
           );
         })}

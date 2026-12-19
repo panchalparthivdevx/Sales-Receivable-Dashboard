@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Upload, Download, Search, Trash2 } from 'lucide-react';
-import { S, Tag } from '../../billbooking/ui';
+import { S, Tag, Field, dtm } from '../../billbooking/ui';
 import { cf, errMsg, inr, inr2, dmy, monthLabel, longMonth } from '../cfApi';
-import { C } from '../cfUi';
+import { C, Modal } from '../cfUi';
 import { InflowDrill, asOfText, stick, stickHead, budgetHow, diffOf } from './inflowUi';
 import { ClientDrawer, AddClientModal, ImportDialog } from './ClientForms';
 import { TermEditor, TERM_FIELDS, fmtTerm, itemText, timelineText } from './ContractEdit';
@@ -107,6 +107,7 @@ export default function ReceivablesTab({ view, meta, rights, filters, onChanged,
   const [importing, setImporting] = useState(false);
   const [drill, setDrill] = useState(null);
   const [editing, setEditing] = useState(null);   // { client, contract, field }
+  const [noting, setNoting] = useState(null);     // the Difference whose comment is open: { c, k, m, budget, basic, basicName, drill }
   const [err, setErr] = useState('');
   const M = view.months;
   const allClients = useMemo(() => view.groups.flatMap(g => g.clients), [view]);
@@ -139,7 +140,7 @@ export default function ReceivablesTab({ view, meta, rights, filters, onChanged,
           </span></label>
         <label><span style={S.label}>Branch</span>
           <select style={S.select} value={branch} onChange={e => setBranch(e.target.value)}><option value="">All branches</option>{branches.map(b => <option key={b} value={b}>{b}</option>)}</select></label>
-        <span style={{ ...S.small, flex: 1, minWidth: 220 }}>Receivables {asOfText(view)}. Each client has an item line per Zoho item it is billed for: Monthly Billing, Item Name, agreement dates, escalation and deposit, kept here by hand{rights.plan ? ' — click a value to change it (from a date you choose, or as a correction), or download the client list, fill it in and import it' : ''}. Each month's Monthly Billing is worked out from them (pro-rata by days, rising by Escalation % from the Escalation Date and every 12 months after) unless a month has its own amount; next to it, the Difference: Monthly Billing less Basic Amount (on an item's own row, less that item's invoice lines). The other monthly columns come from Zoho. Click a client for its details, a month figure for its invoices.</span>
+        <span style={{ ...S.small, flex: 1, minWidth: 220 }}>Receivables {asOfText(view)}. Each client has an item line per Zoho item it is billed for: Monthly Billing, Item Name, agreement dates, escalation and deposit, kept here by hand{rights.plan ? ' — click a value to change it (from a date you choose, or as a correction), or download the client list, fill it in and import it' : ''}. Each month's Monthly Billing is worked out from them (pro-rata by days, rising by Escalation % from the Escalation Date and every 12 months after) unless a month has its own amount; next to it, the Difference: Monthly Billing less Basic Amount (on an item's own row, less that item's invoice lines){rights.plan ? ' — click a Difference to add a comment explaining it; the comment shows below the amount for everyone' : ' — a comment explaining it shows below the amount (click to read it)'}. The other monthly columns come from Zoho. Click a client for its details, a month figure for its invoices.</span>
         <button type="button" style={S.btn} disabled={downloading} onClick={downloadList} title="Every client and item as an Excel sheet with the hand-kept columns — fill it in and import it back"><Download size={12} /> {downloading ? 'Preparing…' : 'Download client list'}</button>
         {rights.plan && <button type="button" style={S.btn} onClick={() => setImporting(true)}><Upload size={12} /> Import from Excel</button>}
         {rights.plan && <button type="button" style={S.primary} onClick={() => setAdding(true)}><Plus size={13} /> Add New Client</button>}
@@ -150,12 +151,13 @@ export default function ReceivablesTab({ view, meta, rights, filters, onChanged,
       {view.groups.map(g => {
         const rows = g.clients.filter(match);
         return <Section key={g.key} g={g} rows={rows} filtering={filtering} months={M} view={view} canEdit={rights.plan}
-          onOpen={c => setOpen(c.key)} onDrill={setDrill} onEdit={setEditing} onSaved={msg => { setErr(''); onChanged(msg); }} onError={setErr} />;
+          onOpen={c => setOpen(c.key)} onDrill={setDrill} onEdit={setEditing} onNote={setNoting} onSaved={msg => { setErr(''); onChanged(msg); }} onError={setErr} />;
       })}
 
       {openClient && <ClientDrawer key={openClient.key} client={openClient} view={view} meta={meta} rights={rights} onClose={() => setOpen(null)} onChanged={onChanged} onDrill={setDrill} onEdit={setEditing} />}
       {adding && <AddClientModal meta={meta} company={company} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); onChanged('Client added.'); }} />}
       {importing && <ImportDialog meta={meta} company={company} onClose={() => setImporting(false)} onDone={msg => { setImporting(false); onChanged(msg); }} />}
+      {noting && <DiffNoteModal note={noting} canEdit={rights.plan} onClose={() => setNoting(null)} onSaved={msg => { setNoting(null); setErr(''); onChanged(msg); }} />}
       {editing && <TermEditor edit={editing} onClose={() => setEditing(null)} onSaved={msg => { setEditing(null); setErr(''); onChanged(msg); }} />}
       <InflowDrill drill={drill} view={view} onClose={() => setDrill(null)} onTab={onTab} />
     </div>
@@ -177,15 +179,66 @@ function sumRows(list, m) {
 const sumOf = (list, k) => list.reduce((s, c) => s + c.contracts.reduce((t, x) => t + (Number(x.now[k]) || 0), 0), 0);
 const NO_BRANCH = '(no branch)';
 const diffStyle = d => (d !== null && d < -0.5 ? C.neg : {});
-/** The Difference as a button showing the working; a click shows the invoices behind the Basic Amount */
-function DiffCell({ budget, basic, basicName = 'Basic Amount', onClick }) {
+/**
+ * The Difference as a button showing the working. On a client or item row (note given: the month's comment, or null) a click opens
+ * the comment (19 Dec 2026) and the comment shows below the amount; on a branch or total row (no note) a click shows the invoices.
+ */
+function DiffCell({ budget, basic, basicName = 'Basic Amount', note, canEdit, onClick }) {
   const d = diffOf(budget, basic);
-  if (d === null) return null;
-  return <button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} onClick={onClick}
-    title={`Monthly Billing ${inr2(budget || 0)} less ${basicName} ${inr2(basic || 0)} = ${inr2(d)}`}>{inr(d)}</button>;
+  if (d === null && !note) return null;
+  const rowCell = note !== undefined;
+  const title = [d === null ? '' : `Monthly Billing ${inr2(budget || 0)} less ${basicName} ${inr2(basic || 0)} = ${inr2(d)}`,
+    note ? `Comment: ${note.text}\n— ${note.by}, ${dtm(note.at)}` : '',
+    rowCell ? (note ? (canEdit ? 'Click to read or change the comment' : 'Click to read the comment') : canEdit ? 'Click to add a comment' : 'Click for the working and the invoices') : 'Click to see the invoices'].filter(Boolean).join('\n');
+  return <button type="button" data-diff-cell={rowCell ? '1' : undefined} style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit', ...(rowCell ? { display: 'block', width: '100%', textAlign: 'right' } : {}) }} onClick={onClick}
+    title={title}>{d === null ? '' : inr(d)}{note ? <NoteText note={note} /> : null}</button>;
+}
+/** A comment below its Difference: up to three lines (the whole text on hover and in the comment box) */
+function NoteText({ note }) {
+  return <span data-diff-note="1" style={{ display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', marginTop: 3, maxWidth: W_BUDGET, marginLeft: 'auto',
+    fontSize: '0.66rem', lineHeight: 1.3, fontWeight: 400, color: '#5D6C7B', textAlign: 'left', whiteSpace: 'pre-line', wordBreak: 'break-word', borderLeft: '2px solid #A7C4BC', paddingLeft: 4 }}>{note.text}</span>;
+}
+const NOTE_MAX = 500;
+/** The comment on one month's Difference of a client row (k null) or an item row: read it, or (Plan) add / change / remove it */
+function DiffNoteModal({ note: n, canEdit, onClose, onSaved }) {
+  const { c, k, m, budget, basic, basicName } = n;
+  const cur = ((k ? k.diff_notes : c.diff_notes) || {})[m] || null;
+  const [text, setText] = useState(cur ? cur.text : '');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const d = diffOf(budget, basic);
+  const what = `${c.client}${k ? ` · ${itemText(k)}` : ''}`;
+  async function save(t) {
+    setBusy(true); setErr('');
+    try { await cf.saveDiffNote(c.id, { ...base(c), month: m, contract: k ? k.id : undefined, text: t }); onSaved(`${what}: comment on the ${monthLabel(m)} Difference ${t.trim() ? 'saved' : 'removed'}.`); }
+    catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
+  }
+  const changed = text.trim() !== (cur ? cur.text : '');
+  return (
+    <Modal title={`Difference — ${longMonth(m)}`} sub={`${what}${c.branch ? ` — ${c.branch}` : ''}`} onClose={onClose}
+      footer={<>
+        <button type="button" style={{ ...S.ghost, marginRight: 'auto' }} onClick={() => { onClose(); n.drill(); }}>Show the invoices</button>
+        {canEdit && cur && <button type="button" style={{ ...S.ghost, color: '#B91C1C' }} disabled={busy} onClick={() => { if (window.confirm('Remove this comment? It stays in the client\'s history.')) save(''); }}>Remove comment</button>}
+        <button type="button" style={S.ghost} onClick={onClose}>{canEdit ? 'Cancel' : 'Close'}</button>
+        {canEdit && <button type="button" style={S.primary} disabled={busy || !changed || !text.trim() || text.trim().length > NOTE_MAX} onClick={() => save(text)}>{busy ? 'Saving…' : 'Save comment'}</button>}
+      </>}>
+      {err && <div style={S.error}>{err}</div>}
+      <div style={{ fontSize: '0.8rem', marginBottom: 10 }} data-diff-working="1">Monthly Billing <b>{inr2(budget || 0)}</b> less {basicName} <b>{inr2(basic || 0)}</b> = <b style={d !== null && d < -0.5 ? { color: '#B91C1C' } : {}}>{inr2(d || 0)}</b></div>
+      {canEdit ? (
+        <Field label="Comment — shown below the Difference for everyone who opens Client Receivables">
+          <textarea aria-label="Comment on the Difference" autoFocus rows={4} maxLength={NOTE_MAX + 50} style={{ ...S.input, width: '100%', resize: 'vertical', fontFamily: 'inherit' }} value={text}
+            placeholder="e.g. Extra seats billed for Nov only; credit note to follow" onChange={e => setText(e.target.value)} />
+          <div style={{ ...S.small, textAlign: 'right', color: text.trim().length > NOTE_MAX ? '#B91C1C' : undefined }}>{text.trim().length}/{NOTE_MAX}</div>
+        </Field>
+      ) : cur ? <div style={{ whiteSpace: 'pre-line', fontSize: '0.82rem', borderLeft: '2px solid #A7C4BC', paddingLeft: 8 }}>{cur.text}</div> : <div style={S.small}>No comment for this month.</div>}
+      {cur && <div style={{ ...S.small, marginTop: 4 }}>— {cur.by}, {dtm(cur.at)}</div>}
+      {cur && cur.earlier && cur.earlier.length > 0 && <details style={{ marginTop: 8, fontSize: '0.74rem' }}><summary>Earlier comments ({cur.earlier.length})</summary>
+        {cur.earlier.map((e, i) => <div key={i} style={{ marginTop: 4 }}><div style={{ whiteSpace: 'pre-line' }}>{e.text}</div><div style={S.small}>— {e.by}, {dtm(e.at)}</div></div>)}</details>}
+    </Modal>
+  );
 }
 
-function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, onEdit, onSaved, onError }) {
+function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, onEdit, onNote, onSaved, onError }) {
   const [collapsed, setCollapsed] = useState(false);
   // branches: a header row each, carrying the branch's own totals; clients show under an opened branch
   const branches = useMemo(() => {
@@ -295,7 +348,9 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                                 const openIt = () => onDrill({ kind: 'client', client: c, month: m });
                                 if (k === 'diff') {
                                   const bb = c.budget[m] ? c.budget[m].amount : 0, ba = x ? x.basic : 0;
-                                  return <td key={`${m}-${k}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC', ...diffStyle(diffOf(bb, ba)) }}><DiffCell budget={bb} basic={ba} onClick={openIt} /></td>;
+                                  const note = (c.diff_notes || {})[m] || null;
+                                  return <td key={`${m}-${k}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC', ...diffStyle(diffOf(bb, ba)) }}><DiffCell budget={bb} basic={ba} note={note} canEdit={canEdit}
+                                    onClick={() => onNote({ c, k: null, m, budget: bb, basic: ba, basicName: 'Basic Amount', drill: openIt })} /></td>;
                                 }
                                 if (!x) return <td key={`${m}-${k}`} style={st} />;
                                 if (k === 'dates') return <td key={`${m}-${k}`} style={st} title={x.dates.map(dmy).join(', ')}>{x.dates.length ? <button type="button" style={{ ...C.link, textDecoration: 'none' }} onClick={openIt}>{dmy(x.dates[0])}{x.dates.length > 1 ? <span style={S.small}> +{x.dates.length - 1}</span> : null}</button> : ''}</td>;
@@ -317,8 +372,10 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                                 if (s === 'diff') {
                                   // an item's own row has no Basic Amount column: its Basic Amount is the item's invoice lines (before tax)
                                   const kc = k.cells[m], bb = k.budget[m] ? k.budget[m].amount : 0, ba = kc ? kc.amt : 0;
-                                  return <td key={`${m}-${s}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC', ...diffStyle(diffOf(bb, ba)) }}><DiffCell budget={bb} basic={ba} basicName={`Basic Amount of the ${itemText(k)} invoice lines`}
-                                    onClick={() => (kc ? onDrill({ kind: 'list', title: `${c.client} — ${itemText(k)}`, keys: kc.invoices }) : onDrill({ kind: 'client', client: c, month: m }))} /></td>;
+                                  const basicName = `Basic Amount of the ${itemText(k)} invoice lines`;
+                                  const drillIt = () => (kc ? onDrill({ kind: 'list', title: `${c.client} — ${itemText(k)}`, keys: kc.invoices }) : onDrill({ kind: 'client', client: c, month: m }));
+                                  return <td key={`${m}-${s}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC', ...diffStyle(diffOf(bb, ba)) }}><DiffCell budget={bb} basic={ba} basicName={basicName} note={(k.diff_notes || {})[m] || null} canEdit={canEdit}
+                                    onClick={() => onNote({ c, k, m, budget: bb, basic: ba, basicName, drill: drillIt })} /></td>;
                                 }
                                 return <td key={`${m}-${s}`} style={st} />;
                               }))}

@@ -260,6 +260,7 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
     now: K.termsAt(c, today), upcoming: K.nextChange(c, today),
     versions: [...(c.versions || [])].sort((a, b) => (a.from || '').localeCompare(b.from || '')).map(v => ({ from: v.from || '', fields: { ...v.fields }, at: v.at || '', by: v.by || '', via: v.via || '' })),
     by_month: { ...(c.by_month || {}) }, budget: {}, cells: {}, versions_raw: c.versions || [],
+    diff_notes: { ...(c.diff_notes || {}) },          // the item row's comments on its Difference, per month (19 Dec 2026)
   });
 
   for (const p of parts) {
@@ -280,6 +281,7 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
         links, manual: {}, src: (s && s.src) || {}, notes: (s && s.notes) || '', history: ((s && s.history) || []).slice(-30),
         updated_by: (s && s.updated_by) || '', updated_at: (s && s.updated_at) || '', created_by: (s && s.created_by) || '', cells: {},
         contracts: K.contractsOf(s).map(contractView), budget: {},
+        diff_notes: { ...((s && s.diff_notes) || {}) },  // comments on the client row's Difference, per month: { text, by, at, earlier }
       };
       // the terms in force today of a client with one contract (for a client with several, each item line has its own)
       const one = v.contracts.length === 1 ? v.contracts[0].now : null;

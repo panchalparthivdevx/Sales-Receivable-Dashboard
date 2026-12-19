@@ -2,7 +2,7 @@
  * Management Cash Flow — Inflow routes (/api/cashflow/inflow/*): Cashflow Summary, Bank Balances, Client Receivables, Other Inflows.
  * Mounted by index.js, which hands over its gate / audit / company helpers. Rights:
  *   module ticked   everything visible (summary, tabs, drill-downs)
- *   cf_plan         clients (add, edit, link to Zoho, import) and other inflows
+ *   cf_plan         clients (add, edit, link to Zoho, import, comments on a month's Difference) and other inflows
  *   cf_config       bank account mapping, the opening month, refresh from Zoho
  * Zoho Books is only read. Manual entries live in inflow_<company> and are never touched by a refresh.
  */
@@ -44,6 +44,7 @@ function contractByMonth(c, patch, by, at, via = 'manual') {
 const termHistory = (c, changes, by, at) => changes.map(x => ({ at, by, field: `${itemLabel(c)} · ${K.LABEL[x.field] || x.field}`, from: x.from_value, to: x.to, effective: x.effective || 'from the beginning' }));
 
 const docDef = () => ({ clients: {}, others: [], bank: {}, imports: [] });
+const NOTE_MAX = 500;    // characters in a comment on a Difference
 const fail = (status, message, extra) => Object.assign(new Error(message), { status, extra });
 
 function cleanFields(body) {
@@ -377,6 +378,35 @@ function mount(router, h) {
       return [{ at: now(), by: byName(req), field: `${itemLabel(c)} · change from ${from} taken back`, from: Object.entries(v.fields).map(([k, x]) => `${K.LABEL[k] || k} ${x}`).join(', '), to: null }];
     });
     res.json({ ok: true, changed: out.changed });
+  }));
+
+  // ── A comment on a month's Difference (19 Dec 2026): why Monthly Billing and Basic Amount differ. On the client row, or on an item
+  // line's own row (contract). Empty text removes it; the comment it replaces is kept under "earlier" (last 5) and in the history.
+  // Everyone who sees the module reads it; cf_plan writes it.
+  router.put('/inflow/clients/:id/diff-notes', gate('plan'), wrap(async (req, res) => {
+    const co = companyOf(req);
+    const body = req.body || {};
+    const month = String(body.month || '');
+    if (!IC.isMonth(month)) throw fail(400, 'Choose the month');
+    if (body.text !== undefined && body.text !== null && typeof body.text !== 'string') throw fail(400, 'The comment must be text');
+    const text = String(body.text || '').replace(/\r\n?/g, '\n').trim();
+    if (text.length > NOTE_MAX) throw fail(400, `A comment can be up to ${NOTE_MAX} characters (this one has ${text.length})`);
+    const cid = body.contract ? String(body.contract) : '';
+    let note = null;
+    const out = await saveRow(req, co, String(req.params.id), row => {
+      const target = cid ? findContract(row, cid) : row;
+      const notes = { ...(target.diff_notes || {}) };
+      const cur = notes[month] || null;
+      if ((cur ? cur.text : '') === text) { note = cur; return []; }
+      const at = now(), by = byName(req);
+      if (text) {
+        const earlier = cur ? [{ text: cur.text, by: cur.by, at: cur.at }, ...(cur.earlier || [])].slice(0, 5) : [];
+        notes[month] = note = { text, by, at, ...(earlier.length ? { earlier } : {}) };
+      } else delete notes[month];
+      target.diff_notes = notes;
+      return [{ at, by, field: `Difference comment ${M.label(month)}${cid ? ` · ${itemLabel(target)}` : ''}`, from: cur ? cur.text : null, to: text || '(removed)' }];
+    });
+    res.json({ note, changed: out.changed });
   }));
 
   router.delete('/inflow/clients/:id', gate('plan'), wrap(async (req, res) => {

@@ -505,3 +505,59 @@ test('API: removing an item line added by mistake (10 Dec 2026) — the duplicat
     assert.equal((await call('3', 'DELETE', `/inflow/clients/${Z}/contracts/nope?company=devx`)).status, 404);
   } finally { close(); }
 });
+
+test('API: comments on a month\'s Difference (19 Dec 2026) — client row and item row, replace (earlier kept), remove, limits, rights; kept across a refresh and an import', async () => {
+  const { w, ctx, call, base: api, close } = await app();
+  const Z = encodeURIComponent('z:1:11');
+  const u = `/inflow/clients/${Z}/diff-notes`;
+  const base = { company: 'devx', zoho_cname: 'ACME LTD', zoho_bname: 'Amd_The First' };
+  try {
+    // a client that has no saved row yet (only Zoho invoices): the comment starts it
+    assert.equal((await call('2', 'PUT', u, { ...base, month: '2026-11', text: 'Billed for extra seats' })).status, 403, 'a viewer reads, cannot write');
+    const first = await call('3', 'PUT', u, { ...base, month: '2026-11', text: '  Billed for 2 extra seats (Nov only)\r\nagreed by mail  ' });
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.deepEqual([first.body.note.text, first.body.note.by], ['Billed for 2 extra seats (Nov only)\nagreed by mail', 'Planner P'], 'trimmed, one kind of line break');
+    let c = rowOf(await view(call), 'ACME LTD');
+    assert.deepEqual(Object.keys(c.diff_notes), ['2026-11']);
+    assert.equal(c.diff_notes['2026-11'].text, 'Billed for 2 extra seats (Nov only)\nagreed by mail');
+    assert.ok(c.history.some(h => h.field === 'Difference comment Nov-26' && h.from === null), 'in the client\'s history');
+    // the same text again changes nothing; a new text keeps the one it replaces under "earlier"
+    const same = await call('3', 'PUT', u, { ...base, month: '2026-11', text: 'Billed for 2 extra seats (Nov only)\nagreed by mail' });
+    assert.deepEqual(same.body.changed, []);
+    await call('1', 'PUT', u, { ...base, month: '2026-11', text: 'Extra seats — credit note to follow' });
+    c = rowOf(await view(call), 'ACME LTD');
+    assert.deepEqual([c.diff_notes['2026-11'].text, c.diff_notes['2026-11'].by, c.diff_notes['2026-11'].earlier.map(e => e.by)], ['Extra seats — credit note to follow', 'Admin A', ['Planner P']]);
+    // an item line's own row
+    const add = await call('3', 'POST', `/inflow/clients/${Z}/contracts`, { company: 'devx', item_id: '701', item_name: 'Facility Management Services', fields: { monthly_amount: 12000 } });
+    const cid = add.body.contract.id;
+    assert.equal((await call('3', 'PUT', u, { ...base, month: '2026-12', contract: cid, text: 'FMS billed quarterly' })).status, 200);
+    assert.equal((await call('3', 'PUT', u, { ...base, month: '2026-12', contract: 'nope', text: 'x' })).status, 404, 'unknown item line');
+    c = rowOf(await view(call), 'ACME LTD');
+    assert.equal(c.contracts.find(k => k.id === cid).diff_notes['2026-12'].text, 'FMS billed quarterly');
+    assert.equal(c.diff_notes['2026-12'], undefined, 'the item row\'s comment is not the client row\'s');
+    assert.ok(c.history.some(h => h.field === 'Difference comment Dec-26 · Facility Management Services'));
+    // limits
+    assert.equal((await call('3', 'PUT', u, { ...base, month: 'Nov-26', text: 'x' })).status, 400, 'a month is YYYY-MM');
+    const long = await call('3', 'PUT', u, { ...base, month: '2026-11', text: 'x'.repeat(501) });
+    assert.equal(long.status, 400); assert.match(long.body.error, /up to 500 characters/);
+    assert.equal((await call('3', 'PUT', u, { ...base, month: '2026-11', text: { a: 1 } })).status, 400);
+    assert.equal((await call('3', 'PUT', '/inflow/clients/bad%20id/diff-notes', { ...base, month: '2026-11', text: 'x' })).status, 400);
+    // kept when Zoho is read again (a changed invoice) and when the client list is imported back
+    w.invoices[0].last_modified_time = '2026-12-01T10:00:00+0530'; w.invoices[0].balance = 0;
+    await ctx.inflow.step('devx', { until: Date.now() + 60000 });
+    c = rowOf(await view(call), 'ACME LTD');
+    assert.equal(c.diff_notes['2026-11'].text, 'Extra seats — credit note to follow', 'kept across a refresh');
+    const list = Buffer.from(await (await fetch(`${api}/inflow/client-list?company=devx`, { headers: { 'x-user': '2' } })).arrayBuffer());
+    const imp = await upload(call, list);
+    assert.equal(imp.status, 200, JSON.stringify(imp.body));
+    c = rowOf(await view(call), 'ACME LTD');
+    assert.deepEqual([c.diff_notes['2026-11'].text, c.contracts.find(k => k.id === cid).diff_notes['2026-12'].text], ['Extra seats — credit note to follow', 'FMS billed quarterly'], 'kept across an import of the client list');
+    // removing it
+    const rm = await call('3', 'PUT', u, { ...base, month: '2026-11', text: '' });
+    assert.equal(rm.body.note, null);
+    c = rowOf(await view(call), 'ACME LTD');
+    assert.equal(c.diff_notes['2026-11'], undefined);
+    assert.ok(c.history.some(h => h.field === 'Difference comment Nov-26' && h.to === '(removed)'));
+    assert.equal(c.contracts.find(k => k.id === cid).diff_notes['2026-12'].text, 'FMS billed quarterly', 'the other comment stays');
+  } finally { close(); }
+});
