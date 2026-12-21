@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Upload, Download, Search, Undo2 } from 'lucide-react';
 import { S, Field, Tag, dtm } from '../billbooking/ui';
-import { cf, errMsg, inr, inr2, dmy, monthLabel, longMonth } from './cfApi';
+import { REG_API, errMsg, inr, inr2, dmy, monthLabel, longMonth } from './cfApi';
 import { C, Modal, Drawer } from './cfUi';
 import { stick, stickHead, budgetHow, diffOf } from './inflow/inflowUi';
 import { InlineAmount } from './inflow/ReceivablesTab';
@@ -12,6 +12,11 @@ import { TermEditor, fmtTerm, timelineText } from './inflow/ContractEdit';
 // numbers read from the bills show under its name). Fixed columns: Branch Name, Vendor Name, the hand-kept monthly amount. Per month:
 // Monthly Billing (A) — that amount, or the month's own — Difference (C) = (A) − (B), Basic Amount (B), GST, Bill Amount, Payment
 // Processed Date, Payment Processed Amount and Outstanding Amount, from the Zoho bills, payments and vendor credits.
+//
+// The same component serves Recurring Expense and Recurring AMC Expense (21 Dec 2026, the user's format = this one with "Vendor
+// Category" in front): prop register = 'electricity' | 'recurring' | 'amc' (REGS below). Those two show the Vendor Category (from
+// Zoho) as the first column and the expense heads under the vendor's name instead of meters; an AMC line brought in by the bill's
+// "AMC (Annual Main. Contract)" tag in Zoho is marked.
 
 const AMOUNT = 'Monthly Billing/ Contract Amount/ Budgeted Amount';
 const SUB = [['budget', `${AMOUNT} (A)`], ['diff', 'Difference Amount (C) = (A) − (B)'], ['basic', 'Basic Amount (B)'], ['gst', 'GST'], ['inv', 'Bill Amount'],
@@ -22,6 +27,17 @@ const lineOf = v => ({ kind: v.kind, vid: v.vid, owner: v.owner, branch: v.branc
 const asOfText = v => (v.as_of ? `as of ${dmy(v.as_of)}` : `as of today (${dmy(v.today)}), everything recorded in Zoho`);
 const diffStyle = d => (d !== null && d < -0.5 ? C.neg : {});
 const HINT = 'The amount expected every month for this vendor at this branch. A changed amount applies from its date; months before keep the earlier amount.';
+const W_CAT = 140;
+const AMC_TAG = 'Bills tagged "AMC (Annual Main. Contract)" in Zoho, booked to an account of no other tab';
+/** What differs between the tabs this component serves */
+const REGS = {
+  electricity: { key: 'electricity', label: 'Electricity Charges', short: 'electricity', meters: true, category: false, searchLabel: 'Vendor / meter', searchPh: 'Vendor or meter no. contains…',
+    what: roots => `Electricity bills (the "${roots}" accounts, also on a landlord's bill): Branch → Vendor, one line per vendor per branch, the meter / consumer numbers read from the bills under the name.` },
+  recurring: { key: 'recurring', label: 'Recurring Expense', short: 'recurring', meters: false, category: true, searchLabel: 'Vendor / category / head', searchPh: 'Vendor, category or head contains…',
+    what: roots => `Recurring expense bills — lines booked to ${roots} (or an account under them); electricity and rent lines on the same bills stay in their own tabs. Branch → Vendor, one line per vendor per branch, the expense heads under the name; Vendor Category from Zoho (the vendor master's, else the bill's).` },
+  amc: { key: 'amc', label: 'Recurring AMC Expense', short: 'AMC', meters: false, category: true, searchLabel: 'Vendor / category / head', searchPh: 'Vendor, category or head contains…',
+    what: roots => `AMC bills — lines booked to ${roots}, and the lines of bills tagged "AMC (Annual Main. Contract)" in Zoho booked to an account of no other tab (marked "AMC tag"). Branch → Vendor, one line per vendor per branch, the expense heads under the name; Vendor Category from Zoho (the vendor master's, else the bill's).` },
+};
 
 function sumRows(list, m) {
   const t = { budget: 0, basic: 0, gst: 0, inv: 0, tds: 0, received: 0, credits: 0, out: 0, n: 0, bills: [] };
@@ -34,9 +50,12 @@ function sumRows(list, m) {
 }
 const amountNow = list => list.reduce((s, v) => s + (Number(v.contract.now.monthly_amount) || 0), 0);
 
-export default function ElectricityTab({ view, meta, rights, filters, onChanged }) {
+export default function ElectricityTab({ register = 'electricity', view, meta, rights, filters, onChanged }) {
+  const reg = REGS[register] || REGS.electricity;
+  const api = REG_API[reg.key];
   const [q, setQ] = useState('');
   const [branch, setBranch] = useState('');
+  const [cat, setCat] = useState('');
   const [vendor, setVendor] = useState(null);        // vid
   const [moving, setMoving] = useState(null);        // line moved to another branch (Zoho's branch wrong)
   const [editing, setEditing] = useState(null);
@@ -45,20 +64,22 @@ export default function ElectricityTab({ view, meta, rights, filters, onChanged 
   const [downloading, setDownloading] = useState(false);
   const [err, setErr] = useState('');
   const company = filters.company === 'all' || !filters.company ? meta.companies[0].id : filters.company;
-  const t = useMemo(() => view.tables[0] || { kind: 'electricity', label: 'Electricity Charges', rows: [], totals: {} }, [view]);
+  const t = useMemo(() => view.tables[0] || { kind: reg.key, label: reg.label, rows: [], totals: {} }, [view, reg]);
   const branches = useMemo(() => [...new Set(t.rows.map(v => v.branch).filter(Boolean))].sort(), [t]);
-  const filtering = !!(q.trim() || branch);
-  const match = v => (!branch || v.branch === branch) && (!q.trim() || `${v.owner} ${v.branch} ${(v.meters || []).join(' ')}`.toLowerCase().includes(q.trim().toLowerCase()));
+  const cats = useMemo(() => [...new Set(t.rows.map(v => v.category || '—'))].sort(), [t]);
+  const filtering = !!(q.trim() || branch || cat);
+  const match = v => (!branch || v.branch === branch) && (!cat || (v.category || '—') === cat)
+    && (!q.trim() || `${v.owner} ${v.branch} ${(v.meters || []).join(' ')} ${v.category || ''} ${(v.heads || []).join(' ')}`.toLowerCase().includes(q.trim().toLowerCase()));
   const saved = msg => { setErr(''); onChanged(msg); };
   const edit = v => setEditing({
     client: { client: v.owner, branch: v.branch, company }, contract: v.contract, field: 'monthly_amount', labels: { monthly_amount: AMOUNT }, hint: HINT,
     sub: `${v.owner} — ${v.branch}`, name: `${v.owner} · ${v.branch}`,
-    save: body => cf.elecSave(v.id, { company, line: lineOf(v), fields: body.fields, from: body.from, correction: body.correction }),
+    save: body => api.save(v.id, { company, line: lineOf(v), fields: body.fields, from: body.from, correction: body.correction }),
   });
   async function downloadList() {
     setErr(''); setDownloading(true);
     try {
-      const { blob, name } = await cf.elecList(company);
+      const { blob, name } = await api.list(company);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a'); a.href = url; a.download = name;
       document.body.appendChild(a); a.click(); a.remove();
@@ -66,35 +87,37 @@ export default function ElectricityTab({ view, meta, rights, filters, onChanged 
     } catch (e) { setErr(errMsg(e)); } finally { setDownloading(false); }
   }
   const n = view.notices || {};
-  const early = n.earlier && n.earlier.electricity;
+  const early = n.earlier && n.earlier[t.kind];
 
   return (
     <div>
       <div style={{ ...S.card, padding: '0.55rem 0.9rem', display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-        <label><span style={S.label}>Vendor / meter</span>
+        <label><span style={S.label}>{reg.searchLabel}</span>
           <span style={{ position: 'relative', display: 'inline-block' }}>
             <Search size={12} style={{ position: 'absolute', left: 7, top: 9, color: '#9BA8B0' }} />
-            <input style={{ ...S.input, paddingLeft: 24, width: 200 }} value={q} placeholder="Vendor or meter no. contains…" onChange={e => setQ(e.target.value)} />
+            <input style={{ ...S.input, paddingLeft: 24, width: 200 }} value={q} placeholder={reg.searchPh} onChange={e => setQ(e.target.value)} />
           </span></label>
         <label><span style={S.label}>Branch</span>
           <select style={S.select} value={branch} onChange={e => setBranch(e.target.value)}><option value="">All branches</option>{branches.map(b => <option key={b} value={b}>{b}</option>)}</select></label>
-        <span style={{ ...S.small, flex: 1, minWidth: 220 }}>Payables {asOfText(view)}. Electricity bills (the "{((view.roots || {}).electricity || []).join(', ')}" accounts, also on a landlord's bill): Branch → Vendor, one line per vendor per branch, the meter / consumer numbers read from the bills under the name. {AMOUNT} is kept here by hand{rights.plan ? ' (click it to set or change it from a date, type a month\'s own amount in (A), or download the vendor list, fill it in and import it)' : ''}; every month shows it as (A) and the Difference (C) = (A) − (B). The other columns come from the Zoho bills, payments and vendor credits. Click a vendor to see all its branches.</span>
+        {reg.category && <label><span style={S.label}>Vendor Category</span>
+          <select style={S.select} value={cat} aria-label="Vendor Category" onChange={e => setCat(e.target.value)}><option value="">All categories</option>{cats.map(c => <option key={c} value={c}>{c === '—' ? '(none in Zoho)' : c}</option>)}</select></label>}
+        <span style={{ ...S.small, flex: 1, minWidth: 220 }}>Payables {asOfText(view)}. {reg.what(((view.roots || {})[reg.key] || []).join(', '))} {AMOUNT} is kept here by hand{rights.plan ? ' (click it to set or change it from a date, type a month\'s own amount in (A), or download the vendor list, fill it in and import it)' : ''}; every month shows it as (A) and the Difference (C) = (A) − (B). The other columns come from the Zoho bills, payments and vendor credits. Click a vendor to see all its branches.</span>
         <button type="button" style={S.btn} disabled={downloading} onClick={downloadList} title="Every vendor × branch line as an Excel sheet with the monthly amount — fill it in and import it back"><Download size={12} /> {downloading ? 'Preparing…' : 'Download vendor list'}</button>
         {rights.plan && <button type="button" style={S.btn} onClick={() => setImporting(true)}><Upload size={12} /> Import from Excel</button>}
       </div>
       {!view.coa_ready && <div style={S.notice}>Zoho has not been read yet for these bills (the chart of accounts is missing) — they fill in once the reading runs.</div>}
-      {early && early.count > 0 && <div style={S.notice}>Electricity bills dated before {monthLabel(view.from)} still unpaid: {early.count} bill(s) {inr(early.out)} — not in the months shown <button type="button" style={C.link} onClick={() => setDrill({ title: `Electricity bills before ${monthLabel(view.from)} still unpaid`, keys: n.earlier.rows.map(r => r.key) })}>show them</button></div>}
+      {early && early.count > 0 && <div style={S.notice}>{reg.label} bills dated before {monthLabel(view.from)} still unpaid: {early.count} bill(s) {inr(early.out)} — not in the months shown <button type="button" style={C.link} onClick={() => setDrill({ title: `${reg.label} bills before ${monthLabel(view.from)} still unpaid`, keys: n.earlier.rows.map(r => r.key) })}>show them</button></div>}
       {n.mismatches?.length > 0 && <div style={S.notice}>{n.mismatches.length} bill(s) differ from Zoho's balance: {n.mismatches.slice(0, 4).map(x => `${x.no} (${x.owner}: ours ${inr2(x.ours)}, Zoho ${inr2(x.zoho)})`).join('; ')}{n.mismatches.length > 4 ? ' …' : ''}</div>}
       {err && <div style={S.error}>{err} <button type="button" style={{ float: 'right', background: 'none', border: 'none', cursor: 'pointer', color: 'inherit' }} onClick={() => setErr('')}>✕</button></div>}
 
-      <Table t={t} rows={t.rows.filter(match)} filtering={filtering} months={view.months} view={view} canEdit={rights.plan} company={company}
+      <Table reg={reg} api={api} t={t} rows={t.rows.filter(match)} filtering={filtering} months={view.months} view={view} canEdit={rights.plan} company={company}
         onVendor={setVendor} onBranch={setMoving} onDrill={setDrill} onEdit={edit} onSaved={saved} onError={setErr} />
 
-      {vendor && <VendorDrawer vid={vendor} view={view} canEdit={rights.plan} company={company} onClose={() => setVendor(null)} onEdit={edit} onBranch={setMoving} onChanged={saved} onDrill={setDrill} onError={setErr} />}
-      {moving && <BranchEditor line={moving} branches={view.branches || []} company={company} onClose={() => setMoving(null)} onSaved={msg => { setMoving(null); saved(msg); }} />}
+      {vendor && <VendorDrawer reg={reg} api={api} vid={vendor} view={view} canEdit={rights.plan} company={company} onClose={() => setVendor(null)} onEdit={edit} onBranch={setMoving} onChanged={saved} onDrill={setDrill} onError={setErr} />}
+      {moving && <BranchEditor reg={reg} api={api} line={moving} branches={view.branches || []} company={company} onClose={() => setMoving(null)} onSaved={msg => { setMoving(null); saved(msg); }} />}
       {editing && <TermEditor edit={editing} onClose={() => setEditing(null)} onSaved={msg => { setEditing(null); saved(msg); }} />}
-      {importing && <ImportDialog company={company} onClose={() => setImporting(false)} onDone={msg => { setImporting(false); saved(msg); }} />}
-      {drill && <BillsModal drill={drill} view={view} onClose={() => setDrill(null)} />}
+      {importing && <ImportDialog reg={reg} api={api} company={company} onClose={() => setImporting(false)} onDone={msg => { setImporting(false); saved(msg); }} />}
+      {drill && <BillsModal reg={reg} drill={drill} view={view} onClose={() => setDrill(null)} />}
     </div>
   );
 }
@@ -114,7 +137,7 @@ function AmountCell({ v, canEdit, onEdit }) {
 }
 
 /** A month's (A): its own amount, else the line's monthly amount */
-function BudgetCell({ v, m, canEdit, company, onSaved, onError }) {
+function BudgetCell({ api, v, m, canEdit, company, onSaved, onError }) {
   const b = v.budget[m];
   const how = [...budgetHow(b), ...(b && b.src === 'default' && canEdit ? ['Type to set this month\'s own amount.'] : [])].join('\n');
   const display = b ? <span style={b.src === 'default' ? { color: '#5D6C7B' } : { fontWeight: 600 }} title={how}>{inr(b.amount)}</span> : null;
@@ -122,7 +145,7 @@ function BudgetCell({ v, m, canEdit, company, onSaved, onError }) {
   return <InlineAmount label={`Monthly Billing ${v.owner} ${v.branch} ${longMonth(m)}`} current={own} display={display}
     placeholder={b && b.src === 'default' ? String(b.amount) : ''} canEdit={canEdit} onError={onError}
     onSave={async val => {
-      await cf.elecSave(v.id, { company, line: lineOf(v), by_month: { [m]: val === '' ? null : val } });
+      await api.save(v.id, { company, line: lineOf(v), by_month: { [m]: val === '' ? null : val } });
       onSaved(`${v.owner} · ${v.branch}: ${monthLabel(m)} ${val === '' ? 'back to the monthly amount' : `set to ${inr(Number(val.replace(/[₹,\s]/g, '')))}`}.`);
     }} />;
 }
@@ -135,7 +158,8 @@ function DiffCell({ budget, basic, onClick }) {
     title={`(A) ${inr2(budget || 0)} less (B) Basic Amount ${inr2(basic || 0)} = ${inr2(d)}`}>{inr(d)}</button>;
 }
 
-function Table({ t, rows, filtering, months, view, canEdit, company, onVendor, onBranch, onDrill, onEdit, onSaved, onError }) {
+function Table({ reg, api, t, rows, filtering, months, view, canEdit, company, onVendor, onBranch, onDrill, onEdit, onSaved, onError }) {
+  const X0 = reg.category ? W_CAT : 0;           // the Vendor Category column comes first (Recurring, AMC)
   const [collapsed, setCollapsed] = useState(false);
   const tree = useMemo(() => {
     const map = new Map();
@@ -164,10 +188,13 @@ function Table({ t, rows, filtering, months, view, canEdit, company, onVendor, o
   });
   const vendorRow = v => (
     <tr key={v.id} data-line={`${v.branch}|${v.owner}`}>
-      <td style={{ ...S.td, ...stick(0), minWidth: W_BRANCH, maxWidth: W_BRANCH, paddingLeft: '1.2rem', color: '#9BA8B0', fontSize: '0.72rem' }}><BranchText v={v} canEdit={canEdit} onBranch={onBranch} /></td>
-      <td style={{ ...S.td, ...stick(W_BRANCH, { borderRight: '2px solid #DFE7E3' }), minWidth: W_VENDOR, maxWidth: W_VENDOR }}>
+      {reg.category && <td data-cat-cell="1" style={{ ...S.td, ...stick(0), minWidth: W_CAT, maxWidth: W_CAT, fontSize: '0.72rem' }} title="Vendor Category in Zoho (the vendor master's, else the latest bill's)">{v.category || <span style={S.small}>—</span>}</td>}
+      <td style={{ ...S.td, ...stick(X0), minWidth: W_BRANCH, maxWidth: W_BRANCH, paddingLeft: '1.2rem', color: '#9BA8B0', fontSize: '0.72rem' }}><BranchText v={v} canEdit={canEdit} onBranch={onBranch} /></td>
+      <td style={{ ...S.td, ...stick(X0 + W_BRANCH, { borderRight: '2px solid #DFE7E3' }), minWidth: W_VENDOR, maxWidth: W_VENDOR }}>
         <button type="button" style={{ ...C.link, textDecoration: 'none', fontWeight: 600, textAlign: 'left' }} onClick={() => onVendor(v.vid)} title="All this vendor's branches and their outstanding">{v.owner}</button>
         {v.meters && v.meters.length > 0 && <div style={S.small} title="Meter / consumer numbers read from the bill lines">{v.meters.length > 1 ? 'Meters' : 'Meter'}: {v.meters.join(', ')}</div>}
+        {reg.category && v.heads && v.heads.length > 0 && <div style={S.small} data-heads="1" title="The expense accounts (heads) its bill lines are booked to">{v.heads.join(', ')}</div>}
+        {v.tagged && <div><Tag tone="amber" title={AMC_TAG}>AMC tag in Zoho</Tag></div>}
         {moreBranches(v) > 1 && <div><Tag tone="violet" title="This vendor bills other branches too — click the name">{moreBranches(v)} branches</Tag></div>}
       </td>
       <td style={{ ...S.td, ...C.num, minWidth: W_AMOUNT, background: '#FBFDFC' }}><AmountCell v={v} canEdit={canEdit} onEdit={onEdit} /></td>
@@ -177,7 +204,7 @@ function Table({ t, rows, filtering, months, view, canEdit, company, onVendor, o
         const openIt = () => onDrill({ title: `${v.owner} — ${v.branch} — ${longMonth(m)}`, keys: x ? x.bills : [] });
         return SUB.map(([k], i) => {
           const st = { ...S.td, minWidth: W_SUB, ...(k !== 'dates' ? C.num : {}), ...first(i), ...(k === 'out' ? { fontWeight: 600 } : {}) };
-          if (k === 'budget') return <td key={`${m}-${k}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC' }}><BudgetCell v={v} m={m} canEdit={canEdit} company={company} onSaved={onSaved} onError={onError} /></td>;
+          if (k === 'budget') return <td key={`${m}-${k}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC' }}><BudgetCell api={api} v={v} m={m} canEdit={canEdit} company={company} onSaved={onSaved} onError={onError} /></td>;
           if (k === 'diff') { const ba = x ? x.basic : 0, bb = b ? b.amount : 0; return <td key={`${m}-${k}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC', ...diffStyle(diffOf(bb, ba)) }}><DiffCell budget={bb} basic={ba} onClick={openIt} /></td>; }
           if (!x) return <td key={`${m}-${k}`} style={st} />;
           if (k === 'dates') return <td key={`${m}-${k}`} style={st} title={x.dates.map(dmy).join(', ')}>{x.dates.length ? <button type="button" style={{ ...C.link, textDecoration: 'none' }} onClick={openIt}>{dmy(x.dates[0])}{x.dates.length > 1 ? <span style={S.small}> +{x.dates.length - 1}</span> : null}</button> : ''}</td>;
@@ -202,8 +229,9 @@ function Table({ t, rows, filtering, months, view, canEdit, company, onVendor, o
           <table style={{ borderCollapse: 'separate', borderSpacing: 0 }}>
             <thead>
               <tr style={{ height: H1 }}>
-                <th rowSpan={2} style={{ ...th, ...stickHead(0), minWidth: W_BRANCH, maxWidth: W_BRANCH }}>Branch Name</th>
-                <th rowSpan={2} style={{ ...th, ...stickHead(W_BRANCH, { borderRight: '2px solid #DFE7E3' }), minWidth: W_VENDOR, maxWidth: W_VENDOR }}>Vendor Name</th>
+                {reg.category && <th rowSpan={2} style={{ ...th, ...stickHead(0), minWidth: W_CAT, maxWidth: W_CAT }}>Vendor Category</th>}
+                <th rowSpan={2} style={{ ...th, ...stickHead(X0), minWidth: W_BRANCH, maxWidth: W_BRANCH }}>Branch Name</th>
+                <th rowSpan={2} style={{ ...th, ...stickHead(X0 + W_BRANCH, { borderRight: '2px solid #DFE7E3' }), minWidth: W_VENDOR, maxWidth: W_VENDOR }}>Vendor Name</th>
                 <th rowSpan={2} style={{ ...th, ...C.num, whiteSpace: 'normal', minWidth: W_AMOUNT, maxWidth: W_AMOUNT, background: '#F3F7F5', fontSize: '0.62rem' }}>{AMOUNT}</th>
                 {months.map(m => <th key={m} colSpan={SUB.length} style={{ ...th, textAlign: 'left', paddingLeft: 12, borderLeft: '2px solid #DFE7E3', background: '#EEF5F1', color: '#1C4942', fontSize: '0.74rem' }}>{monthLabel(m)}</th>)}
               </tr>
@@ -212,28 +240,30 @@ function Table({ t, rows, filtering, months, view, canEdit, company, onVendor, o
               </tr>
             </thead>
             <tbody>
-              {!rows.length && <tr><td style={{ ...S.td, ...stick(0), color: '#9BA8B0' }} colSpan={2}>No lines{filtering ? ' match the filter' : ' yet'}.</td><td style={S.td} colSpan={1 + months.length * SUB.length} /></tr>}
+              {!rows.length && <tr><td style={{ ...S.td, ...stick(0), color: '#9BA8B0' }} colSpan={reg.category ? 3 : 2}>No lines{filtering ? ' match the filter' : ' yet'}.</td><td style={S.td} colSpan={1 + months.length * SUB.length} /></tr>}
               {tree.map(([b, list]) => {
                 const isOpen = openB.has(b);
                 return (
                   <React.Fragment key={b}>
                     <tr data-branch-row={b} style={BR}>
-                      <td style={{ ...S.td, ...stick(0, BR), minWidth: W_BRANCH, maxWidth: W_BRANCH, fontWeight: 700 }}>
+                      {reg.category && <td style={{ ...S.td, ...stick(0, BR), minWidth: W_CAT, maxWidth: W_CAT }} />}
+                      <td style={{ ...S.td, ...stick(X0, BR), minWidth: W_BRANCH, maxWidth: W_BRANCH, fontWeight: 700 }}>
                         <button type="button" aria-expanded={isOpen} aria-label={`${isOpen ? 'Collapse' : 'Expand'} ${b}`} style={{ ...C.link, textDecoration: 'none', fontWeight: 700, color: '#18191B', textAlign: 'left' }} onClick={() => toggle(b)}>{isOpen ? '▾' : '▸'} {b}</button>
                       </td>
-                      <td style={{ ...S.td, ...stick(W_BRANCH, { ...BR, borderRight: '2px solid #DFE7E3' }), fontWeight: 600, color: '#1C4942' }}>Branch total <span style={{ ...S.small, fontWeight: 400 }}>· {list.length} vendor{list.length === 1 ? '' : 's'}</span></td>
+                      <td style={{ ...S.td, ...stick(X0 + W_BRANCH, { ...BR, borderRight: '2px solid #DFE7E3' }), fontWeight: 600, color: '#1C4942' }}>Branch total <span style={{ ...S.small, fontWeight: 400 }}>· {list.length} vendor{list.length === 1 ? '' : 's'}</span></td>
                       <td style={{ ...S.td, ...C.num, fontWeight: 600 }}>{amountNow(list) ? inr(amountNow(list)) : ''}</td>
-                      {months.flatMap(m => sumCells(sumRows(list, m), `${b} — Electricity`, false, m))}
+                      {months.flatMap(m => sumCells(sumRows(list, m), `${b} — ${reg.label}`, false, m))}
                     </tr>
                     {isOpen && list.map(vendorRow)}
                   </React.Fragment>
                 );
               })}
               <tr data-total-row="1" style={C.groupRow}>
-                <td style={{ ...S.td, ...stick(0, { background: '#E6F0EB' }), fontWeight: 800, borderTop: '2px solid #A7C4BC' }}>{filtering ? 'Filtered total' : 'Total — all branches'}</td>
-                <td style={{ ...S.td, ...stick(W_BRANCH, { background: '#E6F0EB', borderRight: '2px solid #DFE7E3' }), fontWeight: 800, borderTop: '2px solid #A7C4BC' }}>{t.label}</td>
+                {reg.category && <td style={{ ...S.td, ...stick(0, { background: '#E6F0EB' }), borderTop: '2px solid #A7C4BC' }} />}
+                <td style={{ ...S.td, ...stick(X0, { background: '#E6F0EB' }), fontWeight: 800, borderTop: '2px solid #A7C4BC' }}>{filtering ? 'Filtered total' : 'Total — all branches'}</td>
+                <td style={{ ...S.td, ...stick(X0 + W_BRANCH, { background: '#E6F0EB', borderRight: '2px solid #DFE7E3' }), fontWeight: 800, borderTop: '2px solid #A7C4BC' }}>{t.label}</td>
                 <td style={{ ...S.td, ...C.num, fontWeight: 700, borderTop: '2px solid #A7C4BC' }}>{inr(amountNow(rows))}</td>
-                {months.flatMap(m => sumCells(tot(m) || {}, filtering ? 'Filtered lines' : 'All branches — Electricity', true, m).map(c => React.cloneElement(c, { style: { ...c.props.style, borderTop: '2px solid #A7C4BC' } })))}
+                {months.flatMap(m => sumCells(tot(m) || {}, filtering ? 'Filtered lines' : `All branches — ${reg.label}`, true, m).map(c => React.cloneElement(c, { style: { ...c.props.style, borderTop: '2px solid #A7C4BC' } })))}
               </tr>
             </tbody>
           </table>
@@ -251,17 +281,17 @@ function BranchText({ v, canEdit, onBranch }) {
     style={{ ...C.link, textDecoration: 'none', color: 'inherit', textAlign: 'left' }} onClick={() => onBranch(v)}>{v.branch}</button> {tag}</>;
 }
 
-function BranchEditor({ line: v, branches, company, onClose, onSaved }) {
+function BranchEditor({ reg, api, line: v, branches, company, onClose, onSaved }) {
   const [val, setVal] = useState(v.branch);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   async function save(to) {
     setBusy(true); setErr('');
-    try { await cf.elecSave(v.id, { company, line: lineOf(v), branch_label: to }); onSaved(`${v.owner}: moved to ${to === v.branch_auto ? `${to} (as in Zoho)` : to}.`); }
+    try { await api.save(v.id, { company, line: lineOf(v), branch_label: to }); onSaved(`${v.owner}: moved to ${to === v.branch_auto ? `${to} (as in Zoho)` : to}.`); }
     catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
   }
   return (
-    <Modal title="Branch of this line" sub={`${v.owner} · Electricity Charges`} onClose={onClose}
+    <Modal title="Branch of this line" sub={`${v.owner} · ${reg.label}`} onClose={onClose}
       footer={<>{v.branch_label && <button type="button" style={S.ghost} disabled={busy} onClick={() => save(v.branch_auto)}>Back to Zoho's branch</button>}<button type="button" style={S.ghost} onClick={onClose}>Cancel</button>
         <button type="button" style={S.primary} disabled={busy || !val || val === v.branch} onClick={() => save(val)}>{busy ? 'Saving…' : 'Move'}</button></>}>
       {err && <div style={S.error}>{err}</div>}
@@ -272,7 +302,7 @@ function BranchEditor({ line: v, branches, company, onClose, onSaved }) {
 }
 
 /** All lines of one vendor: its branches, what is outstanding on each, the monthly amount and its dated changes */
-function VendorDrawer({ vid, view, canEdit, company, onClose, onEdit, onBranch, onChanged, onDrill, onError }) {
+function VendorDrawer({ reg, api, vid, view, canEdit, company, onClose, onEdit, onBranch, onChanged, onDrill, onError }) {
   const [busy, setBusy] = useState(false);
   const lines = view.owners[vid] || [];
   const rows = view.tables.flatMap(t => t.rows).filter(v => v.vid === vid);
@@ -281,19 +311,19 @@ function VendorDrawer({ vid, view, canEdit, company, onClose, onEdit, onBranch, 
   async function takeBack(v, from) {
     if (!window.confirm(`Take back the change from ${dmy(from)}? The amount before it applies again.`)) return;
     setBusy(true);
-    try { await cf.elecDelVersion(v.id, from, company); onChanged(`${v.owner} · ${v.branch}: change from ${dmy(from)} taken back.`); } catch (e) { onError(errMsg(e)); } finally { setBusy(false); }
+    try { await api.delVersion(v.id, from, company); onChanged(`${v.owner} · ${v.branch}: change from ${dmy(from)} taken back.`); } catch (e) { onError(errMsg(e)); } finally { setBusy(false); }
   }
   return (
     <Drawer title={name} sub={`${lines.length === 1 ? 'One branch' : `${lines.length} branches`} · outstanding ${asOfText(view)}`} onClose={onClose}>
       <div style={S.card}><div style={S.cardBody}>
         <div style={{ fontWeight: 700, fontSize: '0.84rem', marginBottom: 6 }}>Branches and outstanding</div>
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-          <thead><tr>{['Branch', 'Meters', 'Monthly amount (today)', 'Bills read', 'Outstanding'].map(h => <th key={h} style={{ ...S.th, ...(/Monthly|Bills read|Outstanding/.test(h) ? C.num : {}) }}>{h}</th>)}</tr></thead>
+          <thead><tr>{['Branch', reg.meters ? 'Meters' : 'Expense heads', 'Monthly amount (today)', 'Bills read', 'Outstanding'].map(h => <th key={h} style={{ ...S.th, ...(/Monthly|Bills read|Outstanding/.test(h) ? C.num : {}) }}>{h}</th>)}</tr></thead>
           <tbody>
             {lines.map(l => (
               <tr key={l.id} data-vendor-line={l.branch}>
                 <td style={S.td}>{l.branch}</td>
-                <td style={{ ...S.td, fontSize: '0.72rem' }}>{(l.meters || []).join(', ') || <span style={S.small}>—</span>}</td>
+                <td style={{ ...S.td, fontSize: '0.72rem' }}>{((reg.meters ? l.meters : l.heads) || []).join(', ') || <span style={S.small}>—</span>}</td>
                 <td style={{ ...S.td, ...C.num }}>{l.monthly !== '' && l.monthly !== undefined ? inr(l.monthly) : '—'}</td>
                 <td style={{ ...S.td, ...C.num }}>{l.bills}</td>
                 <td style={{ ...S.td, ...C.num, fontWeight: 600 }}>{l.bills ? <button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 600 }} onClick={() => onDrill({ title: `${name} — ${l.branch}`, keys: Object.values(view.bills).filter(x => x.row === l.key).map(x => x.key) })}>{inr(l.out)}</button> : inr(0)}</td>
@@ -334,7 +364,7 @@ function VendorDrawer({ vid, view, canEdit, company, onClose, onEdit, onBranch, 
 }
 
 /** The bills behind a figure: vendor, bill, meters, Basic, GST, Bill Amount, TDS, payments, credits, outstanding */
-function BillsModal({ drill, view, onClose }) {
+function BillsModal({ reg, drill, view, onClose }) {
   const list = (drill.keys || []).map(k => view.bills[k]).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date) || a.no.localeCompare(b.no));
   const tot = f => list.reduce((s, x) => s + (Number(f(x)) || 0), 0);
   const H = ['Vendor', 'Bill', 'Bill date', 'Basic Amount', 'GST', 'Bill Amount', 'TDS', 'Payments (date · amount)', 'Credits', 'Outstanding'];
@@ -349,7 +379,8 @@ function BillsModal({ drill, view, onClose }) {
               {list.map(x => (
                 <tr key={x.key}>
                   <td style={S.td}>{x.owner}<div style={S.small}>{x.branch}</div></td>
-                  <td style={S.td}>{x.no}{x.share < 1 ? <div style={S.small} title="This bill also has other lines (rent, CAM or something else) — the figures here are the electricity share">{Math.round(x.share * 100)}% of the bill</div> : null}
+                  <td style={S.td}>{x.no}{x.share < 1 ? <div style={S.small} title={`This bill also has other lines (another tab's or something else) — the figures here are the ${reg.short} share`}>{Math.round(x.share * 100)}% of the bill</div> : null}
+                    {x.tagged && <div><Tag tone="amber" title={AMC_TAG}>AMC tag</Tag></div>}
                     {(x.meters || []).length > 0 && <div style={S.small}>Meter {x.meters.join(', ')}</div>}
                     {x.lines.map((l, i) => <div key={i} style={{ ...S.small, maxWidth: 260 }}>{String(l.desc || l.account).split('\n')[0]} {inr2(l.amount)}</div>)}</td>
                   <td style={S.td}>{dmy(x.date)}{x.due ? <div style={S.small}>due {dmy(x.due)}</div> : null}</td>
@@ -383,7 +414,7 @@ function BillsModal({ drill, view, onClose }) {
 const ACTION = { update: ['updated', 'blue'], unchanged: ['no change', 'grey'], not_found: ['not found', 'red'], duplicate: ['skipped (duplicate)', 'red'] };
 const FIELD_SHORT = { monthly_amount: 'monthly amount', branch: 'branch' };
 
-function ImportDialog({ company, onClose, onDone }) {
+function ImportDialog({ reg, api, company, onClose, onDone }) {
   const [file, setFile] = useState(null);
   const [check, setCheck] = useState(null);
   const [err, setErr] = useState('');
@@ -392,13 +423,13 @@ function ImportDialog({ company, onClose, onDone }) {
     if (!file) { setErr('Choose the Excel file'); return; }
     setBusy(true); setErr('');
     try {
-      const r = await cf.elecImport(company, file, dry);
+      const r = await api.import(company, file, dry);
       if (dry) setCheck(r);
       else onDone(`Imported: ${r.counts.updated} line(s) updated, ${r.counts.unchanged} unchanged${r.counts.kept_app_edits ? `, ${r.counts.kept_app_edits} with edits made here kept` : ''}${r.counts.not_found ? ` — ${r.counts.not_found} row(s) not found` : ''}.`);
     } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); }
   }
   return (
-    <Modal wide title="Import the Electricity Charges vendor list" sub={`The vendor list (Download vendor list), filled in. Only "${AMOUNT}", Effective From and a changed Branch Name are taken; the bills always come from Zoho.`}
+    <Modal wide title={`Import the ${reg.label} vendor list`} sub={`The vendor list (Download vendor list), filled in. Only "${AMOUNT}", Effective From and a changed Branch Name are taken; the bills${reg.category ? ', Vendor Category and expense heads' : ''} always come from Zoho.`}
       onClose={onClose} footer={<>
         <button type="button" style={S.ghost} onClick={onClose}>Cancel</button>
         <button type="button" style={S.btn} disabled={busy || !file} onClick={() => run(true)}>{busy && !check ? 'Checking…' : 'Check the file'}</button>

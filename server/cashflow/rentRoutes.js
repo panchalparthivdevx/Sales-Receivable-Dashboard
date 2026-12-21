@@ -7,6 +7,8 @@
  *
  * Electricity Charges (/api/cashflow/elec/*, 18 Dec 2026, the user's format) are mounted from the same code: one table, a line per
  * vendor per branch, the monthly amount the only hand-kept column, entries in elec_<company>. SPECS below holds what differs.
+ * Recurring Expense (/recur/*, entries in recur_<company>) and Recurring AMC Expense (/amc/*, amc_<company>) — 21 Dec 2026 — are
+ * Electricity's layout with the Vendor Category and the expense heads; AMC also takes the lines of bills tagged AMC in Zoho.
  */
 
 'use strict';
@@ -16,13 +18,15 @@ const M = require('./lib/months');
 const IN = require('./lib/inflow');
 const K = require('./lib/contracts');
 const CL = require('./lib/classify');
+const CFG = require('./lib/config');
 const R = require('./lib/rent');
 const RL = require('./lib/rentList');
 
 const docDef = () => ({ rows: {}, imports: [] });
 const fail = (status, message) => Object.assign(new Error(message), { status });
-const CAM_ROOTS = ['Property Maintenance'];
+const CAM_ROOTS = CFG.CAM_ROOTS;
 const rootsOf = (cfg, k, def) => (cfg.categories[k] && cfg.categories[k].account_roots && cfg.categories[k].account_roots.length ? cfg.categories[k].account_roots : def);
+const defRoots = k => CFG.DEFAULTS.categories[k].account_roots;
 
 /** What differs between the registers mounted here */
 const SPECS = {
@@ -36,11 +40,20 @@ const SPECS = {
     roots: cfg => ({ electricity: rootsOf(cfg, 'electricity', ['Electricity Expense']) }),
     list: RL.elecWorkbook, listName: 'Electricity Charges vendor list', changed: 'electricity_line_changed', imported: 'electricity_import',
   },
+  recurring: {
+    path: 'recur', doc: 'recur', register: 'recurring', offices: false, fields: ['monthly_amount'], name: 'Recurring Expense', heads: true,
+    roots: cfg => ({ recurring: rootsOf(cfg, 'recurring', defRoots('recurring')) }),
+    list: RL.vendorWorkbook, listName: 'Recurring Expense vendor list', changed: 'recurring_line_changed', imported: 'recurring_import',
+  },
+  amc: {
+    path: 'amc', doc: 'amc', register: 'amc', offices: false, fields: ['monthly_amount'], name: 'Recurring AMC Expense', heads: true, claim: true,
+    roots: cfg => ({ amc: rootsOf(cfg, 'amc', defRoots('amc')) }),
+    list: RL.vendorWorkbook, listName: 'Recurring AMC Expense vendor list', changed: 'amc_line_changed', imported: 'amc_import',
+  },
 };
 
 function mount(router, h) {
-  mountRegister(router, h, SPECS.rent);
-  mountRegister(router, h, SPECS.electricity);
+  for (const spec of Object.values(SPECS)) mountRegister(router, h, spec);
 }
 
 function mountRegister(router, h, spec) {
@@ -60,8 +73,13 @@ function mountRegister(router, h, spec) {
     const [bills, coaDoc, doc, status] = await Promise.all([need().sync.loadBills(co.id), store.read(`coa_${co.id}`, null), store.read(docKey(co), docDef()), store.read(`status_${co.id}`, {})]);
     const rootList = spec.roots(req.cfg);
     const roots = Object.fromEntries(Object.entries(rootList).map(([k, r]) => [k, { account_roots: r }]));
-    const accKind = CL.accountCategories((coaDoc && coaDoc.rows) || [], roots);
-    const v = R.buildRent({ bills, accKind, doc, months: rg.months, from: rg.from, asOf, today: t, company: co, register: spec.register });
+    const coa = (coaDoc && coaDoc.rows) || [];
+    const accKind = CL.accountCategories(coa, roots);
+    // the expense head of an account: the root it is under ("Housekeeping Service" for "Housekeeping Service_Amd_Binori-3")
+    const heads = spec.heads ? CL.accountCategories(coa, Object.fromEntries(Object.values(rootList).flat().map(r => [r, { account_roots: [r] }]))) : null;
+    // AMC: a bill tagged so in Zoho brings in its lines booked outside every tab (the user's choice, 21 Dec 2026)
+    const claim = spec.claim ? { kind: spec.register, test: b => CL.claimOf(b.vc, req.cfg.categories) === spec.register, taken: CL.takenAccounts(coa, req.cfg.categories, CAM_ROOTS) } : null;
+    const v = R.buildRent({ bills, accKind, doc, months: rg.months, from: rg.from, asOf, today: t, company: co, register: spec.register, heads, claim });
     return { co, doc, view: { ...v, branches: branchesOf(bills), months: rg.months, from: rg.from, to: rg.to, as_of: asOf === IN.FAR ? '' : asOf, today: t, coa_ready: !!coaDoc, statuses: { [co.id]: status },
       roots: rootList, fields: K.LABEL } };
   }

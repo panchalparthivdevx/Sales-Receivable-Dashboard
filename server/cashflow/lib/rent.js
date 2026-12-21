@@ -18,6 +18,12 @@
  * Electricity Charges in the same layout (18 Dec 2026, the user's format): one table, Branch → Vendor (one row per vendor per branch;
  * no office numbers — the meter / consumer numbers read from the bill lines are shown under the vendor). Its hand-kept column is the
  * monthly amount only. register: 'rent' (the default) or 'electricity' picks the kinds and whether lines are split per office.
+ *
+ * Recurring Expense and Recurring AMC Expense (21 Dec 2026, the user's format = Electricity's with "Vendor Category" in front): the
+ * same one-table layout. Each line also carries its Vendor Category (the vendor master's, else its latest bill's — both from the
+ * synced Zoho lists) and its expense heads (the account roots its lines are booked to: Housekeeping Service, Security Services …).
+ * AMC: a bill tagged "AMC (Annual Main. Contract)" in Zoho brings in its lines booked outside every tab (opts.claim) — such a
+ * line is marked `tagged`.
  */
 
 'use strict';
@@ -31,11 +37,13 @@ const CL = require('./classify');
 const { r2, num, norm, FAR } = IN;
 const sum = (a, f) => a.reduce((s, x) => s + (Number(f(x)) || 0), 0);
 const KINDS = ['rent', 'cam'];
-const KIND_LABEL = { rent: 'Rent', cam: 'Maintenance (CAM)', electricity: 'Electricity Charges' };
-/** The registers in this layout: the kinds (tables) of each and whether its lines are split per office */
+const KIND_LABEL = { rent: 'Rent', cam: 'Maintenance (CAM)', electricity: 'Electricity Charges', recurring: 'Recurring Expense', amc: 'Recurring AMC Expense' };
+/** The registers in this layout: the kinds (tables) of each, whether its lines are split per office, and what a line shows */
 const REGISTERS = {
   rent: { kinds: KINDS, offices: true },
-  electricity: { kinds: ['electricity'], offices: false },
+  electricity: { kinds: ['electricity'], offices: false, meters: true },
+  recurring: { kinds: ['recurring'], offices: false, category: true },
+  amc: { kinds: ['amc'], offices: false, category: true },
 };
 const registerOf = r => REGISTERS[r] || REGISTERS.rent;
 const NOT_STATED = '';
@@ -84,9 +92,12 @@ const rowId = (kind, vid, branch, office) => `r${crypto.createHash('sha1').updat
 
 /**
  * bills: compact bills (lib/classify.compactBill); accKind: Map account id → 'rent' | 'cam'.
- * → parts [{ key, kind, office, bill fields, basic, gst, gross, tds, net, bal, pays, creds, lines }]
+ * opts: offices (split per office), meters (read meter numbers; default when not split per office), heads (Map account id → the
+ * expense head it is under), claim ({ kind, test: bill → bool, taken: Map of the accounts of every tab } — a tagged bill's lines
+ * booked outside every tab are of that kind).
+ * → parts [{ key, kind, office, bill fields, basic, gst, gross, tds, net, bal, pays, creds, lines, heads, tagged }]
  */
-function partsOf(bills, accKind, { offices = true } = {}) {
+function partsOf(bills, accKind, { offices = true, meters = !offices, heads = null, claim = null } = {}) {
   // offices named on a line, per owner × branch × kind — a line without one takes the owner's only one (an owner billing "405"
   // on some lines and nothing on others is office 405, even when the name says "404 & 405")
   const seen = new Map();
@@ -104,9 +115,11 @@ function partsOf(bills, accKind, { offices = true } = {}) {
     let allBasic = 0, allGross = 0, lineTds = 0;
     const groups = new Map();
     const nameOff = offices ? nameOffices(b.vn) : [];
+    const claims = !!(claim && claim.test(b));
     for (const l of b.lines || []) {
       allBasic += l.amt; allGross += l.amt + l.tax; lineTds += l.tds || 0;
-      const kind = accKind.get(l.acc);
+      let kind = accKind.get(l.acc), tagged = false;
+      if (!kind && claims && !(claim.taken && claim.taken.has(l.acc))) { kind = claim.kind; tagged = true; }
       if (!kind) continue;
       let off = offices ? descOffices(l.d) : [];
       if (offices && !off.length) {
@@ -115,16 +128,18 @@ function partsOf(bills, accKind, { offices = true } = {}) {
       }
       const office = officeText(off);
       const gk = `${kind}|${office}`;
-      if (!groups.has(gk)) groups.set(gk, { kind, office, basic: 0, gst: 0, tds: 0, lines: [] });
+      if (!groups.has(gk)) groups.set(gk, { kind, office, basic: 0, gst: 0, tds: 0, lines: [], tagged: false });
       const g = groups.get(gk);
       g.basic += l.amt; g.gst += l.tax; g.tds += l.tds || 0; g.lines.push(l);
+      if (tagged) g.tagged = true;
     }
     const out = [];
     for (const g of groups.values()) {
       const w = allGross > 0 ? (g.basic + g.gst) / allGross : (allBasic > 0 ? g.basic / allBasic : 1);
       const tds = lineTds > 0 ? g.tds : (allBasic > 0 ? b.tds * g.basic / allBasic : 0);
       out.push({
-        key: `${b.id}:${g.kind}:${g.office}`, kind: g.kind, office: g.office, w, meters: offices ? [] : metersOf(b.vn, g.lines.map(l => l.d)),
+        key: `${b.id}:${g.kind}:${g.office}`, kind: g.kind, office: g.office, w, meters: meters ? metersOf(b.vn, g.lines.map(l => l.d)) : [],
+        heads: [...new Set(g.lines.map(l => (heads && heads.get(l.acc)) || l.an).filter(Boolean))], tagged: g.tagged, vc: b.vc || '', vm: b.vm || '',
         bill_id: b.id, no: b.no, date: b.date, due: b.due, status: b.status, vid: b.vid, vn: b.vn, branch: b.br, ref: b.ref,
         basic: r2(g.basic), gst: r2(g.gst), gross: r2(g.basic + g.gst), tds: r2(tds), net: r2(b.total * w), bal: r2(b.bal * w),
         lines: g.lines.map(l => ({ desc: l.d, account: l.an, amount: l.amt, tax: r2(l.tax) })),
@@ -162,10 +177,10 @@ const naturalOffice = (a, b) => (a === NOT_STATED) - (b === NOT_STATED) || Strin
 
 /**
  * bills, accKind, doc (rent_<co> / elec_<co>: { rows: { id → saved row } }), months, from (first month shown), asOf, today, company,
- * register ('rent' | 'electricity')
+ * register ('rent' | 'electricity' | 'recurring' | 'amc'), heads / claim (see partsOf)
  * → { tables: [{ kind, label, rows, totals }], bills (drill-downs), owners (vid → all their lines), notices }
  */
-function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today = M.todayIST(), company = { id: 'devx', name: '' }, register = 'rent' }) {
+function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today = M.todayIST(), company = { id: 'devx', name: '' }, register = 'rent', heads = null, claim = null }) {
   const reg = registerOf(register);
   const inRange = new Set(months);
   const saved = Object.values(doc.rows || {}).filter(r => r && !r.deleted && reg.kinds.includes(r.kind));
@@ -187,7 +202,8 @@ function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today =
       contract: { now: K.termsAt(c, today), upcoming: K.nextChange(c, today), by_month: { ...(c.by_month || {}) },
         versions: [...(c.versions || [])].sort((a, b) => (a.from || '').localeCompare(b.from || '')).map(x => ({ from: x.from || '', fields: { ...x.fields }, at: x.at || '', by: x.by || '', via: x.via || '' })), budget: {} },
       budget: {}, cells: {}, out_all: 0, n_all: 0, meters: [], history: ((s && s.history) || []).slice(-30), updated_by: (s && s.updated_by) || '', updated_at: (s && s.updated_at) || '',
-      _c: c, _meters: new Set(),
+      category: '', heads: [], tagged: false,
+      _c: c, _meters: new Set(), _heads: new Set(), _vm: '', _vc: '', _vcAt: '',
     };
     byId.set(id, v);
     return v;
@@ -195,12 +211,19 @@ function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today =
   for (const s of saved) view(s.id, { kind: s.kind, vid: s.vid, owner: s.owner, branch: s.branch, office_auto: s.office_auto || '' }, s);
   const savedById = new Map(saved.map(s => [s.id, s]));
 
-  for (const p of partsOf(bills, accKind, { offices: reg.offices })) {
+  for (const p of partsOf(bills, accKind, { offices: reg.offices, meters: !!reg.meters, heads, claim })) {
     if (p.status === 'void' || p.status === 'draft' || !reg.kinds.includes(p.kind)) continue;
     const id = rowId(p.kind, p.vid, p.branch, p.office);
     const v = view(id, { kind: p.kind, vid: p.vid, owner: p.vn, branch: p.branch, office_auto: p.office }, savedById.get(id));
     if (p.vn) v.owner = (savedById.get(id) && savedById.get(id).owner) || p.vn;
     for (const x of p.meters || []) v._meters.add(x);
+    // Vendor Category: the vendor master's, else the line's latest bill's own (as Zoho's lists show them)
+    if (reg.category) {
+      for (const x of p.heads || []) v._heads.add(x);
+      if (p.tagged) v.tagged = true;
+      if (p.vm) v._vm = p.vm;
+      if (p.vc && p.date >= v._vcAt) { v._vc = p.vc; v._vcAt = p.date; }
+    }
     const at = partAt(p, asOf);
     if (asOf === FAR) { const now = partAt(p, FAR); if (now && Math.abs(now.out - p.bal) > 1) notices.mismatches.push({ key: p.key, no: p.no, owner: p.vn, ours: now.out, zoho: p.bal }); }
     if (!at) continue;
@@ -208,7 +231,8 @@ function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today =
     const m = p.date.slice(0, 7);
     const key = `${company.id}:${p.key}`;
     billsOut[key] = { key, id: p.bill_id, no: p.no, date: p.date, due: p.due, status: p.status, kind: p.kind, office: p.office, owner: p.vn, branch: p.branch, row: v.key,
-      lines: p.lines, meters: p.meters || [], zoho_balance: p.bal, share: r2(p.w * 10000) / 10000, at };
+      lines: p.lines, meters: p.meters || [], zoho_balance: p.bal, share: r2(p.w * 10000) / 10000, at,
+      ...(reg.category ? { category: p.vc, heads: p.heads || [], tagged: !!p.tagged } : {}) };
     if (m < from) {
       if (at.out > 0.5) { const e = notices.earlier[p.kind]; e.count++; e.out = r2(e.out + at.out); notices.earlier.rows.push({ key, kind: p.kind, no: p.no, date: p.date, owner: p.vn, branch: p.branch, office: p.office, out: at.out }); }
       continue;
@@ -226,13 +250,16 @@ function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today =
   for (const v of byId.values()) {
     v.office = reg.offices ? (v.office_label || v.office_auto || NOT_STATED) : '';
     v.meters = [...v._meters].sort(); delete v._meters;
+    v.heads = [...v._heads].sort(); v.category = v._vm || v._vc || '';
+    delete v._heads; delete v._vm; delete v._vc; delete v._vcAt;
     for (const m of Object.keys(v.cells)) v.cells[m].dates = [...new Set(v.cells[m].dates)].sort();
     for (const m of months) {
       const b = K.contractMonth({ versions: v._c.versions || [], by_month: v._c.by_month || {} }, m);
       if (b) { v.contract.budget[m] = b; v.budget[m] = b; }
     }
     delete v._c;
-    (owners[v.vid] = owners[v.vid] || []).push({ key: v.key, id: v.id, kind: v.kind, branch: v.branch, office: v.office, out: v.out_all, bills: v.n_all, monthly: v.contract.now.monthly_amount, meters: v.meters });
+    (owners[v.vid] = owners[v.vid] || []).push({ key: v.key, id: v.id, kind: v.kind, branch: v.branch, office: v.office, out: v.out_all, bills: v.n_all, monthly: v.contract.now.monthly_amount, meters: v.meters,
+      ...(reg.category ? { heads: v.heads, category: v.category } : {}) });
     // a line is shown while it has bills in the months shown or the team has kept details for it
     if (!(v.saved || Object.keys(v.cells).length)) continue;
     if (reg.offices && v.office === NOT_STATED) notices.not_stated++;

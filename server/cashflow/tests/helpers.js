@@ -30,6 +30,12 @@ const COA = [
   { account_id: 'a_el_first', account_name: 'Electricity_Amd_The First_10Th Floor', parent_account_name: 'Electricity Expense', account_type: 'expense' },
   { account_id: 'a_cam', account_name: 'Maintenance Charges', parent_account_name: 'Direct Expenses', account_type: 'expense' },
   { account_id: 'a_hk', account_name: 'Housekeeping Service', parent_account_name: 'Direct Expenses', account_type: 'expense' },
+  { account_id: 'a_hk_binori', account_name: 'Housekeeping Service_Amd_Binori-3', parent_account_name: 'Housekeeping Service', account_type: 'expense' },
+  { account_id: 'a_sec', account_name: 'Security Services', parent_account_name: 'Direct Expenses', account_type: 'expense' },
+  { account_id: 'a_amc', account_name: 'Repairs and Maintenance Expense (AMC)', parent_account_name: '', account_type: 'expense' },
+  { account_id: 'a_rm', account_name: 'Repairs and Maintenance Expense', parent_account_name: '', account_type: 'expense' },
+  { account_id: 'a_pm', account_name: 'Property Maintenance', parent_account_name: '', account_type: 'expense' },
+  { account_id: 'a_stat', account_name: 'Printing & Stationery Charges', parent_account_name: 'Indirect Expense', account_type: 'expense' },
 ];
 
 /** Zoho-shaped bill detail */

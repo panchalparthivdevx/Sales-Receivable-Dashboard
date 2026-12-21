@@ -1,6 +1,7 @@
 /**
- * Management Cash Flow — API routes, mounted at /api/cashflow (see server/index.js). Phase 1: three outflow tabs —
- * Brokerage Charges, Rent Expense, Electricity Charges — and the monthly overview.
+ * Management Cash Flow — API routes, mounted at /api/cashflow (see server/index.js). Phase 1: outflow tabs —
+ * Brokerage Charges, Rent Expense, Recurring Expense, Electricity Charges, Recurring AMC Expense (the last four: rentRoutes.js) —
+ * and the monthly overview.
  *
  * Every route needs the app's login (JWT). Rights (User Settings → Management Cash Flow, ticked one by one):
  *   view         module ticked     overview, category tabs, drill-downs, financial-year grid
@@ -122,6 +123,7 @@ async function modelOf(cfg, co) {
     sy.loadBills(co.id), store.read(`coa_${co.id}`, null), store.read(`plan_${co.id}`, planDef()), sy.lists(co.id), portalInitiations(co.id),
   ]);
   const accCat = CL.accountCategories(coaDoc?.rows || [], cfg.categories);
+  const taken = CL.takenAccounts(coaDoc?.rows || [], cfg.categories, CFG.CAM_ROOTS);
   const vm = sy.vendorMasterMap(L.vendors);
   const vendorMasterCategory = vid => {
     const master = String(vm.get(vid) || '').toLowerCase();
@@ -132,7 +134,7 @@ async function modelOf(cfg, co) {
     }
     return null;
   };
-  const model = E.buildModel({ company: co, bills, accCat, plan, portal, payments: L.payments, customers: CL.customerIndex(L.customers), categories: cfg.categories, vendorMasterCategory });
+  const model = E.buildModel({ company: co, bills, accCat, taken, plan, portal, payments: L.payments, customers: CL.customerIndex(L.customers), categories: cfg.categories, vendorMasterCategory });
   model.coa_ready = !!coaDoc;
   model.vendors = L.vendors;
   return model;

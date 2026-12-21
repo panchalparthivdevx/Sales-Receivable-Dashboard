@@ -24,14 +24,14 @@ function world() {
       payments: [{ id: '7002', date: '2026-11-12', amount: 30000 }] }),
     // electricity, recognised by the vendor's name
     '9003': H.rawBill({ id: '9003', no: 'EL-11', date: '2026-11-03', due: '2026-11-15', vid: 'v_el', vn: 'Madhya Gujarat Vij Company Limited - Baroda 3-5216 (6th floor)', lines: [{ acc: 'a_el_first', amt: 12000 }] }),
-    // housekeeping: never read
-    '9004': H.rawBill({ id: '9004', date: '2026-11-05', vid: 'v_hk', vn: 'Updater Services Ltd (UDS)', lines: [{ acc: 'a_hk', amt: 9000 }] }),
+    // stationery (in no tab — housekeeping is the Recurring Expense tab since 21 Dec 2026): never read
+    '9004': H.rawBill({ id: '9004', date: '2026-11-05', vid: 'v_st', vn: 'Shree Stationers', lines: [{ acc: 'a_stat', amt: 9000 }] }),
   };
   const synced = {
     devx: {
       bills_fy: { window_from: '2026-04-01', synced_at: '2026-12-05T02:00:00Z', data: [
         H.listRow(details['9001'], { cf_vendor_category: 'Landlord ' }), H.listRow(details['9002']), H.listRow(details['9003'], { cf_vendor_category: 'Recurring ' }),
-        H.listRow(details['9004'], { cf_vendor_category: 'Recurring ' })] },
+        H.listRow(details['9004'], { cf_vendor_category: 'Others' })] },
       bills_open: { data: [] }, bills_overdue: { data: [] },
       vendor_payments_fy: { synced_at: '2026-12-05T02:00:00Z', data: [
         { payment_id: '7001', vendor_id: 'v_kp', vendor_name: 'Kailashben Natvarlal Patel (108)', date: '2026-10-12', amount: 66284, balance: 0, payment_number: 'VP/4145' },
@@ -41,7 +41,7 @@ function world() {
         { contact_id: 'v_kp', contact_name: 'Kailashben Natvarlal Patel (108)', cf_vendor_category_formatted: 'Rent/Maint. Vendors' },
         { contact_id: 'v_brk', contact_name: 'FULCRUM CRE ADVISORS LLP', cf_vendor_category_formatted: 'Brokers' },
         { contact_id: 'v_el', contact_name: 'Madhya Gujarat Vij Company Limited - Baroda 3-5216 (6th floor)', cf_vendor_category_formatted: 'Recurring Vendors' },
-        { contact_id: 'v_hk', contact_name: 'Updater Services Ltd (UDS)', cf_vendor_category_formatted: 'Recurring Vendors' }] },
+        { contact_id: 'v_st', contact_name: 'Shree Stationers', cf_vendor_category_formatted: 'Other Vendors' }] },
       invoices_fy: { data: [{ customer_name: 'MIZUHO CAPSAVE FINANCE PRIVATE LIMITED' }] },
     },
   };
@@ -162,7 +162,8 @@ test('API: rights — viewers see, planners plan, payments and configuration nee
     const meta = (await call('2', 'GET', '/meta')).body;
     assert.deepEqual(meta.rights, { plan: false, payments: false, config: false, admin: false });
     assert.equal(meta.current_month, '2026-12'); assert.equal(meta.current_fy, '2026-27');
-    assert.deepEqual(meta.categories.map(c => c.key), ['brokerage', 'rent', 'electricity']);
+    assert.deepEqual(meta.categories.map(c => c.key), ['brokerage', 'rent', 'recurring', 'electricity', 'amc'], 'Recurring Expense between Rent and Electricity, Recurring AMC Expense after Electricity (21 Dec 2026)');
+    assert.deepEqual(meta.categories.map(c => c.label).slice(2), ['Recurring Expense', 'Electricity Charges', 'Recurring AMC Expense']);
     assert.equal((await call('2', 'POST', '/budgets', { company: 'devx', category: 'rent', planned_month: '2026-11', amount: 100 })).status, 403);
     assert.equal((await call('3', 'POST', '/budgets', { company: 'devx', category: 'rent', planned_month: '2026-11', amount: 100 })).status, 200);
     assert.equal((await call('3', 'POST', '/parts/9002:brokerage/initiations', { company: 'devx', date: '2026-11-25', amount: 10 })).status, 403);
@@ -193,7 +194,7 @@ test('API: the brief\'s brokerage example end to end — budget, bill from Zoho,
     const rent = v.rows.parts.find(x => x.key === '9001:rent');
     assert.equal(rent.basic, 73648);
     assert.equal(rent.at.adv, 6895.84, 'the advance reached the whole bill; the rent part carries its share (73,648 of 78,648)');
-    assert.ok(!v.rows.parts.some(x => x.bill_id === '9004'), 'housekeeping is in no category');
+    assert.ok(!v.rows.parts.some(x => x.bill_id === '9004'), 'stationery is in no category');
     // budget changed later: the original figure is kept
     const ch = (await call('3', 'PUT', `/budgets/${bud.id}`, { company: 'devx', amount: 90000 })).body.budget;
     assert.equal(ch.amount, 90000); assert.equal(ch.original_amount, 100000); assert.equal(ch.history.at(-1).from, 100000);

@@ -97,6 +97,9 @@ export default function SettingsTab({ meta, onRefresh, reloadMeta }) {
               <Field label="Bill 'Vendor Category' values to read"><input style={{ ...S.input, width: '100%' }} value={field(c.key, 'bill_vendor_categories')} onChange={e => setField(c.key, 'bill_vendor_categories', e.target.value)} /></Field>
               <Field label="Vendor master categories to read"><input style={{ ...S.input, width: '100%' }} value={field(c.key, 'vendor_master_categories')} onChange={e => setField(c.key, 'vendor_master_categories', e.target.value)} /></Field>
               <Field label="Words in the vendor name to read"><input style={{ ...S.input, width: '100%' }} value={field(c.key, 'name_hints')} onChange={e => setField(c.key, 'name_hints', e.target.value)} /></Field>
+              {Array.isArray(cats[c.key]?.claim_bill_vendor_categories) && (
+                <Field label="Bill 'Vendor Category' that brings in the bill's other lines (booked to an account of no other tab)"><input style={{ ...S.input, width: '100%' }} aria-label={`${c.label} tag`} value={field(c.key, 'claim_bill_vendor_categories')} onChange={e => setField(c.key, 'claim_bill_vendor_categories', e.target.value)} /></Field>
+              )}
             </div>
             <div style={{ marginTop: 6 }}>
               {meta.companies.map(co => {
@@ -107,7 +110,7 @@ export default function SettingsTab({ meta, onRefresh, reloadMeta }) {
             </div>
           </div>
         ))}
-        <div style={S.small}>A bill line is in a category when its expense account is one of these accounts or under one of them in Zoho's chart of accounts. The other three rules only decide which bills are worth reading in detail.</div>
+        <div style={S.small}>A bill line is in a category when its expense account is one of these accounts or under one of them in Zoho's chart of accounts. The bill / vendor master / name rules only decide which bills are worth reading in detail. Recurring AMC Expense also takes a bill tagged "AMC (Annual Main. Contract)" in Zoho: its lines booked to an account of no other tab (Rent, CAM, Electricity, Recurring keep theirs).</div>
       </Section>
     </div>
   );

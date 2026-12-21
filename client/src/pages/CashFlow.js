@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshCw, Plus, X } from 'lucide-react';
 import { S, Msg, dtm } from './billbooking/ui';
-import { cf, errMsg, monthLabel, longMonth, fyMonths, fyOfMonth, addMonths } from './cashflow/cfApi';
+import { cf, REG_API, errMsg, monthLabel, longMonth, fyMonths, fyOfMonth, addMonths } from './cashflow/cfApi';
 import { C } from './cashflow/cfUi';
 import Overview from './cashflow/Overview';
 import CategoryTab from './cashflow/CategoryTab';
@@ -18,13 +18,14 @@ import ElectricityTab from './cashflow/ElectricityTab';
 // ─── Management Cash Flow ───
 // Inflow (the user's "Cashflow Format" workbook): Cashflow Summary (default), Bank Balances, Client Receivables, Other Inflows.
 // Outflow, Phase 1: Overview, Brokerage Charges, Rent Expense (the Client Receivables layout since 14 Dec 2026 — RentTab), Electricity Charges
-// (the same layout, a line per vendor per branch, since 18 Dec 2026 — ElectricityTab).
+// (the same layout, a line per vendor per branch, since 18 Dec 2026 — ElectricityTab); Recurring Expense (between Rent and Electricity) and
+// Recurring AMC Expense (after Electricity) in that layout with the Vendor Category first (21 Dec 2026 — ElectricityTab, register prop).
 // Server: server/cashflow (reads Zoho Books only). Every figure opens what is behind it.
 
 const INFLOW_TABS = [['summary', 'Cashflow Summary'], ['bank', 'Bank Balances'], ['receivables', 'Client Receivables'], ['others', 'Other Inflows']];
-const OUTFLOW_KEYS = ['overview', 'brokerage', 'rent', 'electricity'];
+const OUTFLOW_KEYS = ['overview', 'brokerage', 'rent', 'recurring', 'electricity', 'amc'];
 // the registers in the Client Receivables layout: their own view, with the inflow tabs' filters (opening month, up to, as of)
-const REG_TABS = ['rent', 'electricity'];
+const REG_TABS = ['rent', 'recurring', 'electricity', 'amc'];
 
 export default function CashFlow() {
   const [meta, setMeta] = useState(null);
@@ -42,7 +43,7 @@ export default function CashFlow() {
   const [audit, setAudit] = useState(null);
 
   const isInflow = INFLOW_TABS.some(([k]) => k === tab);
-  const isRent = REG_TABS.includes(tab);         // Rent Expense or Electricity Charges: its own view, with the inflow tabs' filters
+  const isRent = REG_TABS.includes(tab);         // Rent Expense, Recurring Expense, Electricity Charges, Recurring AMC Expense: own view, the inflow tabs' filters
   const isOutflow = OUTFLOW_KEYS.includes(tab) && !isRent;
   const [reg, setReg] = useState({});             // tab → its view (each shown only on its own tab)
   const rview = reg[tab] || null;
@@ -80,7 +81,7 @@ export default function CashFlow() {
     setRloading(true);
     try {
       const params = { company: filters.company === 'all' ? undefined : filters.company, from: filters.from, to: filters.to || undefined, as_of: filters.asOf || undefined };
-      const v = await (which === 'electricity' ? cf.elecView(params) : cf.rentView(params));
+      const v = await (REG_API[which] ? REG_API[which].view(params) : cf.rentView(params));
       setReg(r => ({ ...r, [which]: v })); setError('');
     }
     catch (e) { setError(errMsg(e)); }
@@ -148,7 +149,7 @@ export default function CashFlow() {
       <div style={S.topBar}>
         <div>
           <h1 style={S.pageTitle}>Management Cash Flow</h1>
-          <p style={S.pageSub}>Monthly management cash flow · Inflow: bank balances, client receivables, other inflows · Outflow (Phase 1): Brokerage, Rent, Electricity · data from Zoho Books (read only)</p>
+          <p style={S.pageSub}>Monthly management cash flow · Inflow: bank balances, client receivables, other inflows · Outflow (Phase 1): Brokerage, Rent, Recurring, Electricity, AMC · data from Zoho Books (read only)</p>
         </div>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           <span style={S.small}>{running ? 'Reading Zoho…' : lastStep ? `Zoho read ${dtm(lastStep)}` : 'Zoho not read yet'}{isInflow ? (iwaiting ? ` · ${iwaiting} invoice(s) waiting` : '') : (waiting ? ` · ${waiting} bill(s) waiting` : '')}</span>
@@ -233,7 +234,7 @@ export default function CashFlow() {
       {view && tab === 'overview' && <Overview view={view} categories={meta.categories} onOpenPart={openPart} onOpenBudget={openBudget} onTab={setTab} />}
       {isRent && !rview && <div style={S.center}>{rloading ? 'Loading…' : 'No data.'}</div>}
       {rview && tab === 'rent' && <RentTab view={rview} meta={meta} rights={rights} filters={filters} onChanged={rentChanged} />}
-      {rview && tab === 'electricity' && <ElectricityTab view={rview} meta={meta} rights={rights} filters={filters} onChanged={rentChanged} />}
+      {rview && ['recurring', 'electricity', 'amc'].includes(tab) && <ElectricityTab key={tab} register={tab} view={rview} meta={meta} rights={rights} filters={filters} onChanged={rentChanged} />}
       {view && !isRent && meta.categories.some(c => c.key === tab) && (
         <CategoryTab key={tab} cat={tab} catLabel={catLabel(tab)} view={view} meta={meta} filters={filters} rights={rights}
           onOpenPart={openPart} onOpenBudget={openBudget} copyBudgets={copyBudgets}

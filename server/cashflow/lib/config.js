@@ -9,11 +9,20 @@
  * Which bills are read in detail (each detail is one Zoho call) is narrowed first by what the synced bill list already
  * shows: the bill's "Vendor Category", the vendor master's category, words in the vendor's name, or a vendor that has
  * had a bill of the category before. The detail then decides, line by line.
+ *
+ * Recurring Expense and Recurring AMC Expense (21 Dec 2026, the user's choices): Recurring = lines booked to the recurring heads
+ * (housekeeping, security, internet, tea / coffee, vending, parking — the Recurring Exps. Report's heads, electricity apart);
+ * AMC = lines booked to the two AMC accounts, and also (claim_bill_vendor_categories) every line of a bill tagged
+ * "AMC (Annual Main. Contract)" in Zoho whose account belongs to no tab — Daikin's AMC bills are booked to the general Repairs
+ * account. A line whose account is another tab's (rent, CAM, electricity, recurring) stays in that tab.
  */
 
 'use strict';
 
-const CATEGORY_ORDER = ['brokerage', 'rent', 'electricity'];
+// the tabs in this order: Recurring Expense between Rent Expense and Electricity Charges, Recurring AMC Expense after Electricity
+const CATEGORY_ORDER = ['brokerage', 'rent', 'recurring', 'electricity', 'amc'];
+// Maintenance (CAM) of the Rent Expense tab — not a category of its own, but its lines are never claimed by a bill's tag
+const CAM_ROOTS = ['Property Maintenance'];
 
 const DEFAULTS = {
   // The user's instruction (30 Nov 2026): Management Cash Flow reads Zoho organisation 60027116474 (Dev Accelerator Ltd) only.
@@ -42,6 +51,22 @@ const DEFAULTS = {
       bill_vendor_categories: ['electricity'],
       vendor_master_categories: [],
       name_hints: ['electricity', 'electric', 'torrent power', 'vij company', 'vidyut', 'msedcl', 'bses', 'tata power', 'adani electricity', 'power distribution', 'discom'],
+    },
+    recurring: {
+      label: 'Recurring Expense', kind: 'outflow',
+      account_roots: ['Housekeeping Service', 'Housekeeping Material Expense', 'Security Services', 'Internet Connect. Charges', 'Tea_Coffee & Milk Expense',
+        'Tea & Coffee Machine Maint. Charges', 'Vending Machine Exp', 'Office Parking Expense'],
+      bill_vendor_categories: ['recurring'],
+      vendor_master_categories: ['recurring vendors'],
+      name_hints: ['housekeeping', 'security', 'facility management', 'broadband', 'internet'],
+    },
+    amc: {
+      label: 'Recurring AMC Expense', kind: 'outflow',
+      account_roots: ['Repairs and Maintenance Expense (AMC)', 'AMC Contract Charges'],
+      bill_vendor_categories: ['amc', 'maintanance vendor', 'maintenance vendor'],
+      vendor_master_categories: ['repairs & maint. vendors'],
+      name_hints: ['air condition', 'aircondition', 'daikin', 'carrier', 'pest control', 'fire protection', 'elevator'],
+      claim_bill_vendor_categories: ['amc'],
     },
   },
   settings: {
@@ -77,9 +102,9 @@ function cleanCategoryPatch(patch = {}) {
     if (!p) continue;
     out[k] = {};
     if (p.account_roots !== undefined) out[k].account_roots = (Array.isArray(p.account_roots) ? p.account_roots : String(p.account_roots).split(',')).map(s => String(s).trim()).filter(Boolean).slice(0, 30);
-    for (const f of ['bill_vendor_categories', 'vendor_master_categories', 'name_hints']) if (p[f] !== undefined) out[k][f] = lower(p[f]).slice(0, 40);
+    for (const f of ['bill_vendor_categories', 'vendor_master_categories', 'name_hints', 'claim_bill_vendor_categories']) if (p[f] !== undefined) out[k][f] = lower(p[f]).slice(0, 40);
   }
   return out;
 }
 
-module.exports = { DEFAULTS, CATEGORY_ORDER, merge, cleanCategoryPatch };
+module.exports = { DEFAULTS, CATEGORY_ORDER, CAM_ROOTS, merge, cleanCategoryPatch };

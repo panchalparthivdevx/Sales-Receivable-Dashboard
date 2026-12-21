@@ -20,6 +20,7 @@
 
 const store = require('./store');
 const CL = require('./classify');
+const CFG = require('./config');
 const M = require('./months');
 
 const COA_TTL_MS = 24 * 3600e3;
@@ -88,14 +89,18 @@ function create({ zr, readSynced, cfgNow, log = console }) {
 
   const indexDef = () => ({ sig: {}, month: {}, cats: {}, vendors: {}, months: [] });
 
-  /** Every bill detail kept for a company → [compact bill] */
+  /**
+   * Every bill detail kept for a company → [compact bill], each with its Zoho "Vendor Category" (vc, the bill's own field) and its
+   * vendor's master category (vm) as the synced list last showed them (21 Dec 2026 — kept in the index, not in the detail)
+   */
   async function loadBills(company) {
     const idx = await store.read(`bdi_${company}`, null);
     if (!idx) return [];
+    const vc = idx.vc || {}, vm = idx.vm || {};
     const out = [];
     for (const m of idx.months || []) {
       const d = await store.read(`bd_${company}_${m}`, null);
-      for (const b of Object.values(d?.bills || {})) out.push(b);
+      for (const b of Object.values(d?.bills || {})) out.push({ ...b, vc: vc[b.id] || '', vm: vm[b.vid] || '' });
     }
     return out;
   }
@@ -152,6 +157,7 @@ function create({ zr, readSynced, cfgNow, log = console }) {
     try {
       coaDoc = await coa(co, { force: forceCoa, paceMs });
       const accCat = CL.accountCategories(coaDoc.rows, cfg.categories);
+      const taken = CL.takenAccounts(coaDoc.rows, cfg.categories, CFG.CAM_ROOTS);
       L = await lists(company, { fresh: true });
       const idx = await store.read(`bdi_${company}`, indexDef());
       idx.lmt = idx.lmt || {};
@@ -176,6 +182,17 @@ function create({ zr, readSynced, cfgNow, log = console }) {
       const learned = new Set(Object.keys(idx.vendors || {}));
       const cand = bills.filter(r => CL.isCandidate(r, { categories: cfg.categories, vendorMaster, learned }));
       candidates = cand.length;
+      // the bills' "Vendor Category" and their vendors' master category, as the list shows them now (no Zoho call): the Recurring /
+      // AMC tabs show them, and a bill tagged AMC takes its lines booked outside every tab (21 Dec 2026)
+      idx.vc = idx.vc || {}; idx.vm = idx.vm || {};
+      const masterNow = vendorMasterMap(L.vendors);
+      for (const r of cand) {
+        const id = String(r.bill_id), vid = String(r.vendor_id || '');
+        const c = String(r.cf_vendor_category_formatted || r.cf_vendor_category || '').trim();
+        if (c) idx.vc[id] = c; else delete idx.vc[id];
+        const vmc = String(masterNow.get(vid) || '').trim();
+        if (vmc) idx.vm[vid] = vmc; else if (vid) delete idx.vm[vid];
+      }
       // read again when Zoho changed the bill after the copy read here; an older copy of the row (the central list behind
       // this reading) is no change. Bills read before 18 Dec 2026 have no change time kept: their list row decides, as before.
       const stale = r => {
@@ -210,7 +227,7 @@ function create({ zr, readSynced, cfgNow, log = console }) {
           idx.sig[id] = CL.rowSig(row);
           idx.lmt[id] = Math.max(lmtMs(row.last_modified_time), lmtMs(d.bill.last_modified_time)) || undefined;
           idx.month[id] = m;
-          const cats = [...new Set(CL.partsOf(b, accCat).map(p => p.category))];
+          const cats = [...new Set(CL.partsOf(b, accCat, { claim: CL.claimOf(idx.vc[id], cfg.categories), taken }).map(p => p.category))];
           if (cats.length) { idx.cats[id] = cats; idx.vendors[b.vid] = [...new Set([...(idx.vendors[b.vid] || []), ...cats])]; } else delete idx.cats[id];
           fetched++;
           if (fetched % 25 === 0) await flush();
@@ -230,7 +247,7 @@ function create({ zr, readSynced, cfgNow, log = console }) {
           if (listedIds.has(id) || m < winMonth) continue;
           if (listAt && (idx.lmt[id] || 0) > listAt) continue;
           await store.update(`bd_${company}_${m}`, { bills: {} }, x => { if (x.bills) delete x.bills[id]; });
-          delete idx.month[id]; delete idx.sig[id]; delete idx.cats[id]; delete idx.lmt[id];
+          delete idx.month[id]; delete idx.sig[id]; delete idx.cats[id]; delete idx.lmt[id]; if (idx.vc) delete idx.vc[id];
         }
       }
       await flush();

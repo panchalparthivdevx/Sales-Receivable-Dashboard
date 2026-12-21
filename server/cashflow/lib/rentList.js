@@ -11,6 +11,9 @@
  * Electricity Charges (18 Dec 2026): "Download vendor list" — one sheet, "Electricity Charges", a row per vendor per branch: Branch
  * Name, Vendor Name, Meter / Consumer No. (read from the bills, for reference), Monthly Billing / Contract Amount / Budgeted Amount,
  * Effective From, the last billed amount and Row ID. Only the monthly amount (and a changed Branch Name) is taken back.
+ *
+ * Recurring Expense / Recurring AMC Expense (21 Dec 2026): the same "Download vendor list", with Vendor Category in front (the user's
+ * format) and the expense heads (from the Zoho bills, for reference) instead of meters.
  */
 
 'use strict';
@@ -103,10 +106,47 @@ function elecWorkbook({ view, company, today }) {
   return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 }
 
+const V_HEAD = ['Vendor Category', 'Branch Name', 'Vendor Name', 'Expense heads (from the Zoho bills)', 'Monthly Billing / Contract Amount / Budgeted Amount',
+  'Effective From (blank = from the beginning)', 'Last billed (from Zoho)', 'Row ID (do not change)'];
+const V_WIDTH = [22, 30, 46, 34, 22, 18, 28, 22];
+const SHEET = { recurring: 'Recurring Expense', amc: 'Recurring AMC Expense' };
+
+/** Recurring Expense / Recurring AMC Expense: view = buildRent(register 'recurring' | 'amc'); company: { name }; today → xlsx Buffer */
+function vendorWorkbook({ view, company, today }) {
+  const t0 = (view.tables || [])[0] || { kind: 'recurring' };
+  const name = SHEET[t0.kind] || 'Recurring Expense';
+  const aoa = [
+    [`${name} — vendor list — ${company.name} — downloaded ${dmy(today)}`],
+    [`One row per vendor and branch. Fill "Monthly Billing / Contract Amount / Budgeted Amount" — the amount expected every month (each month of the ${name} tab shows it as (A), next to the Zoho bills). Effective From: blank = from the beginning; a date = the new amount applies from that date (earlier months keep the earlier amount). Change Branch Name to move a line billed under the wrong branch (Zoho is not changed). Vendor Category and the expense heads come from Zoho and are not imported. Keep "Row ID" as it is. Then: Management Cash Flow → ${name} → Import from Excel.`],
+    [],
+  ];
+  const data = [];
+  for (const t of view.tables || []) {
+    aoa.push(V_HEAD);
+    for (const v of t.rows) {
+      const n = v.contract.now;
+      const since = v.contract.versions.filter(x => x.from && x.from <= today).map(x => x.from).sort().pop() || '';
+      const last = Object.keys(v.cells).sort().pop();
+      data.push(aoa.length);
+      aoa.push([v.category || '', v.branch, v.owner, (v.heads || []).join(', '), blank(n.monthly_amount) ? '' : Number(n.monthly_amount), since,
+        last ? `${MON[Number(last.slice(5)) - 1]}-${last.slice(2, 4)}: ${inr(v.cells[last].basic)}` : '', v.id]);
+    }
+  }
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  for (const r of data) {
+    const a = ws[XLSX.utils.encode_cell({ r, c: 4 })]; if (a && typeof a.v === 'number') { a.z = '#,##0.00'; delete a.w; }
+    const e = ws[XLSX.utils.encode_cell({ r, c: 5 })]; if (e && typeof e.v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.v)) { e.t = 'n'; e.v = serial(e.v); e.z = 'dd-mmm-yyyy'; delete e.w; }
+  }
+  ws['!cols'] = V_WIDTH.map(wch => ({ wch }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, name);
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+}
+
 const HEADS = [
   ['branch', t => t === 'branch name' || t === 'branch'],
   ['office', t => /^office( no| number)?\b/.test(t)],
-  ['owner', t => /^(owner|landlord|vendor)( name)?\b/.test(t)],
+  ['owner', t => /^(owner|landlord|vendor)( name)?\b/.test(t) && !/categor/.test(t)],
   ['monthly_amount', t => /monthly|contract amount|budgeted/.test(t)],
   ['agreement_start', t => /agreement start|start date/.test(t)],
   ['agreement_end', t => /agreement end|end date/.test(t) && !/lock/.test(t)],
@@ -121,18 +161,26 @@ const KIND = { monthly_amount: 'amount', security_deposit: 'amount', escalation_
 
 /**
  * The workbook → { sheet, rows: [{ row, kind, branch, office, owner, row_id, effective_from, values, problems }], warnings }
- * register 'electricity': the heading row has Branch Name and Vendor Name; every row is of kind electricity (owner = the vendor).
+ * register 'electricity' / 'recurring' / 'amc' (a vendor list): the heading row has Branch Name and Vendor Name; every row is of
+ * that register's kind (owner = the vendor).
  */
+const SHEET_RE = { rent: /rent/i, electricity: /electric/i, recurring: /recurring(?!.*amc)/i, amc: /amc/i };
 function parseList(buffer, { register = 'rent' } = {}) {
-  const elec = register === 'electricity';
+  const elec = register !== 'rent';            // a vendor list (Electricity, Recurring, AMC)
   let wb;
   try { wb = XLSX.read(buffer, { type: 'buffer', cellDates: false }); } catch (e) { throw Object.assign(new Error(`The file could not be read as an Excel workbook: ${e.message}`), { status: 400 }); }
-  const sheet = wb.SheetNames.find(n => (elec ? /electric/i : /rent/i).test(n)) || wb.SheetNames[0];
+  const own = wb.SheetNames.find(n => (SHEET_RE[register] || /rent/i).test(n));
+  // another tab's vendor list (the same columns) is refused rather than matched by vendor and branch
+  if (!own && elec) {
+    const other = ['electricity', 'recurring', 'amc'].find(k => k !== register && wb.SheetNames.some(n => SHEET_RE[k].test(n)));
+    if (other) throw Object.assign(new Error(`This is the ${R.KIND_LABEL[other]} vendor list — import it on the ${R.KIND_LABEL[other]} tab`), { status: 400 });
+  }
+  const sheet = own || wb.SheetNames[0];
   const ws = wb.Sheets[sheet];
   if (!ws || !ws['!ref']) throw Object.assign(new Error('The file has no sheet with data'), { status: 400 });
   const rg = XLSX.utils.decode_range(ws['!ref']);
   const out = [], warnings = [];
-  let kind = elec ? 'electricity' : 'rent', cols = null;
+  let kind = elec ? register : 'rent', cols = null;
   for (let R0 = rg.s.r; R0 <= rg.e.r; R0++) {
     const cell = C => ws[XLSX.utils.encode_cell({ r: R0, c: C })];
     const text = C => { const c = cell(C); return c ? String(c.w ?? c.v ?? '').trim() : ''; };
@@ -233,4 +281,4 @@ function applyList(doc, parsed, { view, by = 'import', at = new Date().toISOStri
   return { actions, counts };
 }
 
-module.exports = { listWorkbook, elecWorkbook, parseList, applyList, HEAD, E_HEAD, KIND_LABEL: R.KIND_LABEL };
+module.exports = { listWorkbook, elecWorkbook, vendorWorkbook, parseList, applyList, HEAD, E_HEAD, V_HEAD, KIND_LABEL: R.KIND_LABEL };

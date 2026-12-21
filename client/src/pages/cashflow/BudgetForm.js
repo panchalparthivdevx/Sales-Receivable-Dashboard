@@ -20,7 +20,7 @@ export default function BudgetForm({ meta, initial, branches, onClose, onSaved }
   const [busy, setBusy] = useState(false);
   const set = (k, v) => setF(x => ({ ...x, [k]: v }));
   const cat = meta.categories.find(c => c.key === f.category);
-  const who = f.category === 'rent' ? 'Landlord / developer' : f.category === 'electricity' ? 'Electricity provider / billing vendor' : 'Broker / vendor';
+  const who = f.category === 'rent' ? 'Landlord / developer' : f.category === 'electricity' ? 'Electricity provider / billing vendor' : f.category === 'brokerage' ? 'Broker / vendor' : 'Vendor';
 
   useEffect(() => {
     if (vq.length < 2) { setVendors([]); return undefined; }

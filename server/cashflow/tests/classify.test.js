@@ -18,7 +18,9 @@ test('an account belongs to a category when it is the root or anywhere under it 
   assert.equal(m.get('a_brk_root'), 'brokerage');
   assert.equal(m.get('a_rent_binori'), 'rent');
   assert.equal(m.get('a_el_first'), 'electricity');
-  assert.equal(m.get('a_cam'), undefined); assert.equal(m.get('a_hk'), undefined);
+  assert.equal(m.get('a_cam'), undefined); assert.equal(m.get('a_stat'), undefined);
+  assert.equal(m.get('a_hk_binori'), 'recurring', 'Recurring Expense (21 Dec 2026): under "Housekeeping Service"'); assert.equal(m.get('a_sec'), 'recurring');
+  assert.equal(m.get('a_amc'), 'amc'); assert.equal(m.get('a_rm'), undefined, 'the general Repairs account is no tab'); assert.equal(m.get('a_pm'), undefined, 'CAM is not a category');
 });
 
 test('which bills are read in detail: bill or vendor-master category, words in the vendor name, or a vendor seen before', () => {
@@ -32,7 +34,10 @@ test('which bills are read in detail: bill or vendor-master category, words in t
   assert.equal(ok({ vendor_id: 'x', vendor_name: 'GALAXY SQUARE PRIVATE LIMITED-Electricity', cf_vendor_category: 'Recurring ' }), true);
   assert.equal(ok({ vendor_id: 'x', vendor_name: 'Madhya Gujarat Vij Company Limited - Baroda 2-4145' }), true);
   assert.equal(ok({ vendor_id: 'v_seen', vendor_name: 'Someone' }), true);
-  assert.equal(ok({ vendor_id: 'x', vendor_name: 'Updater Services Ltd (UDS)', cf_vendor_category: 'Recurring ' }), false);
+  assert.equal(ok({ vendor_id: 'x', vendor_name: 'Shree Stationers', cf_vendor_category: 'Others ' }), false);
+  assert.equal(ok({ vendor_id: 'x', vendor_name: 'Updater Services Ltd (UDS)', cf_vendor_category: 'Recurring ' }), true, 'Recurring Expense since 21 Dec 2026');
+  assert.equal(ok({ vendor_id: 'x', cf_vendor_category: 'AMC (Annual Main. Contract)' }), true);
+  assert.equal(ok({ vendor_id: 'x', cf_vendor_category: 'Maintanance Vendor ' }), true, 'Zoho\'s own spelling');
   assert.equal(ok({ vendor_id: 'x', cf_vendor_category: 'Landlord', status: 'void' }), false);
   assert.equal(ok({ vendor_id: 'x', cf_vendor_category: 'Landlord', status: 'draft' }), false);
 });

@@ -6,7 +6,8 @@
  *   isCandidate(row, …)                  worth reading in detail? (from the synced list row only — no Zoho call)
  *   compactBill(raw)                     the Zoho bill detail, kept small (lines, payments with their cash and
  *                                        apply dates, credits applied, TDS)
- *   partsOf(bill, accCat)                one part per category on the bill, with its share of the bill
+ *   partsOf(bill, accCat, opts)          one part per category on the bill, with its share of the bill
+ *   claimOf / takenAccounts              a bill's Zoho tag taking its lines booked outside every tab (AMC, 21 Dec 2026)
  *   clientOf / periodOf / connectionOf   read from the bill's own wording
  */
 
@@ -93,15 +94,31 @@ function compactBill(raw) {
 }
 
 /**
+ * The category that takes a bill's lines booked outside every tab, by the bill's Zoho "Vendor Category" (21 Dec 2026: a bill tagged
+ * "AMC (Annual Main. Contract)" is AMC even when booked to the general Repairs account) → category key | ''
+ */
+function claimOf(vendorCategory, categories) {
+  const v = lc(vendorCategory);
+  if (!v) return '';
+  for (const [k, def] of Object.entries(categories || {})) if ((def.claim_bill_vendor_categories || []).some(c => v === c || v.startsWith(c))) return k;
+  return '';
+}
+
+/** The accounts a bill's tag may not take: every category's, and the Rent Expense tab's Maintenance (CAM) */
+const takenAccounts = (coa, categories, camRoots) => accountCategories(coa, { ...categories, __cam: { account_roots: camRoots || [] } });
+
+/**
  * One part per category on the bill. A part carries its share `w` of the bill (its lines' value with GST over all lines'),
  * which also splits the payments, credits and Zoho's balance; net payable = the bill's total (after TDS) × w.
+ * opts.claim: the category taking the lines whose account is in no category and not in opts.taken (claimOf the bill's tag).
  */
-function partsOf(bill, accCat) {
+function partsOf(bill, accCat, { claim = '', taken = null } = {}) {
   const by = new Map();
   let allBasic = 0, allGross = 0, lineTds = 0;
   for (const l of bill.lines || []) {
     allBasic += l.amt; allGross += l.amt + l.tax; lineTds += l.tds || 0;
-    const c = accCat.get(l.acc);
+    let c = accCat.get(l.acc);
+    if (!c && claim && !(taken && taken.has(l.acc))) c = claim;
     if (!c) continue;
     if (!by.has(c)) by.set(c, { basic: 0, gst: 0, tds: 0, lines: [] });
     const p = by.get(c);
@@ -219,4 +236,4 @@ function clientOf(text, customers) {
   return { client: '', source: '', options: [] };
 }
 
-module.exports = { accountCategories, isCandidate, rowSig, compactBill, partsOf, periodOf, connectionOf, clientOf, customerIndex, norm, r2 };
+module.exports = { accountCategories, isCandidate, rowSig, compactBill, claimOf, takenAccounts, partsOf, periodOf, connectionOf, clientOf, customerIndex, norm, r2 };

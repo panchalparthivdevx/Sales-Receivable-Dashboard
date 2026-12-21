@@ -40,7 +40,8 @@ const normName = s => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
  *                payments: [synced vendor payment rows], customers: [customer index], categories }
  */
 function buildModel(companyData) {
-  const { company, bills = [], accCat, plan = {}, portal = new Map(), payments = [], customers = [], categories = {} } = companyData;
+  // taken: the accounts of every tab (and CAM) — a bill's tag (AMC) takes only lines booked outside them (bill.vc, 21 Dec 2026)
+  const { company, bills = [], accCat, taken = null, plan = {}, portal = new Map(), payments = [], customers = [], categories = {} } = companyData;
   const parts = [];
   const vendorShare = new Map();                  // vendor id → { category → net } (to place an unapplied advance)
   const appliedByPid = new Map();                 // payment id → [{ apply, amt }] across every bill read (any category)
@@ -50,7 +51,7 @@ function buildModel(companyData) {
       // a payment made before the bill reaches it on its apply date; one made on or after the bill's date settles it that day
       appliedByPid.get(p.pid).push({ apply: p.date && b.date && p.date < b.date ? (p.apply || p.date) : p.date, amt: p.amt });
     }
-    for (const part of C.partsOf(b, accCat)) {
+    for (const part of C.partsOf(b, accCat, { claim: C.claimOf(b.vc, categories), taken })) {
       if (!categories[part.category]) continue;
       const key = `${b.id}:${part.category}`;
       const meta = plan.parts?.[key] || {};
