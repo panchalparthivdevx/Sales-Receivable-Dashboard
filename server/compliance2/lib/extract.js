@@ -28,8 +28,12 @@ const TYPES = {
   json: { mime: 'application/json', exts: ['json'] },
 };
 
-/** → { ok, type, mime, error } */
-function sniff(buf, originalName) {
+/** A Word 97–2003 (.doc) file: accepted only where a caller asks for it (Loans → Documents, 21 Dec 2026) — everywhere else .doc stays refused */
+const DOC_TYPE = { mime: 'application/msword', exts: ['doc'] };
+const isWordOle = buf => buf.includes(Buffer.from('WordDocument', 'utf16le'));
+
+/** → { ok, type, mime, error }. opts.allowDoc: also accept a .doc (an OLE file holding a WordDocument stream) */
+function sniff(buf, originalName, opts = {}) {
   const ext = String(originalName || '').toLowerCase().split('.').pop();
   const head = buf.subarray(0, 8);
   let type = null;
@@ -40,12 +44,15 @@ function sniff(buf, originalName) {
     // Office files are ZIP archives: an .xlsx holds xl/…, a .docx word/…
     const names = buf.toString('latin1');
     type = ext === 'xlsx' && names.includes('xl/') ? 'xlsx' : ext === 'docx' && names.includes('word/') ? 'docx' : 'zip';
-  } else if (head.equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))) type = 'xls';
+  } else if (head.equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))) {
+    if (opts.allowDoc && ext === 'doc' && isWordOle(buf)) return { ok: true, type: 'doc', mime: DOC_TYPE.mime };
+    type = 'xls';
+  }
   else if (buf.length && !buf.subarray(0, 8192).includes(0)) {
     type = ext === 'csv' ? 'csv' : ext === 'json' ? 'json' : ext === 'txt' ? 'txt' : null;
     if (type === 'json') { try { JSON.parse(buf.toString('utf8').replace(/^﻿/, '')); } catch (_) { return { ok: false, error: 'The file is named .json but is not valid JSON' }; } }
   }
-  if (!type) return { ok: false, error: `This kind of file is not accepted (allowed: ${Object.values(TYPES).flatMap(t => t.exts).join(', ')})` };
+  if (!type) return { ok: false, error: `This kind of file is not accepted (allowed: ${[...Object.values(TYPES).flatMap(t => t.exts), ...(opts.allowDoc ? DOC_TYPE.exts : [])].join(', ')})` };
   if (!TYPES[type].exts.includes(ext)) return { ok: false, error: `The file content is ${type.toUpperCase()} but its name ends in .${ext} — rename it or upload the right file` };
   return { ok: true, type, mime: TYPES[type].mime };
 }

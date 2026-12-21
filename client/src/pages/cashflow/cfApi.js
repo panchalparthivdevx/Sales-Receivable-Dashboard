@@ -33,7 +33,14 @@ export const cf = {
   saveConfig:  (categories)       => axios.put(`${B}/config`, { categories }).then(d),
   accounts:    (company)          => axios.get(`${B}/accounts`, { params: { company } }).then(d),
   audit:       (month)            => axios.get(`${B}/audit`, { params: { month } }).then(d),
-  // Inflow: Cashflow Summary, Bank Balances, Client Receivables, Other Inflows (server/cashflow/inflowRoutes.js)
+  // Cashflow Summary in the user's format (server/cashflow/summaryRoutes.js, 21 Dec 2026): the view; a typed amount
+  // ({ company, row, month, field: 'a'|'b'|'c', amount | '' }); outflow lines added to it
+  summaryView:   (params)              => axios.get(`${B}/summary/view`, { params }).then(d),
+  summarySet:    (body)                => axios.put(`${B}/summary/cells`, body).then(d),
+  summaryAddRow: (body)                => axios.post(`${B}/summary/rows`, body).then(d),
+  summaryRenameRow: (id, body)         => axios.put(`${B}/summary/rows/${encodeURIComponent(id)}`, body).then(d),
+  summaryDelRow: (id, company)         => axios.delete(`${B}/summary/rows/${encodeURIComponent(id)}`, { params: { company } }).then(d),
+  // Inflow: Bank Balances, Client Receivables, Other Inflows (server/cashflow/inflowRoutes.js)
   inflowView:    (params)              => axios.get(`${B}/inflow/view`, { params }).then(d),
   customers:     (company, q)          => axios.get(`${B}/inflow/customers`, { params: { company, q } }).then(d),
   branches:      (company, cust)       => axios.get(`${B}/inflow/branches`, { params: { company, cust } }).then(d),

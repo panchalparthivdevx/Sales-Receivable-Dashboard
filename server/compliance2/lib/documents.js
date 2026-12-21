@@ -27,12 +27,14 @@ const SC = require('./scanner');
 const BL = require('./blobs');
 
 /** Checks, scans, reads and stores a file — before any record is written. Throws on a refused file. */
-async function prepare(space, file, { maxMb = 25, generatedSample = false } = {}) {
+async function prepare(space, file, { maxMb = 25, generatedSample = false, allowDoc = false, only = null } = {}) {
   if (!file?.buffer?.length) throw U.httpError(400, 'No file received');
   if (file.buffer.length > maxMb * 1024 * 1024) throw U.httpError(413, `The file is larger than ${maxMb} MB`);
   const name = String(file.originalname || 'file').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 180);
-  const s = EX.sniff(file.buffer, name);
+  const s = EX.sniff(file.buffer, name, { allowDoc });
   if (!s.ok) throw U.httpError(415, s.error);
+  // only: the kinds a caller accepts (Loans → Documents: PDF, Excel, Word, JPG / PNG, CSV)
+  if (only && !only.includes(s.type)) throw U.httpError(415, `A ${s.type.toUpperCase()} file is not accepted here (allowed: ${only.map(t => (t === 'jpeg' ? 'JPG / JPEG' : t.toUpperCase())).join(', ')})`);
   // the demo's own generated sample files are not scanned (they are made by this module, not uploaded) — and say so
   const scan = generatedSample && space === 'demo' ? { status: 'unscanned', engine: 'none', detail: 'generated demo sample, not an upload' } : await SC.scan(file.buffer);
   if (scan.status === 'infected') throw U.httpError(422, `The malware scan rejected this file (${scan.engine}: ${scan.detail || 'threat found'}). It was not stored.`, { scan });

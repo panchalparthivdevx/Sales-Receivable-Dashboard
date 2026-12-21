@@ -49,6 +49,8 @@ const DSETS = require('./lib/docSets');
 const DC = require('./lib/docCategories');
 const DM = require('./lib/docMaster');
 const LN = require('./lib/loans');
+const LDOC = require('./lib/loanDocs');
+const LDT = require('./loanDetails');
 const { background } = require('../background');
 
 const router = express.Router();
@@ -147,13 +149,14 @@ async function resetDemo(actor, { onlyIfEmpty } = {}) {
   const work = await DEMO2.build({ org: built.org, snapshot: built.meta.snapshot_date });
   const old = (await store.list('demo_tasks_')).map(k => k.slice('demo_tasks_'.length));
   const oldLoanHist = await store.list('demo_loan_hist_');
+  const oldLoanMore = [...await store.list('demo_loan_sched_'), ...await store.list('demo_loan_import_'), ...LDT.FIXED_KEYS('demo')];   // Loans → loan details (21 Dec 2026)
   await store.transaction(async tx => {
     if (onlyIfEmpty && (await tx.get('demo_meta', {})).initialised_at) return;
     for (const n of ['org', 'rules', 'applic', 'events', 'team', 'docs', 'meta']) S.set(tx, 'demo', n, built[n]);
     for (const n of S.WORKSPACE) S.set(tx, 'demo', n, work[n]);
     for (const fy of U.uniq([...old, ...Object.keys(built.tasksDocs)])) tx.set(T.taskKey('demo', fy), built.tasksDocs[fy] || { tasks: [] });
     tx.set('demo_folders', PV.EMPTY());                    // the simulated OneDrive starts empty again
-    for (const k of [...Object.values(LN.KEYS('demo')), ...oldLoanHist]) tx.set(k, null);   // Loans: its illustrative loans are made again on opening
+    for (const k of [...Object.values(LN.KEYS('demo')), ...oldLoanHist, ...oldLoanMore]) tx.set(k, null);   // Loans: its illustrative loans are made again on opening
     tx.set('demo_graphsim', null);
     demoSim = null;
     await AU.append(tx, 'demo', { actor, action: 'demo_reset', summary: `Demo space rebuilt with ILLUSTRATIVE data (snapshot ${built.meta.snapshot_date}): ${Object.values(built.tasksDocs).reduce((a, d) => a + d.tasks.length, 0)} sample tasks` });
@@ -1240,6 +1243,13 @@ function recordLookup(sp) {
       const r = u.reg_id ? org.registrations.find(x => x.id === u.reg_id) : null;
       return { record: { ...u, item_def: it }, label: `Company Master Documents · ${it.no}. ${DM.labelOf(it, r ? DM.regInfo(r) : DM.regOf(u))} · ${DM.vLabel(u.version)}${u.status === 'withdrawn' ? ' (withdrawn)' : ''}`, period: '' };
     }
+    if (m === LDOC.MODULE) {                                            // Loans → a loan → Documents (loanDetails.js, lib/loanDocs.js)
+      const k = LDOC.KEYS(sp), lk = LN.KEYS(sp);
+      for (const [n, key, def] of [['ld_docs', k.docs, LDOC.EMPTY.docs], ['ld_types', k.types, LDOC.EMPTY.types], ['ld_loans', lk.loans, LN.EMPTY.loans], ['ld_lenders', lk.lenders, LN.EMPTY.lenders]]) {
+        if (!cache.has(n)) cache.set(n, (await store.read(key, null)) || def());
+      }
+      return LDOC.lookupIn({ docs: cache.get('ld_docs'), types: cache.get('ld_types'), loans: cache.get('ld_loans'), lenders: cache.get('ld_lenders') }, id);
+    }
     const set = DSETS.byModule(m);
     if (set) {                                                          // Documents Management: Financial Statements, Payroll … (docmgmt.js)
       const key = set.KEY(sp, entityId);
@@ -1634,7 +1644,8 @@ function dmCategoryFolders(sp, actor) {
 }
 require('./docmgmt').mount(router, { gate, wrap, audit, store, upload, autoCopyFiles, oneDrive: oneDriveState, maxMb: settings => Math.min(MAX_MB(), settings.max_upload_mb || 25), categoryFolders: dmCategoryFolders, purgeReplaced: purgeReplacedLater });
 // Loans → Add New Loans (19 Dec 2026): the loan register — loans.js, lib/loans.js
-require('./loans').mount(router, { gate, wrap, audit, store, get clientDirectory() { return clientDirectoryFn; } });
+// 21 Dec 2026: a loan's details page — repayment schedule, fixed deposits, documents (loanDetails.js, mounted by loans.js)
+require('./loans').mount(router, { gate, wrap, audit, store, get clientDirectory() { return clientDirectoryFn; }, upload, autoCopyFiles, oneDrive: oneDriveState, maxMb: settings => Math.min(MAX_MB(), settings.max_upload_mb || 25), isVercel: IS_VERCEL });
 
 // ── No deletion in this module ────────────────────────────────────────────────
 // Nothing in Compliance Dashboard Vr.2.0 is deleted (3 Dec 2026, at the user's request): records are edited, closed (a registration's

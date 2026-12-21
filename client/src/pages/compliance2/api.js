@@ -108,6 +108,20 @@ export const api = {
   loanDirectory: (entity_id, refresh) => get('/loans/directory', { entity_id, refresh: refresh ? '1' : '' }),
   loanSave: (body, id) => (id ? put(`/loans/${id}`, body) : post('/loans', body)), loanStatus: (id, body) => post(`/loans/${id}/status`, body),
   loanReveal: id => post(`/loans/${id}/reveal`, {}), loanAddCategory: name => post('/loans/categories', { name }), loanAddLender: name => post('/loans/lenders', { name }),
+  // Loans → a loan's details page: schedule, fixed deposits, documents (server/compliance2/loanDetails.js, 21 Dec 2026)
+  loanDetails: id => get(`/loans/${id}/details`), loanSchedule: id => get(`/loans/${id}/schedule`), loanScheduleVersion: (id, v) => get(`/loans/${id}/schedule/versions/${v}`),
+  loanScheduleCalc: (id, settings) => post(`/loans/${id}/schedule/calculate`, { settings }), loanScheduleCheck: (id, rows, importId) => post(`/loans/${id}/schedule/check`, { rows, import_id: importId || '' }),
+  loanScheduleSave: (id, body) => post(`/loans/${id}/schedule`, body), loanScheduleDraftDiscard: (id, rev) => post(`/loans/${id}/schedule/draft/discard`, { rev }),
+  loanReviseRate: (id, body) => post(`/loans/${id}/schedule/revise-rate`, body),
+  loanImport: (id, form, onUploadProgress) => post(`/loans/${id}/schedule/import`, form, { timeout: 300000, onUploadProgress }), loanImportDoc: (id, docId, v) => post(`/loans/${id}/documents/${docId}/import`, { v }, { timeout: 300000 }),
+  loanImportExtract: (id, importId, body) => post(`/loans/${id}/schedule/import/${importId}/extract`, body), loanImportPreview: (id, importId) => get(`/loans/${id}/schedule/import/${importId}/preview`),
+  loanImportDiscard: (id, importId) => post(`/loans/${id}/schedule/import/${importId}/discard`, {}), loanImports: id => get(`/loans/${id}/schedule/imports`),
+  loanFds: id => get(`/loans/${id}/fds`), loanFdApplicable: (id, applicable, rev) => post(`/loans/${id}/fds/applicable`, { applicable, rev }),
+  loanFdSave: (id, body, fdId) => (fdId ? put(`/loans/${id}/fds/${fdId}`, body) : post(`/loans/${id}/fds`, body)), loanFdReveal: (id, fdId) => post(`/loans/${id}/fds/${fdId}/reveal`, {}),
+  loanDocTypes: () => get('/loan-docs/types'), loanDocTypeAdd: (name, description) => post('/loan-docs/types', { name, description }), loanDocTree: () => get('/loan-docs/tree'),
+  loanDocs: id => get(`/loans/${id}/documents`), loanDocUpload: (id, form, onUploadProgress) => post(`/loans/${id}/documents`, form, { timeout: 300000, onUploadProgress }),
+  loanDocVersion: (id, docId, form, onUploadProgress) => post(`/loans/${id}/documents/${docId}/version`, form, { timeout: 300000, onUploadProgress }), loanDocLink: (id, docId, v) => post(`/loans/${id}/documents/${docId}/link-url`, { v }),
+  loanDocTable: (id, docId, v) => get(`/loans/${id}/documents/${docId}/v/${v}/table`),
   reportPayments: params => get('/reports/payments', params), reportTrends: params => get('/reports/trends', params), reportTasks: params => get('/reports/tasks', params), reportRecon: (page, params) => get(`/reports/recon/${page}`, params),
 };
 
@@ -132,6 +146,24 @@ export async function download(path, params, fallbackName) {
     if (e?.response?.data instanceof Blob) { let msg; try { msg = JSON.parse(await e.response.data.text()).error; } catch (_) { /* not JSON */ } throw new Error(msg || 'The download failed'); }
     throw e;
   }
+}
+
+/** A loan document as a blob (PDF / picture) for the in-app preview — the login token travels in the header; the caller revokes the URL */
+export async function loanDocBlobUrl(loanId, docId, v) {
+  try {
+    const r = await axios.get(`${B}/loans/${loanId}/documents/${docId}/v/${v}/inline`, cfg({ responseType: 'blob', timeout: 120000 }));
+    return URL.createObjectURL(r.data);
+  } catch (e) {
+    if (e?.response?.data instanceof Blob) { let msg; try { msg = JSON.parse(await e.response.data.text()).error; } catch (_) { /* not JSON */ } throw new Error(msg || 'The preview could not be opened'); }
+    throw e;
+  }
+}
+/** Opens a loan document's file through a short-lived signed link (the original, as uploaded) */
+export async function openLoanDoc(loanId, docId, v) {
+  const { url } = await api.loanDocLink(loanId, docId, v);
+  const a = document.createElement('a');
+  a.href = url; a.rel = 'noopener';
+  document.body.appendChild(a); a.click(); a.remove();
 }
 
 /** Opens a document through a short-lived signed link (valid ~2 minutes, for this user only) */

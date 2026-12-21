@@ -26,7 +26,7 @@ function Actions({ loan, canEdit, onAction }) {
     window.addEventListener('resize', close);
     return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', k); window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close); };
   }, [open]);
-  const items = [['view', 'View Loan'], ...(canEdit && loan.status !== 'Cancelled' ? [['edit', 'Edit Loan']] : []), ['clients', 'View Client Details'], ['escrow', 'View ESCROW Details'], ['contacts', 'View Contact Details'], ['history', 'View Change History']];
+  const items = [['details', 'Open Loan Details'], ['view', 'View Loan'], ...(canEdit && loan.status !== 'Cancelled' ? [['edit', 'Edit Loan']] : []), ['clients', 'View Client Details'], ['escrow', 'View ESCROW Details'], ['contacts', 'View Contact Details'], ['history', 'View Change History']];
   return (
     <>
       <button ref={btn} type="button" className="ln-link" aria-haspopup="menu" aria-expanded={!!open} aria-label={`Actions for ${loan.loan_no}`} onMouseDown={e => e.stopPropagation()}
@@ -45,21 +45,21 @@ function Actions({ loan, canEdit, onAction }) {
   );
 }
 
-const Row = ({ k, v }) => (
+export const Row = ({ k, v }) => (
   <div style={{ minWidth: 0 }}>
     <div style={{ fontSize: 11, color: '#7C87A0', fontWeight: 650, textTransform: 'uppercase', letterSpacing: 0.4 }}>{k}</div>
     <div style={{ fontSize: 13.5, color: C.text, marginTop: 3, overflowWrap: 'anywhere' }}>{v === '' || v === null || v === undefined ? '—' : v}</div>
   </div>
 );
-const Block = ({ title, children, right }) => (
+export const Block = ({ title, children, right }) => (
   <section style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 12, padding: 16, marginBottom: 14 }}>
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12 }}><h3 style={{ margin: 0, fontSize: 14, color: '#1B2452' }}>{title}</h3>{right}</div>
     {children}
   </section>
 );
-const grid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 14 };
+export const grid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 14 };
 
-function EscrowBlock({ loan, toast }) {
+export function EscrowBlock({ loan, toast }) {
   const [shown, setShown] = useState('');
   const e = loan.escrow_details;
   return (
@@ -85,7 +85,7 @@ function EscrowBlock({ loan, toast }) {
     </Block>
   );
 }
-function ClientsBlock({ loan }) {
+export function ClientsBlock({ loan }) {
   const t = loan.client_totals;
   return (
     <Block title={`Client Details (${loan.clients.length})`}>
@@ -111,7 +111,7 @@ function ClientsBlock({ loan }) {
     </Block>
   );
 }
-function ContactsBlock({ loan }) {
+export function ContactsBlock({ loan }) {
   return (
     <Block title={`Lender Contact Details (${loan.contacts.length}/5)`}>
       <table className="ln-table">
@@ -234,7 +234,7 @@ export function LoanHistory({ loan, onClose }) {
       {d && d.entries.map((h, i) => (
         <div key={i} style={{ border: `1px solid ${C.border}`, borderRadius: 11, padding: 12, marginBottom: 10 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
-            <b style={{ fontSize: 13 }}>{{ created: 'Created', updated: 'Changed', status: 'Status changed' }[h.action] || h.action}</b>
+            <b style={{ fontSize: 13 }}>{{ created: 'Created', updated: 'Changed', status: 'Status changed', schedule_saved: 'Repayment schedule saved', schedule_draft: 'Repayment schedule draft', schedule_rate: 'Interest rate revised', schedule_import: 'Repayment schedule file read', fd: 'Fixed deposit', document: 'Document' }[h.action] || h.action}</b>
             <span style={{ fontSize: 12, color: C.muted }}>{dtmText(h.at)} IST · {h.by}</span>
             <LoanStatus status={h.status} />
             {h.note && <span style={{ fontSize: 11.5, color: C.faint }}>{h.note}</span>}
@@ -263,7 +263,7 @@ export function LoanHistory({ loan, onClose }) {
 }
 
 // ── The register ──────────────────────────────────────────────────────────────
-export default function LoanRegister({ lm, loans, loading, error, onAdd, onEdit, onReload, toast, highlight }) {
+export default function LoanRegister({ lm, loans, loading, error, onAdd, onEdit, onDetails, onReload, toast, highlight }) {
   const [f, setF] = useState({ company: ALL, lender: ALL, category: ALL, type: ALL, rateType: ALL, escrow: ALL, status: ALL, q: '' });
   const [view, setView] = useState(null);
   const [hist, setHist] = useState(null);
@@ -277,7 +277,8 @@ export default function LoanRegister({ lm, loans, loading, error, onAdd, onEdit,
   const sum = k => rows.filter(l => l.status !== 'Cancelled').reduce((a, l) => a + (Number(l[k]) || 0), 0);
   const filtered = Object.entries(f).some(([, v]) => v);
   const act = (k, loan) => {
-    if (k === 'edit') onEdit(loan.id);
+    if (k === 'details' && onDetails) onDetails(loan.id);
+    else if (k === 'edit') onEdit(loan.id);
     else if (k === 'history') setHist(loan);
     else setView({ id: loan.id, focus: k === 'view' ? 'all' : k });
   };
@@ -332,7 +333,7 @@ export default function LoanRegister({ lm, loans, loading, error, onAdd, onEdit,
             )}
             {rows.map(l => (
               <tr key={l.id} className={highlight === l.id ? 'ln-hl' : undefined}>
-                <td className="ln-stick-l" style={{ whiteSpace: 'nowrap' }}><button type="button" className="ln-link" onClick={() => act('view', l)}>{l.loan_no}</button></td>
+                <td className="ln-stick-l" style={{ whiteSpace: 'nowrap' }}><button type="button" className="ln-link" title="Open the loan's details page" onClick={() => act(onDetails ? 'details' : 'view', l)}>{l.loan_no}</button></td>
                 <td title={l.company}>{l.company_code || l.company}</td>
                 <td>{l.lender || <span style={{ color: C.faint }}>—</span>}</td>
                 <td>{l.category || '—'}</td>

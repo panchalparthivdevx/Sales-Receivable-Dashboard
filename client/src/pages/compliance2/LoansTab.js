@@ -5,10 +5,13 @@ import { Hero, Pills } from './ui2';
 import { LoanStyle, useToasts, Confirm, Icon } from './loanUi';
 import LoanForm from './LoanForm';
 import LoanRegister from './LoanRegister';
+import LoanDetails from './LoanDetails';
 
 // Loans (19 Dec 2026) — the tab between Provident Fund & PT and Payroll imports. Sub-tabs: Dashboard and Reports (coming soon — the
 // user will give their requirements later) and Add New Loans: the loan register (landing view) with "+ Add New Loan", and the
 // five-section loan form. Server: server/compliance2/loans.js + lib/loans.js. Live and demo spaces never share loans.
+// 21 Dec 2026: clicking a Loan ID opens the loan's details page (LoanDetails.js — Loan Overview, Repayment Schedule, Fixed Deposit,
+// Documents; server/compliance2/loanDetails.js). Dashboard and Reports are not changed.
 
 const SUBS = [['dashboard', 'Dashboard'], ['reports', 'Reports'], ['add', 'Add New Loans']];
 const read = (k, d) => { try { return sessionStorage.getItem(k) || d; } catch (_) { return d; } };
@@ -32,7 +35,7 @@ export default function LoansTab({ demo, stamp, setLeaveGuard }) {
   const [loans, setLoans] = useState(null);
   const [listErr, setListErr] = useState('');
   const [loading, setLoading] = useState(false);
-  const [mode, setMode] = useState({ kind: 'list' });                 // list | new | edit (with the loan)
+  const [mode, setMode] = useState({ kind: 'list' });                 // list | new | edit (with the loan) | details (with its id)
   const [formKey, setFormKey] = useState(0);
   const [highlight, setHighlight] = useState('');
   const [leaveAsk, setLeaveAsk] = useState(null);
@@ -78,9 +81,13 @@ export default function LoansTab({ demo, stamp, setLeaveGuard }) {
       {sub === 'add' && !lm && !err && <Empty>Loading loans…</Empty>}
       {sub === 'add' && lm && mode.kind === 'list' && (
         <LoanRegister lm={lm} loans={loans} loading={loading} error={listErr} toast={toast} highlight={highlight} onReload={loadList}
-          onAdd={() => { setHighlight(''); setMode({ kind: 'new' }); setFormKey(k => k + 1); window.scrollTo?.(0, 0); }} onEdit={openEdit} />
+          onAdd={() => { setHighlight(''); setMode({ kind: 'new' }); setFormKey(k => k + 1); window.scrollTo?.(0, 0); }} onEdit={openEdit}
+          onDetails={id => { setHighlight(id); setMode({ kind: 'details', id }); window.scrollTo?.(0, 0); }} />
       )}
-      {sub === 'add' && lm && mode.kind !== 'list' && (
+      {sub === 'add' && lm && mode.kind === 'details' && (
+        <LoanDetails key={mode.id} id={mode.id} lm={lm} toast={toast} onDirty={onDirty} onBack={() => guarded(toList)} onEdit={id => guarded(() => openEdit(id))} onChanged={loadList} demo={demo} />
+      )}
+      {sub === 'add' && lm && (mode.kind === 'new' || mode.kind === 'edit') && (
         <>
           <nav aria-label="Breadcrumb" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, marginBottom: 12, flexWrap: 'wrap' }}>
             <button type="button" className="ln-link" onClick={() => guarded(toList)}>← Loan Register</button>
@@ -96,7 +103,7 @@ export default function LoansTab({ demo, stamp, setLeaveGuard }) {
       {leaveAsk && (
         <Confirm title="Discard unsaved changes?" yes="Discard and leave" no="Keep editing" danger onNo={() => setLeaveAsk(null)}
           onYes={() => { const go = leaveAsk.go; setLeaveAsk(null); dirty.current = false; setMode({ kind: 'list' }); go(); }}>
-          The loan form has changes that are not saved yet. Leaving now discards them.
+          {mode.kind === 'details' ? 'The repayment schedule being entered is not saved yet (Save as Draft keeps it). Leaving now discards it.' : 'The loan form has changes that are not saved yet. Leaving now discards them.'}
         </Confirm>
       )}
     </div>

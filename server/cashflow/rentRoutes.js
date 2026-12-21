@@ -52,25 +52,32 @@ const SPECS = {
   },
 };
 
+/** Brokerage Charges: no tab in this layout (its tab is the Phase 1 budget tab) — only the Cashflow Summary's monthly totals by bill date */
+const BROKERAGE = { doc: 'brok', register: 'brokerage', offices: false, roots: cfg => ({ brokerage: rootsOf(cfg, 'brokerage', defRoots('brokerage')) }) };
+
+/** → { view(register, req, q, pre) } — the Cashflow Summary (summaryRoutes.js) reads every register's view through it */
 function mount(router, h) {
-  for (const spec of Object.values(SPECS)) mountRegister(router, h, spec);
+  const views = {};
+  for (const [k, spec] of Object.entries(SPECS)) views[k] = mountRegister(router, h, spec);
+  views.brokerage = makeView(h, BROKERAGE);
+  return { view: (register, req, q, pre) => views[register](req, q, pre) };
 }
 
-function mountRegister(router, h, spec) {
-  const { gate, wrap, bad, byName, audit, companyOf, need, today } = h;
-  const now = () => new Date().toISOString();
-  const P = `/${spec.path}`;
+/**
+ * The register's view of one company: its bills (as the outflow reading keeps them), the chart of accounts, the team's entries.
+ * pre: { bills, coaDoc } already loaded (the Cashflow Summary reads them once for all five registers).
+ */
+function makeView(h, spec) {
+  const { companyOf, need, today } = h;
   const docKey = co => `${spec.doc}_${co.id}`;
-  const kinds = R.REGISTERS[spec.register].kinds;
-
-  /** The register's view of one company: its bills (as the outflow reading keeps them), the chart of accounts, the team's entries */
-  async function viewOf(req, q) {
+  return async function viewOf(req, q, pre = null) {
     const co = companyOf(req, q.company && q.company !== 'all' ? q.company : req.cfg.companies[0].id);
     const icfg = await need().inflow.inflowCfg();
     const t = today();
     const rg = IN.rangeOf({ from: q.from, to: q.to, start: icfg.start_month, today: t });
     const asOf = M.isDate(q.as_of) ? q.as_of : IN.FAR;
-    const [bills, coaDoc, doc, status] = await Promise.all([need().sync.loadBills(co.id), store.read(`coa_${co.id}`, null), store.read(docKey(co), docDef()), store.read(`status_${co.id}`, {})]);
+    const [bills, coaDoc, doc, status] = await Promise.all([pre ? pre.bills : need().sync.loadBills(co.id), pre ? pre.coaDoc : store.read(`coa_${co.id}`, null),
+      store.read(docKey(co), docDef()), store.read(`status_${co.id}`, {})]);
     const rootList = spec.roots(req.cfg);
     const roots = Object.fromEntries(Object.entries(rootList).map(([k, r]) => [k, { account_roots: r }]));
     const coa = (coaDoc && coaDoc.rows) || [];
@@ -82,10 +89,19 @@ function mountRegister(router, h, spec) {
     const v = R.buildRent({ bills, accKind, doc, months: rg.months, from: rg.from, asOf, today: t, company: co, register: spec.register, heads, claim });
     return { co, doc, view: { ...v, branches: branchesOf(bills), months: rg.months, from: rg.from, to: rg.to, as_of: asOf === IN.FAR ? '' : asOf, today: t, coa_ready: !!coaDoc, statuses: { [co.id]: status },
       roots: rootList, fields: K.LABEL } };
-  }
+  };
+}
+/** The branches a line can be moved to: those of the company's bills in Zoho */
+const branchesOf = bills => [...new Set(bills.map(b => b.br).filter(Boolean))].sort();
+
+function mountRegister(router, h, spec) {
+  const { gate, wrap, bad, byName, audit, companyOf, need, today } = h;
+  const now = () => new Date().toISOString();
+  const P = `/${spec.path}`;
+  const docKey = co => `${spec.doc}_${co.id}`;
+  const kinds = R.REGISTERS[spec.register].kinds;
+  const viewOf = makeView(h, spec);
   router.get(`${P}/view`, gate(), wrap(async (req, res) => { res.json((await viewOf(req, req.query)).view); }));
-  /** The branches a line can be moved to: those of the company's bills in Zoho */
-  const branchesOf = bills => [...new Set(bills.map(b => b.br).filter(Boolean))].sort();
 
   /** The saved row of a line (made from what the screen sends, checked against its id) */
   function rowFor(doc, id, body) {
@@ -211,6 +227,7 @@ function mountRegister(router, h, spec) {
     if (!dry) await audit(byName(req), spec.imported, `${co.name} · ${file}: ${Object.entries(report.counts).map(([k, v]) => `${k} ${v}`).join(', ')}`, co.id);
     res.json({ dry_run: dry, sheet: parsed.sheet, rows: parsed.rows.length, warnings: parsed.warnings, ...report });
   }));
+  return viewOf;
 }
 
 /** Contract fields of a line (the same checks as a client's) */

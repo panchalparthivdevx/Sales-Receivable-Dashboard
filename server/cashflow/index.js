@@ -1,7 +1,8 @@
 /**
  * Management Cash Flow — API routes, mounted at /api/cashflow (see server/index.js). Phase 1: outflow tabs —
  * Brokerage Charges, Rent Expense, Recurring Expense, Electricity Charges, Recurring AMC Expense (the last four: rentRoutes.js) —
- * and the monthly overview.
+ * and the monthly overview. The Cashflow Summary (summaryRoutes.js, 21 Dec 2026) brings the inflow and outflow tabs together in the
+ * user's "Cashflow Summery" format.
  *
  * Every route needs the app's login (JWT). Rights (User Settings → Management Cash Flow, ticked one by one):
  *   view         module ticked     overview, category tabs, drill-downs, financial-year grid
@@ -32,6 +33,7 @@ const SY = require('./lib/sync');
 const ISY = require('./lib/inflowSync');
 const inflowRoutes = require('./inflowRoutes');
 const rentRoutes = require('./rentRoutes');
+const summaryRoutes = require('./summaryRoutes');
 const ZR = require('../gstr2b/lib/zohoRead');
 
 const router = express.Router();
@@ -484,12 +486,14 @@ router.get('/audit', gate(), wrap(async (req, res) => {
 }));
 
 // ── Inflow: Cashflow Summary, Bank Balances, Client Receivables, Other Inflows (inflowRoutes.js) ──────────
-inflowRoutes.mount(router, {
+const inflowApi = inflowRoutes.mount(router, {
   gate, wrap, bad, byName, newId, audit, companyOf, companiesOf, need, today, upload, background,
   stepSeconds: async () => Number(IS_VERCEL ? (await cfgNow()).settings.step_seconds_online : (await cfgNow()).settings.step_seconds_pc) || 230,
 });
 // Rent Expense in the Client Receivables layout (14 Dec 2026) — rentRoutes.js
-rentRoutes.mount(router, { gate, wrap, bad, byName, audit, companyOf, need, today, upload });
+const registerApi = rentRoutes.mount(router, { gate, wrap, bad, byName, audit, companyOf, need, today, upload });
+// Cashflow Summary in the user's format (21 Dec 2026) — summaryRoutes.js: reads the inflow view and every register's view
+summaryRoutes.mount(router, { gate, wrap, byName, newId, audit, companyOf, need, today }, { inflowView: inflowApi.viewOf, registerView: registerApi.view });
 
 // ── Client list for other modules (read only) ─────────────────────────────────
 // Compliance Dashboard Vr.2.0 → Loans → Client Details (19 Dec 2026) offers a company's clients by branch with the terms in force today.

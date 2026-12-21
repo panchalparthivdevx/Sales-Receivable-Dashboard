@@ -23,6 +23,8 @@ const KINDS = {
   // Documents Management → Company Master Documents (lib/docMaster.js)
   cm_coi: 'Certificate of Incorporation', cm_pan: 'PAN', cm_moa_aoa: 'MOA & AOA', cm_tan: 'TAN', cm_iec: 'IEC Code', cm_lei: 'LEI', cm_lut: 'LUT', cm_pf: 'Provident Fund registration',
   cm_esic: 'ESIC registration', cm_pt: 'Professional Tax registration', cm_shops: 'Shop & Establishment registration', cm_msme: 'MSME registration', cm_other: 'Company document',
+  // Loans → a loan → Documents (lib/loanDocs.js, 21 Dec 2026)
+  loan_doc: 'Loan document',
   other: 'Other',
 };
 const EMPTY = () => ({ files: [] });

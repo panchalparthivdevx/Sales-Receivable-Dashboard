@@ -314,7 +314,8 @@ function fileName({ task, doc, version, entity, registration, c }) {
 const SECTION_CAT = { GST: 'gst', 'Provident Fund': 'pf', ESIC: 'esic', 'Professional Tax': 'pt', 'Income Tax': 'income_tax', 'ROC / LLP': 'roc', 'SEBI / exchange': 'sebi', 'FEMA / RBI': 'fema', 'Other statutory': 'other_pay', TDS: 'tds' };
 const SLOT_LABEL = { gst_certificate: 'GSTCertificate', tan_letter: 'TANLetter', pf_letter: 'PFLetter', esic_letter: 'ESICLetter', prc_letter: 'PRCLetter', pec_letter: 'PECLetter' };
 const MODULE_LABEL = { registration: 'Registration certificate / letter', tdsw_challan: 'TDS challan (Returns and Challans)', tds_challan: 'TDS challan (section-wise register)', payment: 'Payment register', recon: 'Reconciliation', import_batch: 'Payroll import', taxaudit_payment: 'Tax-audit payment',
-  fs_doc: 'Documents Management → Financial Statements', pay_doc: 'Documents Management → Payroll', cm_doc: 'Documents Management → Company Master Documents' };
+  fs_doc: 'Documents Management → Financial Statements', pay_doc: 'Documents Management → Payroll', cm_doc: 'Documents Management → Company Master Documents',
+  loan_doc: 'Loans → Documents' };
 const isYm = s => /^\d{4}-\d{2}$/.test(String(s || ''));
 const monthOf = ym => DE.monthPeriod(+String(ym).slice(0, 4), +String(ym).slice(5, 7));
 const extOf = name => (String(name || '').match(/\.([A-Za-z0-9]{1,6})$/) || [null, 'bin'])[1].toLowerCase();
@@ -416,6 +417,18 @@ function routeFile({ file, link, record, entity, org }) {
     if (rg) parent = add(`${parent}|DM:reg-${x.reg_id}`, parent, rg.folder);
     const base = String(file.original_name || 'file').replace(/\.[A-Za-z0-9]{1,6}$/, '').slice(0, 60);
     return { path, fy: null, category: 'Company documents', file_name: nameOf([sc, DM.tokenOf(it, rg), DM.vLabel(x.version || 1).replace(' ', '-'), base, String(file.id).slice(-6)], ext) };
+  }
+  if (link.module === 'loan_doc') {
+    // Loans → a loan → Documents (21 Dec 2026): FY <year of the Loan ID> / 20_Loans / <Lender> / <Loan ID> / <NN_Document type>
+    // (record from index.js recordLookup → lib/loanDocs.js lookupIn; keys from the lender, loan and type ids, names only labels)
+    const x = record;
+    if (!U.validFy(x.fy) || !x.loan_id) return { unrouted: 'The loan document has no loan or year' };
+    const C = yearCat(x.fy, 'loans');
+    const L = add(`${C}|LL:${x.lender_id || 'none'}`, C, x.lender || 'Lender not chosen');
+    const N = add(`${L}|LN:${x.loan_id}`, L, String(x.loan_no || x.loan_id).replace(/\//g, '-'));
+    add(`${N}|LT:${x.type_id}`, N, x.type_folder);
+    const base = String(x.name || file.original_name || 'file').replace(/\.[A-Za-z0-9]{1,6}$/, '').slice(0, 60);
+    return { path, fy: x.fy, category: 'Loans', file_name: nameOf([sc, String(x.loan_no || '').replace(/\//g, '-'), x.type_name, base, `V${x.v || 1}`, String(file.id).slice(-6)], ext) };
   }
   const set = DSETS.byModule(link.module);
   if (set) {

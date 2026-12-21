@@ -313,6 +313,9 @@ function mount(router, h) {
     });
     res.json(out);
   }));
+
+  // ── A loan's details page: repayment schedule, fixed deposits, documents (21 Dec 2026 — loanDetails.js) ──
+  require('./loanDetails').mount(router, h, { loadAll, findLoan, viewOf, addHistory, canEdit, mustWrite, namesOf, WRITERS });
 }
 
 module.exports = { mount, WRITERS };

@@ -554,6 +554,9 @@ function mount(router, h) {
     await audit(by, 'inflow_refresh', `Inflow refresh from Zoho started (${cos.map(c => c.name).join(', ')})${force ? ' — bank balances and the whole invoice list read again' : ''}`);
     res.json({ started: true, seconds });
   }));
+
+  // the Cashflow Summary (summaryRoutes.js, 21 Dec 2026) takes its receivables and other inflows from this view
+  return { viewOf };
 }
 
 module.exports = { mount, cleanFields, cleanAmounts, cleanLinks, cleanByMonth };

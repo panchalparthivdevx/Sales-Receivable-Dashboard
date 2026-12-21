@@ -37,13 +37,15 @@ const CL = require('./classify');
 const { r2, num, norm, FAR } = IN;
 const sum = (a, f) => a.reduce((s, x) => s + (Number(f(x)) || 0), 0);
 const KINDS = ['rent', 'cam'];
-const KIND_LABEL = { rent: 'Rent', cam: 'Maintenance (CAM)', electricity: 'Electricity Charges', recurring: 'Recurring Expense', amc: 'Recurring AMC Expense' };
-/** The registers in this layout: the kinds (tables) of each, whether its lines are split per office, and what a line shows */
+const KIND_LABEL = { rent: 'Rent', cam: 'Maintenance (CAM)', electricity: 'Electricity Charges', recurring: 'Recurring Expense', amc: 'Recurring AMC Expense', brokerage: 'Brokerage Charges' };
+/** The registers in this layout: the kinds (tables) of each, whether its lines are split per office, and what a line shows.
+ *  brokerage has no screen of its own in this layout — the Cashflow Summary (21 Dec 2026) takes its monthly totals by bill date. */
 const REGISTERS = {
   rent: { kinds: KINDS, offices: true },
   electricity: { kinds: ['electricity'], offices: false, meters: true },
   recurring: { kinds: ['recurring'], offices: false, category: true },
   amc: { kinds: ['amc'], offices: false, category: true },
+  brokerage: { kinds: ['brokerage'], offices: false },
 };
 const registerOf = r => REGISTERS[r] || REGISTERS.rent;
 const NOT_STATED = '';
