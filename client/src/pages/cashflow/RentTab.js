@@ -3,7 +3,7 @@ import { Upload, Download, Search, Undo2 } from 'lucide-react';
 import { S, Field, Tag, dtm } from '../billbooking/ui';
 import { cf, errMsg, inr, inr2, dmy, monthLabel, longMonth } from './cfApi';
 import { C, Modal, Drawer } from './cfUi';
-import { stick, stickHead, budgetHow } from './inflow/inflowUi';
+import { stick, stickHead, budgetHow, diffOf } from './inflow/inflowUi';
 import { InlineAmount } from './inflow/ReceivablesTab';
 import { TermEditor, TERM_FIELDS, fmtTerm, timelineText } from './inflow/ContractEdit';
 
@@ -12,10 +12,14 @@ import { TermEditor, TERM_FIELDS, fmtTerm, timelineText } from './inflow/Contrac
 // every branch a total. An owner leasing several offices appears under each (never combined); clicking the owner lists them all.
 
 const AMOUNT_LABEL = { rent: 'Monthly Rent/ Contract Amount/ Budgeted Amount', cam: 'Monthly CAM/ Contract Amount/ Budgeted Amount' };
+const MONTHLY = kind => AMOUNT_LABEL[kind].split('/')[0];
 const W = { monthly_amount: 118, agreement_start: 92, agreement_end: 92, lockin_end: 92, escalation_date: 92, escalation_pct: 74, security_deposit: 104 };
 const FIXED = TERM_FIELDS.filter(([k]) => k !== 'item').map(([k, l, kind]) => [k, k === 'security_deposit' ? 'Security Deposit' : l, W[k], kind]);
-const SUB = kind => [['budget', AMOUNT_LABEL[kind].split('/')[0]], ['basic', 'Basic Amount'], ['inv', 'Bill Amt.'], ['tds', 'TDS'], ['rec', 'Payable Amount'],
+// 22 Dec 2026: each month's second column is the Difference — the month's amount less the bills' Basic Amount (as Client Receivables)
+const SUB = kind => [['budget', MONTHLY(kind)], ['diff', `Difference — ${MONTHLY(kind)} less Basic Amount`], ['basic', 'Basic Amount'], ['inv', 'Bill Amt.'], ['tds', 'TDS'], ['rec', 'Payable Amount'],
   ['dates', 'Payment Date'], ['received', 'Payment Amount'], ['out', 'Outstanding Amount']];
+const WIDE = k => k === 'budget' || k === 'diff';
+const diffTitle = (kind, budget, basic) => `${MONTHLY(kind)} ${inr2(budget || 0)} less Basic Amount ${inr2(basic || 0)} = ${inr2(diffOf(budget, basic) || 0)}`;
 const NUM = ['basic', 'inv', 'tds', 'rec', 'received', 'out'];
 const W_BRANCH = 150, W_OFFICE = 104, W_OWNER = 220, W_SUB = 98, W_BUDGET = 112, H1 = 30;
 const NOT_STATED = 'Office not stated';
@@ -80,7 +84,7 @@ export default function RentTab({ view, meta, rights, filters, onChanged }) {
           </span></label>
         <label><span style={S.label}>Branch</span>
           <select style={S.select} value={branch} onChange={e => setBranch(e.target.value)}><option value="">All branches</option>{branches.map(b => <option key={b} value={b}>{b}</option>)}</select></label>
-        <span style={{ ...S.small, flex: 1, minWidth: 220 }}>Payables {asOfText(view)}. Rent bills (the "{(view.roots?.rent || []).join(', ')}" accounts) and Maintenance (CAM) bills (the "{(view.roots?.cam || []).join(', ')}" accounts) in two tables, never mixed: Branch → Office No. → Owner. The office number is read from the bill ("Office No. 1001") or the owner's name ("(1001)"){rights.plan ? ' — click it to set or correct it' : ''}. Each line's terms are kept here by hand{rights.plan ? ' (click a value to change it, from a date you choose or as a correction, or download the owner list, fill it in and import it)' : ''}; each month's amount is worked out from them like Client Receivables. The other monthly columns come from the Zoho bills, payments and vendor credits. Click an owner to see all their offices.</span>
+        <span style={{ ...S.small, flex: 1, minWidth: 220 }}>Payables {asOfText(view)}. Rent bills (the "{(view.roots?.rent || []).join(', ')}" accounts) and Maintenance (CAM) bills (the "{(view.roots?.cam || []).join(', ')}" accounts) in two tables, never mixed: Branch → Office No. → Owner. The office number is read from the bill ("Office No. 1001") or the owner's name ("(1001)"){rights.plan ? ' — click it to set or correct it' : ''}. Each line's terms are kept here by hand{rights.plan ? ' (click a value to change it, from a date you choose or as a correction, or download the owner list, fill it in and import it)' : ''}; each month's amount is worked out from them like Client Receivables, and its Difference is that amount less the month's Basic Amount (red when the bills are more). The other monthly columns come from the Zoho bills, payments and vendor credits. Click an owner to see all their offices.</span>
         <button type="button" style={S.btn} disabled={downloading} onClick={downloadList} title="Every owner × office line as an Excel sheet with the hand-kept columns — fill it in and import it back"><Download size={12} /> {downloading ? 'Preparing…' : 'Download owner list'}</button>
         {rights.plan && <button type="button" style={S.btn} onClick={() => setImporting(true)}><Upload size={12} /> Import from Excel</button>}
       </div>
@@ -131,6 +135,17 @@ function BudgetCell({ v, m, canEdit, company, onSaved, onError }) {
     }} />;
 }
 
+/** A month's Difference: the monthly amount less the bills' Basic Amount (red when the bills are more); hover shows the working, click the bills */
+function DiffTd({ st, kind, budget, basic, onClick }) {
+  const d = diffOf(budget, basic);
+  const style = { ...st, ...(d !== null && d < -0.5 ? C.neg : {}) };
+  if (d === null) return <td style={style} data-diff="" />;
+  const title = diffTitle(kind, budget, basic) + (onClick ? '\nClick to see the bills' : '\nNo bill in this month');
+  return <td style={style} data-diff={d} title={title}>{onClick
+    ? <button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} onClick={onClick}>{inr(d)}</button>
+    : inr(d)}</td>;
+}
+
 function Section({ t, rows, filtering, months, view, canEdit, company, onOwner, onOffice, onBranch, onDrill, onEdit, onSaved, onError }) {
   const [collapsed, setCollapsed] = useState(false);
   const sub = SUB(t.kind);
@@ -161,6 +176,7 @@ function Section({ t, rows, filtering, months, view, canEdit, company, onOwner, 
       const st = { ...S.td, ...(k !== 'dates' ? C.num : {}), fontWeight: strong ? 600 : 500, ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) };
       if (k === 'dates') return <td key={`${m}-${k}`} style={st} />;
       if (k === 'budget') return <td key={`${m}-${k}`} style={st}>{x.budget ? inr(x.budget) : ''}</td>;
+      if (k === 'diff') return <DiffTd key={`${m}-${k}`} st={st} kind={t.kind} budget={x.budget} basic={x.basic} onClick={x.n ? () => onDrill({ title: `${title} — ${longMonth(m)}`, keys: x.bills }) : null} />;
       if (!x.n) return <td key={`${m}-${k}`} style={st} />;
       return <td key={`${m}-${k}`} style={{ ...st, ...(x[k] < -0.5 ? C.neg : {}) }}><button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} title={`${x.n} bill(s) — show them`}
         onClick={() => onDrill({ title: `${title} — ${longMonth(m)}`, keys: x.bills })}>{inr(x[k])}</button></td>;
@@ -185,8 +201,9 @@ function Section({ t, rows, filtering, months, view, canEdit, company, onOwner, 
         return sub.map(([k], i) => {
           const st = { ...S.td, minWidth: W_SUB, ...(k !== 'dates' ? C.num : {}), ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}), ...(k === 'out' ? { fontWeight: 600 } : {}) };
           if (k === 'budget') return <td key={`${m}-${k}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC' }}><BudgetCell v={v} m={m} canEdit={canEdit} company={company} onSaved={onSaved} onError={onError} /></td>;
+          const openIt = x ? () => onDrill({ title: `${v.owner} — ${v.office || NOT_STATED} — ${longMonth(m)}`, keys: x.bills }) : null;
+          if (k === 'diff') return <DiffTd key={`${m}-${k}`} st={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC' }} kind={v.kind} budget={v.budget[m] ? v.budget[m].amount : 0} basic={x ? x.basic : 0} onClick={openIt} />;
           if (!x) return <td key={`${m}-${k}`} style={st} />;
-          const openIt = () => onDrill({ title: `${v.owner} — ${v.office || NOT_STATED} — ${longMonth(m)}`, keys: x.bills });
           if (k === 'dates') return <td key={`${m}-${k}`} style={st} title={x.dates.map(dmy).join(', ')}>{x.dates.length ? <button type="button" style={{ ...C.link, textDecoration: 'none' }} onClick={openIt}>{dmy(x.dates[0])}{x.dates.length > 1 ? <span style={S.small}> +{x.dates.length - 1}</span> : null}</button> : ''}</td>;
           return <td key={`${m}-${k}`} style={{ ...st, ...(x[k] < -0.5 ? C.neg : {}) }}><button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} onClick={openIt} title={`${x.n} bill(s) — show them`}>{inr(x[k])}</button>{k === 'out' && x.credits > 0.5 ? <div style={S.small}>after credits {inr(x.credits)}</div> : null}</td>;
         });
@@ -214,7 +231,7 @@ function Section({ t, rows, filtering, months, view, canEdit, company, onOwner, 
                 {months.map(m => <th key={m} colSpan={sub.length} style={{ ...th, textAlign: 'left', paddingLeft: 12, borderLeft: '2px solid #DFE7E3', background: '#EEF5F1', color: '#1C4942', fontSize: '0.74rem' }}>{monthLabel(m)}</th>)}
               </tr>
               <tr>
-                {months.flatMap(m => sub.map(([k, l], i) => <th key={`${m}-${k}`} style={{ ...th, top: H1, minWidth: k === 'budget' ? W_BUDGET : W_SUB, ...(k !== 'dates' ? C.num : {}), whiteSpace: 'normal', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3', background: '#F3F7F5' } : {}), fontSize: '0.62rem' }}>{l}</th>))}
+                {months.flatMap(m => sub.map(([k, l], i) => <th key={`${m}-${k}`} style={{ ...th, top: H1, minWidth: WIDE(k) ? W_BUDGET : W_SUB, maxWidth: (WIDE(k) ? W_BUDGET : W_SUB) + 10, ...(k !== 'dates' ? C.num : {}), whiteSpace: 'normal', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3', background: '#F3F7F5' } : k === 'diff' ? { background: '#F3F7F5' } : {}), fontSize: '0.62rem' }}>{l}</th>))}
               </tr>
             </thead>
             <tbody>
@@ -253,7 +270,14 @@ function Section({ t, rows, filtering, months, view, canEdit, company, onOwner, 
                 <td style={{ ...S.td, ...stick(W_BRANCH, { background: '#E6F0EB' }), borderTop: '2px solid #A7C4BC' }} />
                 <td style={{ ...S.td, ...stick(W_BRANCH + W_OFFICE, { background: '#E6F0EB', borderRight: '2px solid #DFE7E3' }), fontWeight: 800, borderTop: '2px solid #A7C4BC' }}>{t.label}</td>
                 {FIXED.map(([k, , , kind]) => <td key={k} style={{ ...S.td, ...C.num, fontWeight: 700, borderTop: '2px solid #A7C4BC' }}>{kind === 'amount' ? inr(sumOf(rows, k)) : ''}</td>)}
-                {months.flatMap(m => { const x = tot(m) || {}; return sub.map(([k], i) => <td key={`${m}-${k}`} style={{ ...S.td, ...(k !== 'dates' ? C.num : {}), fontWeight: 700, borderTop: '2px solid #A7C4BC', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) }}>{k === 'dates' ? '' : inr(x[k] || 0)}</td>); })}
+                {months.flatMap(m => {
+                  const x = tot(m) || {};
+                  return sub.map(([k], i) => {
+                    const st = { ...S.td, ...(k !== 'dates' ? C.num : {}), fontWeight: 700, borderTop: '2px solid #A7C4BC', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) };
+                    if (k === 'diff') { const d = diffOf(x.budget, x.basic); return <td key={`${m}-${k}`} style={{ ...st, ...(d !== null && d < -0.5 ? C.neg : {}) }} title={diffTitle(t.kind, x.budget, x.basic)}>{inr(d || 0)}</td>; }
+                    return <td key={`${m}-${k}`} style={st}>{k === 'dates' ? '' : inr(x[k] || 0)}</td>;
+                  });
+                })}
               </tr>
             </tbody>
           </table>
