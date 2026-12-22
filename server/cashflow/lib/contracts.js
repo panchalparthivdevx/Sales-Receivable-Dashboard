@@ -131,6 +131,16 @@ function segments(c, until) {
 }
 
 /**
+ * The Agreement Start / End Date of a stretch with none in force: the next one entered on the line (null: none, or cleared).
+ * A date entered "from" a date — often its own (Agreement Start 01-Dec-26 from 01-Dec-26) — is the agreement's date all the same:
+ * without this, the days before that change had no start date and were billed (asked 23 Dec 2026: EDME, Kashvi Soni, LINKMD).
+ */
+function boundAfter(vs, from, f) {
+  for (const v of vs) if (v.from && v.from > from && has(v.fields, f)) return M.isDate(v.fields[f]) ? v.fields[f] : null;
+  return null;
+}
+
+/**
  * Monthly Billing of a contract for month m. Takes a contract, or plain terms (read as the first terms).
  * → { amount, src: 'month' } (set by hand) | { amount, src: 'default', days, parts: [{from,to,days,rate,steps}], note } | null
  */
@@ -139,12 +149,13 @@ function contractMonth(cOrTerms, m) {
   const own = c.by_month && c.by_month[m];
   if (!blank(own)) return { amount: r2(own), src: 'month' };
   const first = M.monthStart(m), last = M.monthEnd(m), days = Number(last.slice(8));
+  const vs = sorted(c);
   const parts = [], notes = new Set();
   let total = 0;
   for (const s of segments(c, last)) {
     if (s.to < first || s.rate === null) continue;
-    const st = M.isDate(s.terms.agreement_start) ? s.terms.agreement_start : MIN;
-    const en = M.isDate(s.terms.agreement_end) ? s.terms.agreement_end : last;
+    const st = M.isDate(s.terms.agreement_start) ? s.terms.agreement_start : (boundAfter(vs, s.from, 'agreement_start') || MIN);
+    const en = M.isDate(s.terms.agreement_end) ? s.terms.agreement_end : (boundAfter(vs, s.from, 'agreement_end') || last);
     const from = [first, s.from, st].sort().pop();
     const to = [last, s.to, en].sort()[0];
     if (from > to) continue;

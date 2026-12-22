@@ -221,6 +221,59 @@ test('dated changes (10 Dec 2026): a change applies from its date, earlier days 
   assert.deepEqual([row.monthly_amount, row.contracts.length, row.contracts[0].versions[0].fields.monthly_amount], [undefined, 1, 5000]);
 });
 
+test('an Agreement Start / End Date entered "from" a date is the agreement\'s date all the same (23 Dec 2026: EDME, Kashvi Soni, LINKMD)', () => {
+  const amt = (c, m) => { const r = K.contractMonth(c, m); return r ? r.amount : null; };
+  const months = ['2026-04', '2026-10', '2026-11', '2026-12', '2027-01'];
+  // EDME: Monthly Billing first, then Agreement Start 01-Dec-26 "from 01-Dec-26" → nothing before December (was ₹57,000 in every month)
+  const edme = { versions: [] };
+  K.applyTerms(edme, { monthly_amount: 57000 });
+  K.applyTerms(edme, { agreement_start: '2026-12-01' }, { from: '2026-12-01' });
+  assert.deepEqual(months.map(m => amt(edme, m)), [null, null, null, 57000, 57000]);
+  // Kashvi Soni: start 04-Dec-26 from 04-Dec-26 → December pro-rata from the 4th (28 of 31 days), nothing in November
+  const kashvi = { versions: [] };
+  K.applyTerms(kashvi, { monthly_amount: 8500 });
+  K.applyTerms(kashvi, { agreement_start: '2026-12-04' }, { from: '2026-12-04' });
+  assert.deepEqual(months.map(m => amt(kashvi, m)), [null, null, null, IN.r2(8500 * 28 / 31), 8500]);
+  // LINKMD: ₹1,01,500 from the beginning, then ₹1,05,000 and start 02-Nov-26 both from 02-Nov-26 → November = 29 of 30 days of
+  // ₹1,05,000 (was ₹1,04,883.33: 1 November at ₹1,01,500 added), nothing before (was ₹1,01,500 a month)
+  const linkmd = { versions: [] };
+  K.applyTerms(linkmd, { monthly_amount: 101500 });
+  K.applyTerms(linkmd, { monthly_amount: 105000, agreement_start: '2026-11-02' }, { from: '2026-11-02' });
+  assert.deepEqual(months.map(m => amt(linkmd, m)), [null, null, 101500, 105000, 105000]);
+  // the same as entering the start from the beginning
+  const plain = { versions: [] };
+  K.applyTerms(plain, { monthly_amount: 8500, agreement_start: '2026-12-04' });
+  assert.deepEqual(months.map(m => amt(plain, m)), months.map(m => amt(kashvi, m)));
+  // a start entered "from" a later date than itself counts from the start: 02-Nov-26 entered from 10-Nov-26
+  const late = { versions: [] };
+  K.applyTerms(late, { monthly_amount: 30000 });
+  K.applyTerms(late, { agreement_start: '2026-11-02' }, { from: '2026-11-10' });
+  assert.deepEqual(['2026-10', '2026-11'].map(m => amt(late, m)), [null, 29000]);
+  // a start in force is kept: an earlier agreement from 01-Apr-24, a new start from 01-Apr-27 → both periods billed
+  const renewed = { versions: [] };
+  K.applyTerms(renewed, { monthly_amount: 50000, agreement_start: '2024-04-01' });
+  K.applyTerms(renewed, { monthly_amount: 60000, agreement_start: '2027-04-01' }, { from: '2027-04-01' });
+  assert.deepEqual(['2026-11', '2027-03', '2027-04'].map(m => amt(renewed, m)), [50000, 50000, 60000]);
+  // Agreement End entered after the day it names (30-Nov-26 from 15-Dec-26): nothing after 30-Nov-26
+  const ended = { versions: [] };
+  K.applyTerms(ended, { monthly_amount: 76500, agreement_start: '2026-09-26' });
+  K.applyTerms(ended, { agreement_end: '2026-11-30' }, { from: '2026-12-15' });
+  assert.deepEqual(['2026-11', '2026-12', '2027-01'].map(m => amt(ended, m)), [76500, null, null]);
+  // ended from 01-Dec-26 (the way told on 22 Dec for a client moving to other items): November full, nothing after
+  const moved = { versions: [] };
+  K.applyTerms(moved, { monthly_amount: 76500, agreement_start: '2026-09-26', agreement_end: '2027-09-25' });
+  K.applyTerms(moved, { agreement_end: '2026-11-30' }, { from: '2026-12-01' });
+  assert.deepEqual(['2026-11', '2026-12'].map(m => amt(moved, m)), [76500, null]);
+  // an end later cleared (open-ended again from 01-Apr-27): billed again from then on
+  const reopened = { versions: [] };
+  K.applyTerms(reopened, { monthly_amount: 10000, agreement_end: '2027-03-31' });
+  K.applyTerms(reopened, { agreement_end: '' }, { from: '2027-04-01' });
+  assert.deepEqual(['2027-03', '2027-04', '2027-05'].map(m => amt(reopened, m)), [10000, 10000, 10000]);
+  // a month's own amount still wins
+  edme.by_month = { '2026-11': 1000 };
+  assert.equal(amt(edme, '2026-11'), 1000);
+});
+
 test('Monthly Billing in every month block: a month\'s own amount wins (0 too); else the every-month amount inside the agreement period', () => {
   const doc = { clients: {
     'z:c1:b1': { id: 'z:c1:b1', monthly_amount: 100000, agreement_start: '2026-12-15', agreement_end: '2027-02-28', monthly_by_month: { '2027-01': 110000, '2027-02': 0 } },
