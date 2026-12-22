@@ -40,6 +40,7 @@ const LS = require('./lib/loanSchedule');
 const LI = require('./lib/loanImport');
 const LF = require('./lib/loanFd');
 const LDOC = require('./lib/loanDocs');
+const LT = require('./lib/loanTerms');
 
 const schedKey = (sp, id) => `${sp}_loan_sched_${id}`;
 const importsKey = sp => `${sp}_loan_imports`;
@@ -54,7 +55,37 @@ const SRC_LABEL = { auto: LS.SOURCES.auto, import: LS.SOURCES.import, manual: LS
 const NA = 'Not Available';
 
 const tidyStr = (v, n = 60) => String(v ?? '').replace(/[\u0000-\u001f<>]/g, ' ').trim().slice(0, n);
-const settingsForm = raw => Object.fromEntries(SETTING_KEYS.map(k => [k, tidyStr(raw && raw[k], 40)]));
+// settings of a schedule with different principal and interest dates (22 Dec 2026) — kept only when sent, so earlier forms stay as they were
+const SPLIT_KEYS = ['structure', 'principal_method'];
+const settingsForm = raw => {
+  const out = Object.fromEntries(SETTING_KEYS.map(k => [k, tidyStr(raw && raw[k], 40)]));
+  for (const k of SPLIT_KEYS) if (raw && raw[k] !== undefined && raw[k] !== null) out[k] = tidyStr(raw[k], 40);
+  if (raw && raw.principal_amounts !== undefined && raw.principal_amounts !== null) {
+    const list = Array.isArray(raw.principal_amounts) ? raw.principal_amounts : String(raw.principal_amounts).split(/\r?\n/);
+    out.principal_amounts = list.slice(0, LS.MAX_ROWS + 1).map(x => tidyStr(x, 24)).join('\n');
+  }
+  return out;
+};
+/** The loan's repayment terms for the screen; a carried-over loan takes its first date from the saved schedule (and is checked against it) */
+function termsOf(loan, act) {
+  const T = LT.repaymentOf(loan);
+  if (!T) return { T, view: LT.view(null, loan), dates: { interest: [], principal: [], all: [] }, changed: [] };
+  const pay = act ? act.rows.filter(x => (x.emi || 0) > 0) : [];
+  const first = T.migrated && pay[0] ? pay[0].date : T.migrated && loan.start_date ? LS.firstDue(loan.start_date, loan.instalment_day, 1) : '';
+  const review = T.migrated ? LT.conflictsOf(act ? act.rows : [], T) : [];
+  const dates = LT.termDates(T, loan, { first });
+  // a saved schedule made on other terms: the terms were changed after it was calculated, or its dates are not due under them
+  const changed = [];
+  if (act && !T.migrated) {
+    const sig = LT.signature(T, loan);
+    if (act.source === 'auto' && act.settings && act.settings.terms_sig !== undefined) { if (act.settings.terms_sig !== sig) changed.push('The repayment terms were changed after this schedule was calculated'); }
+    else if (act.source === 'auto' && act.settings && !act.settings.terms_sig) changed.push('This schedule was calculated before the repayment terms were recorded');
+    const due = new Set(dates.all.map(x => x.date));
+    const off = act.rows.filter(x => x.date && !due.has(x.date)).length;
+    if (off && !changed.length) changed.push(`${off} date(s) of this schedule are not due under the repayment terms`);
+  }
+  return { T, view: LT.view(T, loan, { first: T.migrated ? first : '', review, assumed: !pay[0] }), dates, changed, first_assumed: T.migrated && !pay[0] };
+}
 /** Rows from the browser: [[no, date, principal, interest, emi, closing], …] or [{ no, date, … }] → objects of text */
 function rowsIn(list) {
   if (!Array.isArray(list)) return [];
@@ -121,6 +152,12 @@ function mount(router, h, L) {
     const rate = rateOn(loan, revisions, t);
     const left = loan.end_date && loan.end_date >= t ? monthsTo(t, loan.end_date) : null;
     const freq = act && act.settings && act.settings.frequency ? act.settings.frequency : 'Monthly';
+    const tm = termsOf(loan, act);
+    const legNext = (dates, kpiDate, kpiAmt, remaining) => {
+      const fromTerms = dates.filter(x => x >= t);
+      return { next_date: k ? kpiDate || null : fromTerms[0] || null, next_amount: k && kpiAmt !== null && kpiAmt !== undefined ? LN.rupees(kpiAmt) : null,
+        remaining: k ? remaining : fromTerms.length, source: k ? 'schedule' : fromTerms.length ? 'terms' : '' };
+    };
     const cards = {
       lender: namesOf(org, all).lender[loan.lender_id] || '',
       sanction: LN.rupees(loan.sanction_paise ?? null), disbursed: LN.rupees(loan.disbursed_paise ?? null),
@@ -136,8 +173,12 @@ function mount(router, h, L) {
       fd: fdEntry && fdEntry.applicable === 'No' ? 'not_applicable' : fdSum && fdSum.active_count ? fdSum.total_amount : null,
       fd_note: fdEntry && fdEntry.applicable === 'No' ? 'No fixed deposit for this loan' : fdSum && fdSum.active_count ? `${fdSum.active_count} active FD${fdSum.active_count === 1 ? '' : 's'}${fdSum.coverage_pct !== null ? ` · ${fdSum.coverage_pct}% of the disbursed amount` : ''}` : 'No fixed deposit recorded',
     };
+    const legs = {
+      interest: legNext(tm.dates.interest, k && k.next_interest_date, k && k.next_interest, k && k.remaining_interest),
+      principal: legNext(tm.dates.principal, k && k.next_principal_date, k && k.next_principal, k && k.remaining_principal),
+    };
     res.json({
-      today: t, loan: viewOf(loan, all, org, actor), cards, can_edit: canEdit(actor),
+      today: t, loan: viewOf(loan, all, org, actor), cards, can_edit: canEdit(actor), terms: tm.view, terms_changed: tm.changed, legs,
       schedule: act ? { ...versionMeta(act), kpis: k } : null, has_draft: !!sched.draft, versions: sched.versions.length,
       fd_applicable: fdEntry ? fdEntry.applicable || '' : '', fd_count: fdEntry ? (fdEntry.fds || []).length : 0, docs_count: docs.length, revisions: revisions.length,
     });
@@ -152,14 +193,16 @@ function mount(router, h, L) {
     const revisions = ((await store.read(ratesKey(sp), null)) || {})[loan.id] || [];
     const act = activeOf(sched);
     const d0 = LS.defaults(loan);
+    const tm = termsOf(loan, act);
     res.json({
       today: t, rev: sched.rev, can_edit: canEdit(actor) && loan.status !== 'Cancelled',
       loan: { id: loan.id, loan_no: loan.loan_no, status: loan.status, disbursed: LN.rupees(loan.disbursed_paise ?? null), sanction: LN.rupees(loan.sanction_paise ?? null), rate: loan.rate_pct, rate_type: loan.rate_type, method: loan.interest_method,
         tenure_months: loan.tenure_months, start_date: loan.start_date, end_date: loan.end_date, instalment_day: loan.instalment_day, rate_now: rateOn(loan, revisions, t) },
+      terms: tm.view, term_dates: tm.dates.all, terms_changed: tm.changed, structure: LS.structureOf(loan).kind,
       gaps: LS.loanGaps(loan), defaults: { ...d0, emi_amount: '', balloon: '' },
       active: act ? versionFull(act) : null, versions: [...sched.versions].reverse().map(versionMeta), revisions: [...revisions].reverse(),
       draft: sched.draft ? { source: sched.draft.source, rows: sched.draft.rows, settings_form: sched.draft.settings_form || null, import_id: sched.draft.import_id || '', saved_by: sched.draft.saved_by, saved_at: sched.draft.saved_at, note: sched.draft.note || '' } : null,
-      constants: { frequencies: Object.keys(LS.FREQ), types: LS.TYPES, bases: LS.BASES, day_counts: LS.DAY_COUNTS, roundings: LS.ROUNDINGS, moratorium: LS.MORATORIUM, broken: LS.BROKEN, max_rows: LS.MAX_ROWS, tolerance: LS.TOL, sources: SRC_LABEL },
+      constants: { frequencies: Object.keys(LS.FREQ), types: LS.TYPES, bases: LS.BASES, day_counts: LS.DAY_COUNTS, roundings: LS.ROUNDINGS, moratorium: LS.MORATORIUM, broken: LS.BROKEN, max_rows: LS.MAX_ROWS, tolerance: LS.TOL, sources: SRC_LABEL, split_methods: LS.SPLIT_METHODS },
     });
   }));
 
@@ -195,7 +238,9 @@ function mount(router, h, L) {
       return { ...r, src, conf, repaired: (x.repaired || []).filter(k => src[k] === 'ocr') };
     });
     const opening = ext && ext.opening ? ext.opening : loan.disbursed_paise ?? null;
-    const ck = LS.checkRows(input, { opening, instalmentDay: loan.instalment_day || null });
+    const T = LT.repaymentOf(loan);
+    const termDates = T && !T.migrated ? new Set(LT.termDates(T, loan).all.map(x => x.date)) : null;
+    const ck = LS.checkRows(input, { opening, instalmentDay: loan.instalment_day || null, termDates: termDates && termDates.size ? termDates : null });
     const sys = LS.loanGaps(loan).length ? null : LS.generate(loan, LS.defaults(loan));
     const verify = ck.counts.verify, missing = ck.counts.missing + ck.counts.unreadable;
     const reconciliation = LS.reconcile(loan, ck.rows, { system: sys && !sys.errors ? sys : null, verify, missing });
@@ -365,7 +410,8 @@ function mount(router, h, L) {
     const rows = r.rows.map((x, i) => {
       if (i < r.kept) return x;
       const old = cur.rows[i];
-      return { ...x, projected: true, src: { date: old && old.date === x.date ? (old.src || {}).date || 'calc' : 'calc', principal: 'calc', interest: 'calc', emi: 'calc', closing: 'calc' } };
+      const keepP = r.mode === 'keep_principal' && old;            // a split schedule's principal and balance stay as they were
+      return { ...x, projected: true, src: { date: old && old.date === x.date ? (old.src || {}).date || 'calc' : 'calc', principal: keepP ? (old.src || {}).principal || 'calc' : 'calc', interest: 'calc', emi: 'calc', closing: keepP ? (old.src || {}).closing || 'calc' : 'calc' } };
     });
     const info = { old_rate: r.old_rate, rate: r.rate, effective_date: r.effective_date, mode: r.mode, kept: r.kept, changed: r.changed, emi: r.emi, from_version: cur.v };
     if (preview) return res.json({ rows, totals: LS.totalsOf(rows), revision: info, adjustments: r.adjustments, warnings: r.warnings, base_totals: cur.totals });
@@ -386,7 +432,7 @@ function mount(router, h, L) {
       const allRates = (await tx.get(ratesKey(sp), null)) || {};
       allRates[loan.id] = [...(allRates[loan.id] || []), { id: U.uid('LRR'), loan_id: loan.id, entity_id: loan.entity_id, ...info, version_to: v.v, reason, by: actor.name, by_id: actor.id, at: now }];
       tx.set(ratesKey(sp), allRates);
-      await addHistory(tx, sp, stamp(loan), actor, 'schedule_rate', [{ section: 'schedule', field: 'rate', label: 'Rate of Interest (revision)', kind: 'financial', from: `${r.old_rate}%`, to: `${r.rate}% w.e.f. ${LN.dmy(r.effective_date)} (${r.mode === 'keep_emi' ? 'EMI kept, tenure revised' : 'tenure kept, EMI revised'})` },
+      await addHistory(tx, sp, stamp(loan), actor, 'schedule_rate', [{ section: 'schedule', field: 'rate', label: 'Rate of Interest (revision)', kind: 'financial', from: `${r.old_rate}%`, to: `${r.rate}% w.e.f. ${LN.dmy(r.effective_date)} (${r.mode === 'keep_emi' ? 'EMI kept, tenure revised' : r.mode === 'keep_principal' ? 'principal kept, interest recalculated' : 'tenure kept, EMI revised'})` },
         { section: 'schedule', field: 'version', label: 'Repayment Schedule', kind: 'financial', from: `Version ${c2.v}`, to: `Version ${v.v}` }], { reason });
       await audit(tx, req, { action: 'loan_rate_revised', object_type: 'loan', object_id: loan.id, entity_id: loan.entity_id, after: info, summary: `Loan ${loan.loan_no}: rate ${r.old_rate}% → ${r.rate}% w.e.f. ${LN.dmy(r.effective_date)}; schedule Version ${c2.v} → ${v.v} (${r.changed} instalment(s) recalculated, ${r.kept} kept)` });
       return v;
@@ -560,6 +606,11 @@ function mount(router, h, L) {
       const e = all.escrow[l.id];
       if (e && e.active && e.bank) out.push({ ref: `escrow:${l.id}`, source: 'escrow', label: `ESCROW · ${l.loan_no} · ${e.bank}${e.account_last4 ? ` ${LN.mask(e.account_last4, e.account_len)}` : ''}`, holder: e.holder || '', bank: e.bank, ifsc: e.ifsc || '', branch: e.branch || '', has_account: !!e.account, account_masked: LN.mask(e.account_last4, e.account_len), fp: e.account_fp || '' });
       for (const f of ((fdAll[l.id] || {}).fds || [])) {
+        for (const w of (f.withdrawals || [])) {
+          const b = w.bank;
+          if (!b || !b.bank || w.status === 'reversed') continue;
+          out.push({ ref: `wd:${l.id}:${f.id}:${w.id}`, source: 'recorded', label: `Credited earlier · ${b.holder ? `${b.holder} · ` : ''}${b.bank}${b.account_last4 ? ` ${LN.mask(b.account_last4, b.account_len)}` : ''}`, holder: b.holder || '', bank: b.bank, ifsc: b.ifsc || '', branch: b.branch || '', has_account: !!b.account, account_masked: LN.mask(b.account_last4, b.account_len), fp: b.account_fp || '' });
+        }
         if (f.id === skipFd || !f.bank || !f.bank.bank) continue;
         out.push({ ref: `fd:${l.id}:${f.id}`, source: 'recorded', label: `FD No. ${f.fd_no} · ${l.loan_no} · ${f.bank.bank}${f.bank.account_last4 ? ` ${LN.mask(f.bank.account_last4, f.bank.account_len)}` : ''}`, holder: f.bank.holder || '', bank: f.bank.bank, ifsc: f.bank.ifsc || '', branch: f.bank.branch || '', has_account: !!f.bank.account, account_masked: LN.mask(f.bank.account_last4, f.bank.account_len), fp: f.bank.account_fp || '' });
       }
@@ -573,6 +624,11 @@ function mount(router, h, L) {
     const [kind, a, b] = String(ref).split(':');
     if (kind === 'escrow') { const l = all.loans.loans.find(x => x.id === a && x.entity_id === entityId); const e = l && all.escrow[l.id]; return e && e.active && e.account ? { account: e.account, account_last4: e.account_last4, account_len: e.account_len, account_fp: e.account_fp || '', from: `ESCROW of ${l.loan_no}` } : null; }
     if (kind === 'fd') { const l = all.loans.loans.find(x => x.id === a && x.entity_id === entityId); const f = l && ((fdAll[l.id] || {}).fds || []).find(x => x.id === b); return f && f.bank && f.bank.account ? { account: f.bank.account, account_last4: f.bank.account_last4, account_len: f.bank.account_len, account_fp: f.bank.account_fp || '', from: `FD No. ${f.fd_no} of ${l.loan_no}` } : null; }
+    if (kind === 'wd') {
+      const wid = String(ref).split(':')[3];
+      const l = all.loans.loans.find(x => x.id === a && x.entity_id === entityId); const f = l && ((fdAll[l.id] || {}).fds || []).find(x => x.id === b); const w = f && (f.withdrawals || []).find(x => x.id === wid);
+      return w && w.bank && w.bank.account ? { account: w.bank.account, account_last4: w.bank.account_last4, account_len: w.bank.account_len, account_fp: w.bank.account_fp || '', from: `a withdrawal of FD No. ${f.fd_no} (${l.loan_no})` } : null;
+    }
     return null;
   }
   const fdNosOf = (all, fdAll, entityId, skipId) => all.loans.loans.filter(l => l.entity_id === entityId).flatMap(l => ((fdAll[l.id] || {}).fds || []).filter(f => f.id !== skipId).map(f => ({ no: f.fd_no, where: `loan ${l.loan_no}` })));
@@ -583,11 +639,12 @@ function mount(router, h, L) {
     const t = await today(store, sp);
     const fdAll = (await store.read(LF.KEY(sp), null)) || LF.EMPTY();
     const e = fdAll[loan.id] || { applicable: '', fds: [], rev: 0 };
+    const asOf = U.isDate(String(req.query.as_on || '')) ? String(req.query.as_on) : t;
     res.json({
-      today: t, applicable: e.applicable || '', rev: e.rev || 0, fds: (e.fds || []).map(f => LF.fdView(f, loan)), summary: LF.summary(e.fds || [], loan, t), can_edit: canEdit(actor) && loan.status !== 'Cancelled', can_reveal: canEdit(actor),
+      today: t, as_on: asOf, applicable: e.applicable || '', rev: e.rev || 0, fds: (e.fds || []).map(f => LF.fdView(f, loan, asOf)), summary: LF.summary(e.fds || [], loan, t, asOf), can_edit: canEdit(actor) && loan.status !== 'Cancelled', can_reveal: canEdit(actor),
       loan: { id: loan.id, loan_no: loan.loan_no, end_date: loan.end_date, disbursed: LN.rupees(loan.disbursed_paise ?? null) },
       bank_choices: canEdit(actor) ? bankChoices(all, fdAll, loan.entity_id).map(({ fp, ...c }) => c) : [],
-      constants: { statuses: LF.STATUSES, payouts: LF.PAYOUTS, units: LF.UNITS, banks: LN.BANKS, master_note: 'No company bank account master is kept in this module yet — accounts already recorded for this company (ESCROW, other FDs) can be copied, or type the details' },
+      constants: { statuses: LF.STATUSES, payouts: LF.PAYOUTS, units: LF.UNITS, banks: LN.BANKS, wd_types: LF.WD_TYPES, wd_doc_types: LF.WD_DOC_TYPES, master_note: 'No company bank account master is kept in this module yet — accounts already recorded for this company (ESCROW, other FDs) can be copied, or type the details' },
     });
   }));
 
@@ -634,6 +691,13 @@ function mount(router, h, L) {
       const copied = body.bank && body.bank.copy_ref ? copiedOf(all, fdAll, loan.entity_id, body.bank.copy_ref) : null;
       if (body.bank && body.bank.copy_ref && !copied && !LN.cleanAccount(body.bank.account)) throw U.httpError(400, 'The bank account chosen to copy was not found — choose it again or type the details');
       const c = LF.clean(body, { loan, otherNos: fdNosOf(all, fdAll, loan.entity_id, fdId), savedAccount: !!(existing && existing.bank && existing.bank.account), copied, today: t });
+      const wds = existing ? LF.validWd(existing) : [];
+      if (wds.length) {
+        const out = wds.reduce((a, w) => a + w.amount_paise, 0);
+        if (c.fd.amount_paise && c.fd.amount_paise < out) c.errors.amount = `${LN.inr(out)} of this FD is already withdrawn — the Fixed Deposit Amount cannot be less`;
+        else if (c.fd.amount_paise && c.fd.amount_paise !== existing.amount_paise && LF.ledger({ ...existing, amount_paise: c.fd.amount_paise }, wds).problems.length) c.errors.amount = 'With this amount a recorded withdrawal would take the balance below zero';
+        if (c.fd.date && c.fd.date > wds[0].date) c.errors.date = `A withdrawal is recorded on ${LN.dmy(wds[0].date)} — the Fixed Deposit Date cannot be after it`;
+      }
       const errs = Object.values(c.errors);
       if (errs.length) throw U.httpError(400, `Check the highlighted fields: ${errs.slice(0, 3).join('; ')}${errs.length > 3 ? ` (and ${errs.length - 3} more)` : ''}`, { errors: c.errors });
       const now = U.nowIso();
@@ -652,6 +716,7 @@ function mount(router, h, L) {
       const fromStatus = existing ? existing.status : '';
       Object.assign(fd, c.fd, { bank, modified_by: actor.name, modified_by_id: actor.id, modified_at: now, rev: (fd.rev || 0) + 1 });
       if (fromStatus !== fd.status) fd.status_log = [...(fd.status_log || []), { from: fromStatus, to: fd.status, date: fd.status_date || '', at: now, by: actor.name }];
+      if ((fd.withdrawals || []).length) LF.settle(fd);
       if (!e.applicable) e.applicable = 'Yes';
       Object.assign(e, { rev: (e.rev || 0) + 1, updated_at: now, updated_by: actor.name });
       fdAll[loan.id] = e;
@@ -677,6 +742,131 @@ function mount(router, h, L) {
     const number = LN.open(f.bank.account, h.env || process.env);
     if (!number) throw U.httpError(500, 'The account number could not be read: the encryption key on the server is not the one it was saved with');
     await store.transaction(tx => audit(tx, req, { action: 'loan_fd_account_viewed', object_type: 'loan_fd', object_id: f.id, entity_id: loan.entity_id, summary: `Loan ${loan.loan_no}: FD ${f.fd_no} bank account number (${LN.mask(f.bank.account_last4, f.bank.account_len)}) shown in full` }));
+    res.json({ account_no: number });
+  }));
+
+  // ── FD withdrawals (22 Dec 2026): record, correct, reverse — never removed; balances worked again in date order every time ──
+  const sealBank = (B, existing) => {
+    let acc = { account: null, account_last4: '', account_len: 0, account_fp: '' };
+    if (B.account) acc = { account: LN.seal(B.account, h.env || process.env), account_last4: B.account.slice(-4), account_len: B.account.length, account_fp: LN.fingerprint(B.account, h.env || process.env) };
+    else if (B.copied) acc = { account: B.copied.account, account_last4: B.copied.account_last4, account_len: B.copied.account_len, account_fp: B.copied.account_fp };
+    else if (B.keep && existing) acc = { account: existing.account, account_last4: existing.account_last4, account_len: existing.account_len, account_fp: existing.account_fp || '' };
+    return { holder: B.holder, bank: B.bank, ifsc: B.ifsc, branch: B.branch, ...acc };
+  };
+  /** One change to the withdrawals of an FD, in a transaction: fn(ctx) changes them; the balances are then checked from the start */
+  async function withdrawalTx(req, fn) {
+    mustWrite(req);
+    const { sp, actor } = req.c2;
+    return store.transaction(async tx => {
+      const all = await loadAll(tx, sp);
+      const loan = findLoan(all, req, req.params.id);
+      if (loan.status === 'Cancelled') throw U.httpError(400, 'This loan is cancelled');
+      const { meta } = await S.load(tx, sp, ['meta']);
+      const t = S.todayFor(sp, meta);
+      const fdAll = (await tx.get(LF.KEY(sp), null)) || LF.EMPTY();
+      const e = fdAll[loan.id] || { applicable: '', fds: [], rev: 0 };
+      const fd = (e.fds || []).find(f => f.id === req.params.fdId);
+      if (!fd) throw U.httpError(404, 'Fixed deposit not found');
+      fd.withdrawals = Array.isArray(fd.withdrawals) ? fd.withdrawals : [];
+      const before = JSON.parse(JSON.stringify(fd.withdrawals));
+      const r = await fn({ all, loan, fd, fdAll, today: t, actor, now: U.nowIso() });
+      const L = LF.settle(fd);
+      if (L.problems.length) throw U.httpError(400, L.problems[0].text, { errors: { amount: L.problems[0].text } });
+      Object.assign(fd, { modified_by: actor.name, modified_by_id: actor.id, modified_at: U.nowIso(), rev: (fd.rev || 0) + 1 });
+      Object.assign(e, { rev: (e.rev || 0) + 1, updated_at: U.nowIso(), updated_by: actor.name });
+      fdAll[loan.id] = e;
+      tx.set(LF.KEY(sp), fdAll);
+      const w = fd.withdrawals.find(x => x.id === r.id);
+      const changes = r.changes.map(c => ({ section: 'fd', field: `${fd.id}.wd.${w.id}.${c.field}`, label: `FD No. ${fd.fd_no} · withdrawal of ${LN.dmy(w.date)} · ${c.label}`, kind: 'financial', from: c.from, to: c.to }));
+      // a correction or reversal moves the balances of later withdrawals: shown too
+      for (const x of fd.withdrawals) {
+        const o = before.find(y => y.id === x.id);
+        if (x.id !== w.id && o && (o.closing_paise !== x.closing_paise || o.type !== x.type)) changes.push({ section: 'fd', field: `${fd.id}.wd.${x.id}.closing`, label: `FD No. ${fd.fd_no} · withdrawal of ${LN.dmy(x.date)} · Closing FD Balance (worked again)`, kind: 'financial', from: o.closing_paise === null ? '' : LN.inr(o.closing_paise), to: x.closing_paise === null ? '' : `${LN.inr(x.closing_paise)} (${x.type})` });
+      }
+      await addHistory(tx, sp, stamp(loan), actor, 'fd_withdrawal', changes, r.reason ? { reason: r.reason } : {});
+      await audit(tx, req, { action: r.action, object_type: 'loan_fd_withdrawal', object_id: w.id, entity_id: loan.entity_id, after: { fd_no: fd.fd_no, changes: changes.slice(0, 40) }, summary: `Loan ${loan.loan_no}: FD ${fd.fd_no} — ${r.summary}` });
+      return { withdrawal: LF.wdView(w), fd: LF.fdView(fd, loan, t), summary: LF.summary(e.fds, loan, t), rev: e.rev, message: r.message };
+    });
+  }
+  const reasonOf = b => { const r = LN.tidy(b && b.reason).slice(0, 500); if (r.length < 5) throw U.httpError(400, 'Give the reason (at least 5 characters)', { errors: { reason: 'Reason is required' } }); return r; };
+
+  router.post('/loans/:id/fds/:fdId/withdrawals', gate(WRITERS), wrap(async (req, res) => {
+    const b = req.body || {};
+    const ref = /^[A-Za-z0-9_-]{8,64}$/.test(String(b.client_ref || '')) ? String(b.client_ref) : '';
+    res.json(await withdrawalTx(req, async ({ all, loan, fd, fdAll, today: t, actor, now }) => {
+      // the same form sent twice (a double click, a retry) is recorded once
+      if (ref && fd.withdrawals.some(x => x.client_ref === ref)) throw U.httpError(409, 'This withdrawal is already recorded (the same form was sent twice)');
+      if (fd.withdrawals.length >= LF.MAX_WD) throw U.httpError(400, `At most ${LF.MAX_WD} withdrawals per FD`);
+      if (fd.status !== 'Active') throw U.httpError(400, `FD No. ${fd.fd_no} is ${fd.status} — only an Active FD can be withdrawn from`);
+      const copied = b.bank && b.bank.copy_ref ? copiedOf(all, fdAll, loan.entity_id, b.bank.copy_ref) : null;
+      const c = LF.cleanWithdrawal(b, { fd, today: t, copied });
+      const errs = Object.values(c.errors);
+      if (errs.length) throw U.httpError(400, `Check the highlighted fields: ${errs.slice(0, 3).join('; ')}`, { errors: c.errors });
+      // the balance available on that date (withdrawals before it) — and the whole history after it stays above zero (checked after)
+      const avail = fd.amount_paise - LF.validWd(fd).filter(x => x.date <= c.w.date).reduce((a, x) => a + x.amount_paise, 0);
+      if (c.w.amount_paise > avail) throw U.httpError(400, `Only ${LN.inr(avail)} of FD No. ${fd.fd_no} is available on ${LN.dmy(c.w.date)} — the withdrawal cannot be more`, { errors: { amount: `At most ${LN.inr(avail)}` } });
+      if (c.w.type_chosen === 'Full' && c.w.amount_paise !== avail) throw U.httpError(400, `A full withdrawal takes the whole available balance (${LN.inr(avail)} on ${LN.dmy(c.w.date)})`, { errors: { amount: `Full withdrawal: ${LN.inr(avail)}` } });
+      const w = { id: U.uid('FW'), entity_id: loan.entity_id, loan_id: loan.id, fd_id: fd.id, ...c.w, bank: { source: c.bank.copied ? 'recorded' : c.bank.source, ...sealBank(c.bank), copied_from: c.bank.copied ? c.bank.copied.from : '' },
+        docs: [], status: 'valid', client_ref: ref, created_by: actor.name, created_by_id: actor.id, created_at: now, rev: 1, history: [] };
+      fd.withdrawals.push(w);
+      const changes = LF.wdDiff(null, w);
+      w.history.push({ at: now, by: actor.name, action: 'recorded', reason: '', changes });
+      const left = avail - w.amount_paise;
+      return { id: w.id, changes, action: 'loan_fd_withdrawal_recorded', summary: `withdrawal recorded: ${LF.wdLine(w)}`, message: `Withdrawal of ${LN.inr(w.amount_paise)} recorded — ${left === 0 ? `FD No. ${fd.fd_no} is fully withdrawn` : `${LN.inr(left)} left in FD No. ${fd.fd_no}`}` };
+    }));
+  }));
+
+  router.put('/loans/:id/fds/:fdId/withdrawals/:wid', gate(WRITERS), wrap(async (req, res) => {
+    const b = req.body || {};
+    res.json(await withdrawalTx(req, async ({ all, loan, fd, fdAll, today: t, actor, now }) => {
+      const w = fd.withdrawals.find(x => x.id === req.params.wid);
+      if (!w) throw U.httpError(404, 'Withdrawal not found');
+      if (w.status === 'reversed') throw U.httpError(400, 'This withdrawal was reversed — record a new one instead');
+      checkRev(w.rev || 1, b.rev, w.modified_by || w.created_by);
+      const reason = reasonOf(b);
+      const copied = b.bank && b.bank.copy_ref ? copiedOf(all, fdAll, loan.entity_id, b.bank.copy_ref) : null;
+      const c = LF.cleanWithdrawal(b, { fd, today: t, copied, savedAccount: !!(w.bank && w.bank.account) });
+      const errs = Object.values(c.errors);
+      if (errs.length) throw U.httpError(400, `Check the highlighted fields: ${errs.slice(0, 3).join('; ')}`, { errors: c.errors });
+      const avail = fd.amount_paise - LF.validWd(fd).filter(x => x.id !== w.id && x.date <= c.w.date).reduce((a, x) => a + x.amount_paise, 0);
+      if (c.w.amount_paise > avail) throw U.httpError(400, `Only ${LN.inr(avail)} of FD No. ${fd.fd_no} is available on ${LN.dmy(c.w.date)}`, { errors: { amount: `At most ${LN.inr(avail)}` } });
+      if (c.w.type_chosen === 'Full' && c.w.amount_paise !== avail) throw U.httpError(400, `A full withdrawal takes the whole available balance (${LN.inr(avail)} on ${LN.dmy(c.w.date)})`, { errors: { amount: `Full withdrawal: ${LN.inr(avail)}` } });
+      const before = JSON.parse(JSON.stringify(w));
+      Object.assign(w, c.w, { bank: { source: c.bank.copied ? 'recorded' : c.bank.source, ...sealBank(c.bank, w.bank), copied_from: c.bank.copied ? c.bank.copied.from : (c.bank.keep ? (w.bank && w.bank.copied_from) || '' : '') },
+        modified_by: actor.name, modified_by_id: actor.id, modified_at: now, rev: (w.rev || 1) + 1 });
+      const changes = LF.wdDiff(before, w);
+      if (!changes.length) throw U.httpError(409, 'Nothing was changed');
+      w.history = [...(w.history || []), { at: now, by: actor.name, action: 'corrected', reason, changes }];
+      return { id: w.id, changes, reason, action: 'loan_fd_withdrawal_corrected', summary: `withdrawal of ${LN.dmy(before.date)} corrected (${changes.map(x => x.label).join(', ')}) — ${reason}`, message: 'Withdrawal corrected — later balances worked again' };
+    }));
+  }));
+
+  router.post('/loans/:id/fds/:fdId/withdrawals/:wid/reverse', gate(WRITERS), wrap(async (req, res) => {
+    const b = req.body || {};
+    res.json(await withdrawalTx(req, async ({ fd, actor, now }) => {
+      const w = fd.withdrawals.find(x => x.id === req.params.wid);
+      if (!w) throw U.httpError(404, 'Withdrawal not found');
+      if (w.status === 'reversed') throw U.httpError(409, 'This withdrawal is already reversed');
+      checkRev(w.rev || 1, b.rev, w.modified_by || w.created_by);
+      const reason = reasonOf(b);
+      Object.assign(w, { status: 'reversed', reversed_by: actor.name, reversed_at: now, reverse_reason: reason, modified_by: actor.name, modified_by_id: actor.id, modified_at: now, rev: (w.rev || 1) + 1 });
+      const changes = [{ field: 'status', label: 'Status', from: `Recorded (${LN.inr(w.amount_paise)})`, to: 'Reversed — not counted' }];
+      w.history = [...(w.history || []), { at: now, by: actor.name, action: 'reversed', reason, changes }];
+      return { id: w.id, changes, reason, action: 'loan_fd_withdrawal_reversed', summary: `withdrawal of ${LN.dmy(w.date)} (${LN.inr(w.amount_paise)}) reversed — ${reason}`, message: 'Withdrawal reversed (kept in the history, no longer counted) — later balances worked again' };
+    }));
+  }));
+
+  router.post('/loans/:id/fds/:fdId/withdrawals/:wid/reveal', gate(WRITERS), wrap(async (req, res) => {
+    mustWrite(req);
+    const { sp } = req.c2;
+    const { loan } = await loanOf(store, req);
+    const fdAll = (await store.read(LF.KEY(sp), null)) || LF.EMPTY();
+    const f = ((fdAll[loan.id] || {}).fds || []).find(x => x.id === req.params.fdId);
+    const w = f && (f.withdrawals || []).find(x => x.id === req.params.wid);
+    if (!w || !w.bank || !w.bank.account) throw U.httpError(404, 'No bank account number is kept for this withdrawal');
+    const number = LN.open(w.bank.account, h.env || process.env);
+    if (!number) throw U.httpError(500, 'The account number could not be read: the encryption key on the server is not the one it was saved with');
+    await store.transaction(tx => audit(tx, req, { action: 'loan_fd_withdrawal_account_viewed', object_type: 'loan_fd_withdrawal', object_id: w.id, entity_id: loan.entity_id, summary: `Loan ${loan.loan_no}: FD ${f.fd_no} withdrawal of ${LN.dmy(w.date)} — credited account number (${LN.mask(w.bank.account_last4, w.bank.account_len)}) shown in full` }));
     res.json({ account_no: number });
   }));
 
@@ -721,7 +911,11 @@ function mount(router, h, L) {
     const meta = LDOC.cleanMeta(b);
     const pre = await loanOf(store, req);
     const types0 = (await store.read(LDOC.KEYS(sp).types, null)) || LDOC.EMPTY.types();
-    if (!LDOC.typesOf(types0).some(t => t.id === String(b.type_id || ''))) throw U.httpError(400, 'Choose the Document Type', { errors: { type_id: 'Choose the Document Type' } });
+    // a supporting document of an FD withdrawal: one of the withdrawal document types (made the first time it is used)
+    const wdLink = b.link_fd && b.link_wd ? { fd_id: String(b.link_fd), withdrawal_id: String(b.link_wd) } : null;
+    const wdType = wdLink ? LF.WD_DOC_TYPES.find(n => LN.nameKey(n) === LN.nameKey(b.type_name)) : null;
+    if (wdLink && !wdType) throw U.httpError(400, 'Choose the document: ' + LF.WD_DOC_TYPES.join(', '), { errors: { type_id: 'Choose the document' } });
+    if (!wdLink && !LDOC.typesOf(types0).some(t => t.id === String(b.type_id || ''))) throw U.httpError(400, 'Choose the Document Type', { errors: { type_id: 'Choose the Document Type' } });
     const prepared = await DOC.prepare(sp, req.file, { maxMb: maxMb(req), allowDoc: true, only: LDOC.ALLOWED });
     const out = await store.transaction(async tx => {
       const all = await loadAll(tx, sp);
@@ -730,9 +924,21 @@ function mount(router, h, L) {
       const types = (await tx.get(LDOC.KEYS(sp).types, null)) || LDOC.EMPTY.types();
       const dup = docsStore.docs.find(d => d.loan_id === loan.id && d.versions.some(v => v.sha256 === prepared.sha));
       if (dup) { const t = LDOC.typesOf(types).find(x => x.id === dup.type_id); throw U.httpError(409, `This file is already saved for this loan: ${t ? t.name : 'document'} · "${dup.name}" (${LDOC.vLabel(dup.versions.find(v => v.sha256 === prepared.sha).v)}) — it is not stored twice`); }
+      let typeId = String(b.type_id || ''), wd = null, fdAll = null;
+      if (wdLink) {
+        fdAll = (await tx.get(LF.KEY(sp), null)) || LF.EMPTY();
+        const fd = ((fdAll[loan.id] || {}).fds || []).find(x => x.id === wdLink.fd_id);
+        wd = fd && (fd.withdrawals || []).find(x => x.id === wdLink.withdrawal_id);
+        if (!wd) throw U.httpError(404, 'Withdrawal not found');
+        let t = LDOC.typesOf(types).find(x => LN.nameKey(x.name) === LN.nameKey(wdType));
+        if (!t) { t = LDOC.addType(types, wdType, 'Supporting document of a fixed deposit withdrawal', actor); tx.set(LDOC.KEYS(sp).types, types); }
+        typeId = t.id;
+        wdLink.fd_no = fd.fd_no; wdLink.date = wd.date;
+      }
       const { files } = await S.load(tx, sp, ['files']);
       const f = AT.add(files, { prepared, entity_id: loan.entity_id, kind: LDOC.KIND, actor, sample: sp === 'demo', separate: true });
-      const d = LDOC.addDoc(docsStore, { loan, typeId: String(b.type_id), types, meta, file: f, actor });
+      const d = LDOC.addDoc(docsStore, { loan, typeId, types, meta, file: f, actor });
+      if (wdLink) { d.link = { kind: 'fd_withdrawal', ...wdLink }; wd.docs = [...(wd.docs || []), d.id]; tx.set(LF.KEY(sp), fdAll); }
       AT.addLink(f, { module: LDOC.MODULE, id: `${d.id}@1` });
       S.set(tx, sp, 'files', files);
       tx.set(LDOC.KEYS(sp).docs, docsStore);

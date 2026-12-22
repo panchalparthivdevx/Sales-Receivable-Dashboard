@@ -7,6 +7,7 @@ import { SourceChip, R2 } from './loanSched';
 import LoanSchedule from './LoanSchedule';
 import LoanFd from './LoanFd';
 import LoanDocs from './LoanDocs';
+import { TermsPanels } from './loanTermsUi';
 
 // Loans → a loan's details page (21 Dec 2026), opened by clicking a Loan ID in the Loan Register: the header, ten summary cards and the
 // tabs Loan Overview | Repayment Schedule | Fixed Deposit | Documents. Server: server/compliance2/loanDetails.js (GET /loans/:id/details).
@@ -61,9 +62,12 @@ function Overview({ d, toast, goSchedule }) {
           <Row k="Rate of Interest" v={rateText(L.rate) || NA} /><Row k="Type of Rate" v={L.rate_type} /><Row k="Method of Calculating Interest" v={L.interest_method === 'Fixed' ? 'Fixed (flat)' : L.interest_method} />
           <Row k="Tenure" v={L.tenure_text} /><Row k="Start Date" v={L.start_date ? dmy(L.start_date) : ''} />
           <Row k="End Date" v={<>{L.end_date ? dmy(L.end_date) : NA}{L.tenure_mismatch && <div style={{ fontSize: 11.5, color: '#B54708' }}>⚠ Tenure gives {dmy(L.suggested_end)}</div>}</>} />
-          <Row k="Monthly Instalment Date" v={L.instalment_text} /><Row k="ESCROW Mechanism" v={L.escrow} />
+          <Row k="ESCROW Mechanism" v={L.escrow} />
           {L.closed_on && <Row k={`${L.status} on`} v={dmy(L.closed_on)} />}
         </div>
+      </Block>
+      <Block title="Repayment Terms & Frequency">
+        <TermsPanels terms={d.terms} legs={d.legs} changed={d.terms_changed} />
       </Block>
       <Block title="Repayment Schedule" right={<Btn kind="ghost" small onClick={goSchedule}>{S ? 'Open schedule' : 'Prepare schedule'}</Btn>}>
         {!S ? <div style={{ fontSize: 13, color: C.muted }}>No repayment schedule saved yet{d.has_draft ? ' (a draft is saved)' : ''}.</div> : (

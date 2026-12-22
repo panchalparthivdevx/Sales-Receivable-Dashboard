@@ -39,8 +39,49 @@ const choiceGrid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, min
 const ChoiceStyle = () => <style>{'.c2 .ln-choice:not(:disabled):hover { border-color: #6656D6 !important; box-shadow: 0 10px 24px rgba(102,86,214,0.14); transform: translateY(-1px); } .c2 .ln-choice { transition: box-shadow .15s, transform .15s, border-color .15s; } .c2 .ln-choice:focus-visible { outline: 3px solid #CFC8F7; outline-offset: 2px; }'}</style>;
 
 // ── Auto Prepare Repayment Schedule ──────────────────────────────────────────
+const termsMeta = s => (s.terms && s.terms.same ? [['Interest Repayment', s.terms.interest_text || '—'], ['Principal Repayment', s.terms.principal_text || '—']] : []);
+const amountsOf = v => (Array.isArray(v) ? v : String(v || '').split(/\r?\n/)).map(x => String(x).trim());
+
+/** Different principal and interest dates: the principal plan and the interest basis (the dates come from the loan's terms) */
+function SplitSettings({ s, f, set, errs, sel }) {
+  const pDates = (s.term_dates || []).filter(x => x.principal).map(x => x.date);
+  const amounts = amountsOf(f.principal_amounts);
+  const setAmt = (i, v) => { const a = pDates.map((_, k) => amounts[k] || ''); a[i] = v; set('principal_amounts')(a); };
+  const disb = s.loan.disbursed === null ? null : s.loan.disbursed;
+  const fillEqual = () => { if (!disb || !pDates.length) return; const paise = Math.round(disb * 100), n = pDates.length, each = Math.round(paise / n); set('principal_amounts')(pDates.map((_, k) => String((k < n - 1 ? each : paise - each * (n - 1)) / 100))); };
+  const total = amounts.reduce((a, x) => a + (Number(x) > 0 ? Math.round(Number(x) * 100) : 0), 0) / 100;
+  return (
+    <>
+      <Note tone="info" style={{ marginBottom: 12 }}>Principal and interest fall due on different dates ({s.terms.interest_text} interest · {s.terms.principal_text} principal). The due dates come from the loan's Repayment Terms &amp; Frequency (Edit Loan); each interest date carries the interest since the previous one, worked on the balance outstanding — split where principal is repaid inside the period. The standard EMI formula is not used.</Note>
+      <div className="ln-grid">
+        <Fld id="ln-au-disb" label="Disbursement Date" required error={errs.disbursement_date} hint="Interest runs from here"><DateBox id="ln-au-disb" value={f.disbursement_date} onChange={set('disbursement_date')} invalid={!!errs.disbursement_date} label="Disbursement Date" /></Fld>
+        {sel('principal_method', 'Principal Instalments', Object.entries(s.constants.split_methods || {}), `${pDates.length} principal date(s)`)}
+        {sel('interest_basis', 'Interest Calculation Basis', s.constants.bases.map(b => [b, b === 'Monthly' ? 'Monthly (rate ÷ 12, split by days)' : 'Actual days']))}
+        {f.interest_basis !== 'Monthly' && sel('day_count', 'Day Count Convention', s.constants.day_counts)}
+        {sel('rounding', 'Rounding', s.constants.roundings.map(r => [r, r === 'Exact' ? 'Exact (paise)' : 'Nearest rupee']))}
+      </div>
+      {f.principal_method === 'amounts' && (
+        <div style={{ marginTop: 12 }}>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
+            <span className="ln-label">Principal amount for each principal date (as per the lender)</span>
+            <button type="button" className="ln-link" style={{ fontSize: 12 }} onClick={fillEqual}>Fill equal amounts</button>
+            <span style={{ fontSize: 12, color: disb !== null && Math.abs(total - disb) > 0.004 ? C.red : C.muted }}>Total {R2(Math.round(total * 100))}{disb !== null ? ` of ${R2(Math.round(disb * 100))} disbursed` : ''}</span>
+          </div>
+          {errs.principal_amounts && <div className="ln-err" role="alert">{errs.principal_amounts}</div>}
+          <div className="c2-scroll" style={{ maxHeight: 260, overflowY: 'auto', border: `1px solid ${C.border}`, borderRadius: 10 }}>
+            <table className="ln-table"><thead><tr><th>#</th><th>Principal date</th><th className="num">Principal amount (₹)</th></tr></thead>
+              <tbody>{pDates.map((d, i) => <tr key={d}><td>{i + 1}</td><td>{dmy(d)}</td><td style={{ width: 220 }}><Money id={`ln-au-pa-${i}`} value={amounts[i] || ''} onChange={v => setAmt(i, v)} label={`Principal on ${dmy(d)}`} /></td></tr>)}</tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function AutoForm({ loanId, s, initial, toast, onSaved, onCancel, onEditRows }) {
-  const [f, setF] = useState(() => ({ ...s.defaults, ...(initial || {}) }));
+  const split = s.structure === 'split';
+  const [f, setF] = useState(() => ({ ...s.defaults, ...(initial && (!split || initial.structure === 'split') ? initial : {}) }));
   const [errs, setErrs] = useState({});
   const [pv, setPv] = useState(null);
   const [stale, setStale] = useState(false);
@@ -55,7 +96,7 @@ function AutoForm({ loanId, s, initial, toast, onSaved, onCancel, onEditRows }) 
     finally { setBusy(false); }
   };
   const L = s.loan;
-  const meta = [['Loan ID', L.loan_no], ['Source', 'Auto Generated (not saved)'], ['Rate', rateText(pv ? pv.rate : L.rate)], ['Prepared', new Date().toLocaleString('en-IN')]];
+  const meta = [['Loan ID', L.loan_no], ...termsMeta(s), ['Source', 'Auto Generated (not saved)'], ['Rate', rateText(pv ? pv.rate : L.rate)], ['Prepared', new Date().toLocaleString('en-IN')]];
   const sel = (key, label, options, hint) => (
     <Fld id={`ln-au-${key}`} label={label} error={errs[key]} hint={hint}>
       <select id={`ln-au-${key}`} className="ln-input" value={f[key]} onChange={set(key)} aria-invalid={errs[key] ? 'true' : undefined}>
@@ -75,12 +116,13 @@ function AutoForm({ loanId, s, initial, toast, onSaved, onCancel, onEditRows }) 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px 14px', fontSize: 12.5 }}>
             {[['Loan ID', L.loan_no], ['Sanction Amount', R2(L.sanction === null ? null : L.sanction * 100)], ['Disbursed Amount', R2(L.disbursed === null ? null : L.disbursed * 100)], ['Rate of Interest', `${rateText(L.rate)} p.a.`],
               ['Type of Rate', L.rate_type || '—'], ['Interest Method', L.method === 'Fixed' ? 'Flat (on the original principal)' : L.method === 'Reducing' ? 'Reducing balance' : '—'], ['Tenure', L.tenure_months ? `${L.tenure_months} months` : '—'],
-              ['Start Date', dmy(L.start_date)], ['End Date', dmy(L.end_date)], ['Monthly Instalment Date', L.instalment_day === 'last' ? 'Last day' : L.instalment_day ? `${L.instalment_day}` : '—']].map(([a, b]) => (
+              ['Start Date', dmy(L.start_date)], ['End Date', dmy(L.end_date)], ...(s.terms && s.terms.same ? termsMeta(s) : [['Monthly Instalment Date', L.instalment_day === 'last' ? 'Last day' : L.instalment_day ? `${L.instalment_day}` : '—']])].map(([a, b]) => (
               <div key={a}><div style={{ fontSize: 10.5, color: C.faint }}>{a}</div><div style={{ fontWeight: 650, color: C.text }}>{b}</div></div>
             ))}
           </div>
           {L.rate_now && L.rate_now.revised && <div style={{ fontSize: 11.5, color: '#B54708', marginTop: 8 }}>The rate was revised to {rateText(L.rate_now.rate)} from {dmy(L.rate_now.from)}. A regenerated schedule uses the Loan Master rate; use Revise Interest Rate afterwards.</div>}
         </div>
+        {split ? <SplitSettings s={s} f={f} set={set} errs={errs} sel={sel} /> : (
         <div className="ln-grid">
           <Fld id="ln-au-disb" label="Disbursement Date" required error={errs.disbursement_date} hint="Actual disbursement (broken-period interest from here)"><DateBox id="ln-au-disb" value={f.disbursement_date} onChange={set('disbursement_date')} invalid={!!errs.disbursement_date} label="Disbursement Date" /></Fld>
           <Fld id="ln-au-first" label="First EMI Date" required error={errs.first_emi_date}><DateBox id="ln-au-first" value={f.first_emi_date} onChange={set('first_emi_date')} invalid={!!errs.first_emi_date} label="First EMI Date" /></Fld>
@@ -105,6 +147,7 @@ function AutoForm({ loanId, s, initial, toast, onSaved, onCancel, onEditRows }) 
           {sel('rounding', 'Rounding', k.roundings.map(r => [r, r === 'Exact' ? 'Exact (paise)' : 'Nearest rupee']))}
           {['Equal EMI', 'Equal Principal'].includes(f.repayment_type) && <Fld id="ln-au-bal" label="Balloon Payment (optional)" error={errs.balloon} hint="Paid with the last instalment"><Money id="ln-au-bal" value={f.balloon} onChange={set('balloon')} invalid={!!errs.balloon} label="Balloon payment" /></Fld>}
         </div>
+        )}
         {errs.loan && <Note tone="error" style={{ marginTop: 12 }}>{errs.loan}</Note>}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 16 }}>
           <Btn kind="primary" onClick={calc} disabled={busy}>{busy ? 'Calculating…' : pv ? 'Recalculate' : 'Generate Repayment Schedule'}</Btn>
@@ -190,6 +233,7 @@ function RateModal({ loanId, s, toast, onClose, onSaved }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [fixedOk, setFixedOk] = useState(s.loan.rate_type === 'Floating');
+  const split = s.structure === 'split' || !!(s.active && s.active.settings_form && s.active.settings_form.structure === 'split');
   const [askFixed, setAskFixed] = useState(false);
   const run = async preview => {
     setBusy(true); setErr('');
@@ -208,12 +252,14 @@ function RateModal({ loanId, s, toast, onClose, onSaved }) {
         <Fld id="ln-rr-rate" label="Revised Rate of Interest (% p.a.)" required><input id="ln-rr-rate" className="ln-input" inputMode="decimal" value={f.rate} onChange={e => { setF(x => ({ ...x, rate: e.target.value })); setPv(null); }} /></Fld>
         <Fld id="ln-rr-date" label="Effective Date" required><DateBox id="ln-rr-date" value={f.effective_date} onChange={v => { setF(x => ({ ...x, effective_date: v })); setPv(null); }} label="Effective Date" /></Fld>
       </div>
+      {split ? <div style={{ fontSize: 12.5, color: C.muted, marginTop: 12 }}>Principal and interest fall due on different dates: the principal instalments stay as they are; the interest after the effective date is recalculated at the revised rate.</div> : (
       <fieldset style={{ border: 'none', padding: 0, margin: '12px 0 0' }}>
         <legend className="ln-label">Recalculate by</legend>
         {[['keep_tenure', 'Keeping the tenure — revise the EMI'], ['keep_emi', 'Keeping the EMI — revise the tenure (Equal EMI only)']].map(([v, l]) => (
           <label key={v} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, marginBottom: 6, cursor: 'pointer' }}><input type="radio" name="ln-rr-mode" checked={f.mode === v} onChange={() => { setF(x => ({ ...x, mode: v })); setPv(null); }} /> {l}</label>
         ))}
       </fieldset>
+      )}
       {err && <div className="ln-err" role="alert" style={{ marginTop: 8 }}>{err}</div>}
       <div style={{ display: 'flex', gap: 8, marginTop: 12 }}><Btn kind="soft" disabled={busy || !f.rate || !isIso(f.effective_date)} onClick={() => run(true)}>{busy && !pv ? 'Calculating…' : 'Preview'}</Btn></div>
       {pv && (
@@ -258,7 +304,7 @@ export default function LoanSchedule({ loanId, loanNo, company, lender, toast, o
   const back = () => { onDirty && onDirty(false); setMode({ kind: 'home' }); };
   const act = s && s.active;
   const flt = useScheduleFilter(act ? act.rows : [], s ? s.today : '');
-  const meta = useMemo(() => (act ? [['Company', company || ''], ['Lender', lender || ''], ['Loan ID', loanNo], ['Source', `${act.source_label}${act.revision ? ' (rate revised)' : ''}`], ['Version', `V${act.v} — saved ${dtmText(act.at)} by ${act.by}`], ['Generated', new Date().toLocaleString('en-IN')]] : []), [act, company, lender, loanNo]);
+  const meta = useMemo(() => (act ? [['Company', company || ''], ['Lender', lender || ''], ['Loan ID', loanNo], ...(s ? termsMeta(s) : []), ['Source', `${act.source_label}${act.revision ? ' (rate revised)' : ''}`], ['Version', `V${act.v} — saved ${dtmText(act.at)} by ${act.by}`], ['Generated', new Date().toLocaleString('en-IN')]] : []), [act, company, lender, loanNo, s]);
   if (err) return <Note tone="error">{err} <button type="button" className="ln-link" onClick={load}>Try again</button></Note>;
   if (!s) return <Empty>Loading the repayment schedule…</Empty>;
   const draftBanner = s.draft && mode.kind === 'home' && (
@@ -292,7 +338,7 @@ export default function LoanSchedule({ loanId, loanNo, company, lender, toast, o
         {!s.can_edit && <Note tone="warn">You can view repayment schedules but not prepare them (needs the Initiator or Master data right).</Note>}
         <div style={choiceGrid}>
           <ChoiceCard icon="calc" title="Auto Prepare Repayment Schedule" disabled={!s.can_edit || s.gaps.length > 0} note={s.gaps.length ? `Complete ${s.gaps.join(', ')} in the Loan Master first (Edit Loan)` : ''}
-            text="Calculated from the Loan Master — disbursed amount, rate, method, tenure and instalment date — with your choices for first EMI date, frequency, repayment type, moratorium, interest basis and rounding." onClick={() => setMode({ kind: 'auto' })} />
+            text="Calculated from the Loan Master — disbursed amount, rate, method, tenure and repayment terms (interest and principal dates) — with your choices for first EMI date, frequency, repayment type, moratorium, interest basis and rounding." onClick={() => setMode({ kind: 'auto' })} />
           <ChoiceCard icon="pen" title="Enter Data Manually" disabled={!s.can_edit} text="Import the schedule the lender sent (Excel, Word, PDF — scanned too), or type and paste the instalments yourself. The lender's figures are kept as they are." onClick={() => setMode({ kind: 'choose' })} />
         </div>
       </section>
@@ -309,6 +355,13 @@ export default function LoanSchedule({ loanId, loanNo, company, lender, toast, o
           {act.reason && <div style={{ fontSize: 12, color: C.muted, marginBottom: 6 }}>Reason: {act.reason}</div>}
           {act.import && <div style={{ fontSize: 12, color: C.muted, marginBottom: 6 }}>From the lender's file "{act.import.original_name}" (kept under Documents → Repayment Schedule){act.import.edited ? ` · ${act.import.edited} figure(s) corrected by the user` : ''}{act.import.calc ? ` · ${act.import.calc} calculated` : ''}</div>}
           {act.confirm && <div style={{ fontSize: 12, color: C.amber, marginBottom: 6 }}>⚠ Saved with differences confirmed by {act.confirm.by}: {act.confirm.note}</div>}
+          {(s.terms_changed || []).length > 0 && (
+            <Note tone="warn" style={{ margin: '8px 0' }}>
+              {s.terms_changed.join('. ')}. This version stays as it is{s.can_edit ? ' — ' : '.'}
+              {s.can_edit && <button type="button" className="ln-link" disabled={s.gaps.length > 0} onClick={() => setMode({ kind: 'auto', initial: null })}>Regenerate on the current terms</button>}
+              {s.can_edit && ' (a preview first; saved as a new version only when you confirm), or import the lender\'s revised schedule.'}
+            </Note>
+          )}
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', margin: '12px 0 14px' }} className="c2-noprint">
             {s.can_edit && <Btn kind="soft" small disabled={s.gaps.length > 0} title={s.gaps.length ? `Complete ${s.gaps.join(', ')} in the Loan Master` : ''} onClick={() => setMode({ kind: 'auto', initial: act.settings_form || null })}>Regenerate</Btn>}
             {s.can_edit && <Btn kind="soft" small onClick={() => setMode({ kind: 'manual', rows: rowsToText(act.rows), source: 'manual', editedFrom: act.v })}>Edit Schedule</Btn>}

@@ -70,6 +70,8 @@ export function ScheduleEditor({ loanId, s, initialRows, source, importId, edite
   const [checking, setChecking] = useState(false);
   const [gen, setGen] = useState({ n: String(s.loan.tenure_months || ''), first: s.defaults.first_emi_date || '', freq: 'Monthly' });
   const [replace, setReplace] = useState(false);
+  // the loan's own repayment terms (saved in Edit Loan): one row per due date, ₹0 on the side not due that day
+  const termRows = s.terms && s.terms.same && !s.terms.migrated && (s.term_dates || []).length ? s.term_dates : null;
   const saver = useSaver(loanId, s, toast, r => { onDirty && onDirty(false); onSaved(r); });
   const first = useRef(JSON.stringify(initialRows || []));
   const timer = useRef(null);
@@ -86,10 +88,15 @@ export function ScheduleEditor({ loanId, s, initialRows, source, importId, edite
   }, [loanId, importId, toast]);
   useEffect(() => { clearTimeout(timer.current); timer.current = setTimeout(() => check(rows), 650); return () => clearTimeout(timer.current); }, [rows, check]);
   const create = () => {
+    if (replace === 'terms') { createFromTerms(); return; }
     const n = Number(gen.n);
     if (!(n > 0 && n <= 720) || !isIso(gen.first)) { toast.error('Give the number of instalments (1–720) and the first EMI date'); return; }
     const day = s.loan.instalment_day || +gen.first.slice(8, 10);
     setRows(Array.from({ length: n }, (_, i) => [String(i + 1), dmy(i === 0 ? gen.first : shift(gen.first, i * MONTHS_PER[gen.freq], day)), '', '', '', '']));
+    setReplace(false);
+  };
+  const createFromTerms = () => {
+    setRows(termRows.map((d, i) => [String(i + 1), dmy(d.date), d.principal ? '' : '0', d.interest ? '' : '0', '', '']));
     setReplace(false);
   };
   const counts = ck ? ck.counts : null;
@@ -109,7 +116,8 @@ export function ScheduleEditor({ loanId, s, initialRows, source, importId, edite
           <Fld id="ln-gen-first" label="First EMI Date" style={{ width: 170 }}><DateBox id="ln-gen-first" value={gen.first} onChange={v => setGen(g => ({ ...g, first: v }))} label="First EMI Date" /></Fld>
           <Fld id="ln-gen-freq" label="Frequency" style={{ width: 150 }}><select id="ln-gen-freq" className="ln-input" value={gen.freq} onChange={e => setGen(g => ({ ...g, freq: e.target.value }))}>{Object.keys(MONTHS_PER).map(x => <option key={x}>{x}</option>)}</select></Fld>
           <Btn kind="soft" onClick={() => (rows.some(r => r.slice(2).some(Boolean)) ? setReplace(true) : create())}>Create rows</Btn>
-          <span style={{ fontSize: 11.5, color: C.faint, flex: '1 1 240px' }}>Serial numbers and dates are filled from the tenure and the first EMI date; every cell stays editable. Or paste the lender's rows straight into the grid.</span>
+          {termRows && <Btn kind="soft" onClick={() => (rows.some(r => r.slice(2).some(Boolean)) ? setReplace('terms') : createFromTerms())} title={`${s.terms.interest_text} interest · ${s.terms.principal_text} principal`}>Create rows from the repayment terms ({termRows.length})</Btn>}
+          <span style={{ fontSize: 11.5, color: C.faint, flex: '1 1 240px' }}>Serial numbers and dates are filled from the tenure and the first EMI date{termRows ? ' — or from the loan\'s repayment terms, with ₹0 principal on interest-only dates and ₹0 interest on principal-only dates' : ''}; every cell stays editable. Or paste the lender's rows straight into the grid.</span>
         </div>
       )}
       {counts && (
@@ -132,7 +140,7 @@ export function ScheduleEditor({ loanId, s, initialRows, source, importId, edite
           {ck && !ck.can_save && <span style={{ fontSize: 12, color: C.red }}>Fix the values marked ✕ before saving (a draft can be saved any time).</span>}
         </div>
       )}
-      {replace && <Confirm title="Replace the rows?" yes="Replace" onNo={() => setReplace(false)} onYes={create}>The grid already has figures. Creating rows from the tenure replaces them (Undo brings them back).</Confirm>}
+      {replace && <Confirm title="Replace the rows?" yes="Replace" onNo={() => setReplace(false)} onYes={create}>The grid already has figures. Creating rows from the {replace === 'terms' ? 'repayment terms' : 'tenure'} replaces them (Undo brings them back).</Confirm>}
       {saver.view}
     </section>
   );

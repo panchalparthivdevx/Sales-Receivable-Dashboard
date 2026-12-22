@@ -105,7 +105,7 @@ function view(d, { types, filesById, od }) {
   const vs = d.versions.map(v => ({ ...v, label: vLabel(v.v), onedrive: placeOf(filesById.get(v.file_id), od), importable: IMPORTABLE.includes(fileType(v)), infected: v.scan === 'infected' }));
   const cur = vs[vs.length - 1];
   return { id: d.id, loan_id: d.loan_id, entity_id: d.entity_id, loan_no: d.loan_no, type_id: d.type_id, type: t ? t.name : '(type not found)', name: d.name, date: d.date, remarks: d.remarks, source: d.source,
-    created_by: d.created_by, created_at: d.created_at, version: cur.v, version_label: cur.label, current: cur, versions: vs, history: d.history || [] };
+    created_by: d.created_by, created_at: d.created_at, version: cur.v, version_label: cur.label, current: cur, versions: vs, history: d.history || [], link: d.link || null };
 }
 
 /** For the documents index / OneDrive copy: what a file linked '<doc id>@<v>' belongs to */

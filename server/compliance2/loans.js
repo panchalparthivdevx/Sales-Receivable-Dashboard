@@ -19,6 +19,8 @@ const AC = require('./lib/access');
 const S = require('./lib/service');
 const LN = require('./lib/loans');
 const LD = require('./lib/loansDemo');
+const LT = require('./lib/loanTerms');
+const LSC = require('./lib/loanSchedule');
 
 const WRITERS = ['prepare', 'file', 'master'];
 const NO_RIGHT = 'Registering and changing loans needs the Initiator or Master data right (User Settings → Compliance Dashboard Vr.2.0)';
@@ -43,8 +45,24 @@ function mount(router, h) {
     lender: Object.fromEntries(all.lenders.lenders.map(l => [l.id, l.name])),
     category: Object.fromEntries(LN.categoriesOf(all.categories).map(c => [c.id, c.name])),
   });
-  const partsOf = (all, org, id) => ({ names: namesOf(org, all), escrow: all.escrow[id] || null, clients: all.clients[id] || [], contacts: all.contacts[id] || [] });
-  const viewOf = (loan, all, org, actor) => ({ ...LN.fullOf(loan, partsOf(all, org, loan.id)), can_edit: canEdit(actor) && loan.status !== 'Cancelled', can_change: canEdit(actor), can_reveal: canEdit(actor) });
+  const partsOf = (all, org, id, hints) => ({ names: namesOf(org, all), escrow: all.escrow[id] || null, clients: all.clients[id] || [], contacts: all.contacts[id] || [], ...((hints && hints[id]) || {}) });
+  /**
+   * Loans saved before the Repayment Terms & Frequency (only a Monthly Instalment Date): the first date is taken from the saved schedule
+   * (else suggested from the Start Date), and a schedule whose dates do not follow Monthly on that day marks the loan for review.
+   */
+  async function termHints(src, sp, loans) {
+    const out = {};
+    await Promise.all(loans.map(async l => {
+      const T = LT.repaymentOf(l);
+      if (!T || !T.migrated) return;
+      const sc = await src.read(`${sp}_loan_sched_${l.id}`, null);
+      const act = sc && sc.active ? (sc.versions || []).find(v => v.v === sc.active) : null;
+      const pay = act ? act.rows.filter(x => (x.emi || 0) > 0) : [];
+      out[l.id] = { firstGuess: pay[0] ? pay[0].date : l.start_date ? LSC.firstDue(l.start_date, l.instalment_day, 1) : '', firstAssumed: !pay[0], review: act ? LT.conflictsOf(act.rows, T) : [] };
+    }));
+    return out;
+  }
+  const viewOf = (loan, all, org, actor, hints) => ({ ...LN.fullOf(loan, partsOf(all, org, loan.id, hints)), can_edit: canEdit(actor) && loan.status !== 'Cancelled', can_change: canEdit(actor), can_reveal: canEdit(actor) });
   const findLoan = (all, req, id) => {
     const l = all.loans.loans.find(x => x.id === String(id || ''));
     if (!l || !AC.canSeeEntity(req.c2.actor, l.entity_id)) throw U.httpError(404, 'Loan not found');
@@ -156,6 +174,8 @@ function mount(router, h) {
       constants: {
         loan_types: LN.LOAN_TYPES, rate_types: LN.RATE_TYPES, methods: Object.entries(LN.METHODS).map(([value, description]) => ({ value, description })), units: LN.UNITS,
         statuses: LN.STATUSES, instalment_days: LN.INSTALMENT_DAYS, max_contacts: LN.MAX_CONTACTS, max_clients: LN.MAX_CLIENTS,
+        terms: { freqs: LT.FREQS.map(v => ({ value: v, label: LT.FREQ_LABEL[v], interest: v === 'bullet' ? LT.BULLET_LABEL.interest : LT.FREQ_LABEL[v], principal: v === 'bullet' ? LT.BULLET_LABEL.principal : LT.FREQ_LABEL[v], due_label: LT.DUE_LABEL[v] })),
+          cycles: LT.CYCLES, months: LT.MONTH_NAMES, max_dates: LT.MAX_DATES },
         banks: [...new Set([...LN.BANKS, ...usedBanks])].sort((a, b) => a.localeCompare(b)),
       },
     });
@@ -226,7 +246,9 @@ function mount(router, h) {
     await ensureDemo(sp);
     const all = await loadAll(store, sp);
     const { org } = await S.load(store, sp, ['org']);
-    const rows = all.loans.loans.filter(l => AC.canSeeEntity(actor, l.entity_id)).map(l => LN.rowOf(l, partsOf(all, org, l.id)))
+    const mine = all.loans.loans.filter(l => AC.canSeeEntity(actor, l.entity_id));
+    const hints = await termHints(store, sp, mine);
+    const rows = mine.map(l => LN.rowOf(l, partsOf(all, org, l.id, hints)))
       .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
     res.json({ loans: rows, can_edit: canEdit(actor) });
   }));
@@ -235,7 +257,8 @@ function mount(router, h) {
     const { sp, actor } = req.c2;
     const all = await loadAll(store, sp);
     const { org } = await S.load(store, sp, ['org']);
-    res.json({ loan: viewOf(findLoan(all, req, req.params.id), all, org, actor) });
+    const loan = findLoan(all, req, req.params.id);
+    res.json({ loan: viewOf(loan, all, org, actor, await termHints(store, sp, [loan])) });
   }));
 
   router.get('/loans/:id/history', gate(), wrap(async (req, res) => {

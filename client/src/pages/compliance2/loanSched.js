@@ -82,7 +82,11 @@ export function scheduleFigures(rows, today, asOf, opening) {
   const done = rows.filter(r => r.date <= asOf);
   const open0 = opening ?? (rows.length ? (rows[0].closing || 0) + (rows[0].principal || 0) : null);
   return { principal: sum(rows, 'principal'), interest: sum(rows, 'interest'), emi: sum(rows, 'emi'), count: pay.length, first: pay[0]?.date || '', last: rows[rows.length - 1]?.date || '',
-    next, outstanding: done.length ? done[done.length - 1].closing : open0, remaining: pay.filter(r => r.date >= today).length };
+    next, outstanding: done.length ? done[done.length - 1].closing : open0, remaining: pay.filter(r => r.date >= today).length,
+    // principal and interest on different dates (a row with only one of them): the next of each
+    split: rows.some(r => (r.principal || 0) > 0 && !(r.interest > 0)) || rows.some(r => (r.interest || 0) > 0 && !(r.principal > 0) && rows.some(x => (x.principal || 0) > 0 && x.date < r.date)),
+    nextI: rows.find(r => r.date >= today && (r.interest || 0) > 0) || null, remainingI: rows.filter(r => r.date >= today && (r.interest || 0) > 0).length,
+    nextP: rows.find(r => r.date >= today && (r.principal || 0) > 0) || null, remainingP: rows.filter(r => r.date >= today && (r.principal || 0) > 0).length };
 }
 export function ScheduleKpis({ rows, today, asOf, opening }) {
   const f = scheduleFigures(rows, today, asOf || today, opening);
@@ -95,6 +99,8 @@ export function ScheduleKpis({ rows, today, asOf, opening }) {
       <Kpi label="First EMI" value={f.first ? dmy(f.first) : '—'} />
       <Kpi label="Last EMI" value={f.last ? dmy(f.last) : '—'} />
       <Kpi label="Next EMI" value={f.next ? R2(f.next.emi) : 'None due'} sub={f.next ? `on ${dmy(f.next.date)}` : ''} />
+      {f.split && <Kpi label="Next Interest Due" value={f.nextI ? R2(f.nextI.interest) : 'None due'} sub={f.nextI ? `on ${dmy(f.nextI.date)} · ${f.remainingI} left` : ''} />}
+      {f.split && <Kpi label="Next Principal Due" value={f.nextP ? R2(f.nextP.principal) : 'None due'} sub={f.nextP ? `on ${dmy(f.nextP.date)} · ${f.remainingP} left` : ''} />}
       <Kpi label="Scheduled Outstanding" value={f.outstanding === null || f.outstanding === undefined ? 'Not Available' : R2(f.outstanding)} sub={`as on ${dmy(asOf || today)} · as per schedule, not actual`} />
     </div>
   );

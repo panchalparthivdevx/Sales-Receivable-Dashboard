@@ -24,6 +24,7 @@
 
 const crypto = require('crypto');
 const U = require('./util');
+const LT = require('./loanTerms');
 
 const KEYS = sp => ({ loans: `${sp}_loans`, lenders: `${sp}_loan_lenders`, categories: `${sp}_loan_categories`, escrow: `${sp}_loan_escrow`, clients: `${sp}_loan_clients`, contacts: `${sp}_loan_contacts` });
 const histKey = (sp, id) => `${sp}_loan_hist_${id}`;
@@ -257,10 +258,21 @@ function clean(body, { mode, entityIds, lenders, categories, savedAccount = fals
     warnings.push({ code: 'tenure_mismatch', message: `A tenure of ${loan.tenure_months} months from ${dmy(loan.start_date)} ends on ${dmy(suggested)}; the End Date entered is ${dmy(loan.end_date)}. Check it against the sanction letter / loan agreement.` });
   }
 
-  const day = tidy(L.instalment_day);
-  loan.instalment_day = '';
-  if (day) { if (!INSTALMENT_DAYS.some(([v]) => v === day)) err('instalment_day', 'Choose the Monthly Instalment Date'); else loan.instalment_day = day === 'last' ? 'last' : Number(day); }
-  need('instalment_day', !loan.instalment_day);
+  // Repayment Terms & Frequency (22 Dec 2026, lib/loanTerms.js) replaces the single Monthly Instalment Date. A body without `repayment`
+  // (an older screen or a script) keeps the Monthly Instalment Date exactly as before; with it, the Monthly Instalment Date follows the
+  // terms (the day, when principal and interest fall due together every month — else none).
+  if (L.repayment !== undefined) {
+    const t = LT.clean(L.repayment, { final, loan, err });
+    loan.repayment = t.repayment;
+    warnings.push(...t.warnings);
+    const leg = t.repayment.same === 'Yes' ? t.repayment.interest : null;
+    loan.instalment_day = leg && leg.freq === 'monthly' && leg.day ? leg.day : '';
+  } else {
+    const day = tidy(L.instalment_day);
+    loan.instalment_day = '';
+    if (day) { if (!INSTALMENT_DAYS.some(([v]) => v === day)) err('instalment_day', 'Choose the Monthly Instalment Date'); else loan.instalment_day = day === 'last' ? 'last' : Number(day); }
+    need('instalment_day', !loan.instalment_day);
+  }
   loan.escrow = pick('escrow', YES_NO); need('escrow', !loan.escrow);
 
   // ESCROW details only with ESCROW Mechanism = Yes; with No (or not chosen) nothing is kept as active bank account details
@@ -400,8 +412,10 @@ function escrowView(e) {
   return { holder: e.holder, bank: e.bank, ifsc: e.ifsc, branch: e.branch, has_account: !!e.account, account_masked: mask(e.account_last4, e.account_len), updated_at: e.updated_at || '', updated_by: e.updated_by || '' };
 }
 /** names: { entity: id → {legal_name, short_code}, lender: id → name, category: id → name } */
-function rowOf(loan, { names, escrow, clients, contacts }) {
+function rowOf(loan, { names, escrow, clients, contacts, review, firstGuess, firstAssumed }) {
   const c = computed(loan);
+  const T = LT.repaymentOf(loan);
+  const rv = LT.view(T, loan, { first: firstGuess || '', review: review || [], assumed: firstAssumed });
   const cl = clients || [];
   const e = names.entity[loan.entity_id] || {};
   return {
@@ -410,6 +424,7 @@ function rowOf(loan, { names, escrow, clients, contacts }) {
     sanction: rupees(loan.sanction_paise), disbursed: rupees(loan.disbursed_paise), undisbursed: rupees(c.undisbursed_paise), rate: loan.rate_pct, rate_type: loan.rate_type,
     interest_method: loan.interest_method, tenure_value: loan.tenure_value, tenure_unit: loan.tenure_unit, tenure_months: loan.tenure_months, tenure_text: c.tenure_text,
     start_date: loan.start_date, end_date: loan.end_date, suggested_end: c.suggested_end, tenure_mismatch: c.tenure_mismatch, instalment_day: loan.instalment_day === '' ? '' : String(loan.instalment_day), instalment_text: c.instalment_text,
+    repayment: { same: rv.same, migrated: rv.migrated, interest_text: rv.interest_text, principal_text: rv.principal_text, review: rv.review },
     escrow: loan.escrow, escrow_active: !!(escrow && escrow.active), clients_count: cl.length, client_risks: cl.filter(r => risksOf(r, loan.end_date).length).length,
     contacts_count: (contacts || []).length, primary_contact: ((contacts || []).find(x => x.primary) || {}).name || '',
     closed_on: loan.closed_on || '', created_by: loan.created_by, created_at: loan.created_at, modified_by: loan.modified_by, modified_at: loan.modified_at, rev: loan.rev,
@@ -420,7 +435,7 @@ function fullOf(loan, parts) {
   const clients = (parts.clients || []).map(r => ({ id: r.id, branch: r.branch, client: r.client, source: r.source, ref: r.ref || '', monthly_revenue: rupees(r.monthly_revenue_paise), lockin_end: r.lockin_end, agreement_end: r.agreement_end,
     fetched: r.fetched ? { monthly_revenue: rupees(r.fetched.monthly_revenue_paise ?? null), lockin_end: r.fetched.lockin_end || '', agreement_end: r.fetched.agreement_end || '' } : null, risks: risksOf(r, loan.end_date) }));
   return {
-    ...row, escrow_details: escrowView(parts.escrow), clients, client_totals: clientTotals(parts.clients || []), contacts: (parts.contacts || []).map(c => ({ ...c, mobile_text: mobileText(c.mobile) })),
+    ...row, repayment_terms: LT.view(LT.repaymentOf(loan), loan, { first: parts.firstGuess || '', review: parts.review || [], assumed: parts.firstAssumed }), escrow_details: escrowView(parts.escrow), clients, client_totals: clientTotals(parts.clients || []), contacts: (parts.contacts || []).map(c => ({ ...c, mobile_text: mobileText(c.mobile) })),
     status_log: loan.status_log || [], rate_history: loan.rate_history || [], moves: movesOf(loan), created_by_id: loan.created_by_id,
   };
 }
@@ -433,6 +448,7 @@ const SNAP_FIELDS = [
   ['instalment', 'Monthly Instalment Date', 'financial'], ['escrow', 'ESCROW Mechanism', 'banking'], ['escrow_holder', 'ESCROW · Bank Account Holder Name', 'banking'],
   ['escrow_bank', 'ESCROW · Bank Name', 'banking'], ['escrow_account', 'ESCROW · Bank Account No.', 'banking'], ['escrow_ifsc', 'ESCROW · IFSC Code', 'banking'],
   ['escrow_branch', 'ESCROW · Bank Branch Name', 'banking'], ['status', 'Status', 'general'],
+  ['repayment_same', 'Principal and Interest EMI Dates the Same?', 'financial'], ['interest_terms', 'Interest Repayment', 'financial'], ['principal_terms', 'Principal Repayment', 'financial'],
 ];
 function snapshot(loan, { names, escrow, clients, contacts }) {
   const e = escrow && escrow.active ? escrow : null;
@@ -446,6 +462,7 @@ function snapshot(loan, { names, escrow, clients, contacts }) {
       instalment: loan.instalment_day ? instalmentLabel(loan.instalment_day) : '', escrow: loan.escrow || '',
       escrow_holder: e ? e.holder : '', escrow_bank: e ? e.bank : '', escrow_account: e && e.account_last4 ? mask(e.account_last4, e.account_len) : '', escrow_ifsc: e ? e.ifsc : '', escrow_branch: e ? e.branch : '',
       status: loan.status,
+      ...(t => ({ repayment_same: t.same, interest_terms: t.interest, principal_terms: t.principal }))(LT.snapText(LT.repaymentOf(loan))),
     },
     // the account number's own fingerprint, so a change of number with the same last four digits still shows (the history never holds it)
     account_tag: e && e.account ? e.account_fp || '' : '',

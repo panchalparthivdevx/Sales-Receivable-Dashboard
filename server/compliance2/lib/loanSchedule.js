@@ -20,12 +20,26 @@
  * interest, a broken period taken within the first instalment, a balloon or a rate revision — and every such adjustment is listed. An
  * EMI typed in (the lender's) that does not repay the loan in the instalments set is NOT hidden in the last instalment: the closing
  * balance left (or the earlier end) is shown and flagged.
+ *
+ * Repayment terms (22 Dec 2026, lib/loanTerms.js): a loan whose principal and interest fall due on the same regular dates (monthly /
+ * quarterly / half-yearly / yearly, every period on the day) is calculated as above with the dates of its terms. Different principal and
+ * interest dates or frequencies, custom dates, or a cycle that is not evenly spaced (generateSplit): the due dates of both legs are put
+ * together in one table in date order — a principal date carries principal, an interest date the interest accrued since the previous
+ * interest date (both on a date due for both), and the balance changes only when principal is repaid. Interest of each period is worked
+ * on the balance outstanding in each part of it (split where principal is repaid inside the period):
+ *   Monthly basis   rate ÷ 12 for each whole month (counted back from the due date on its day), the part-month by days, weighted by the
+ *                   balance of each part — so a whole month on an unchanged balance is exactly rate ÷ 12;
+ *   Actual Days     balance × rate × days ÷ day count, part by part.
+ * Flat (Fixed) interest is worked on the original principal. Principal: equal instalments (the last one takes the rounding remainder),
+ * or the lender's amounts entered for each principal date — a total that differs from the Disbursed Amount is flagged, never absorbed.
+ * The standard EMI formula is not used for such loans.
  */
 
 'use strict';
 
 const U = require('./util');
 const LN = require('./loans');
+const LT = require('./loanTerms');
 
 const FREQ = { Monthly: 1, Quarterly: 3, 'Half-Yearly': 6, Yearly: 12 };
 const TYPES = ['Equal EMI', 'Equal Principal', 'Interest Only', 'Bullet Repayment'];
@@ -56,6 +70,30 @@ function dayRule(first, instalmentDay) {
   const n = Number(instalmentDay);
   if (Number.isInteger(n) && n >= 1 && n <= 31 && Math.min(n, dim) === d) return n;
   return d;
+}
+/** The day the loan's instalments keep: the day of its repayment terms (same dates), else the Monthly Instalment Date */
+function dayOf(loan) {
+  const T = LT.repaymentOf(loan);
+  if (T && !T.migrated && T.same === 'Yes' && LT.REGULAR.includes(T.interest.freq)) return T.interest.day;
+  return loan.instalment_day;
+}
+/**
+ * How a loan's schedule is calculated from its terms → { kind: 'legacy' (no saved terms: the settings decide, as before) | 'regular' |
+ * 'bullet' | 'split', T, … }
+ */
+function structureOf(loan) {
+  const T = LT.repaymentOf(loan);
+  if (!T || T.migrated) return { kind: 'legacy', T };
+  if (T.same === 'Yes') {
+    const leg = T.interest;
+    if (leg.freq === 'bullet') return { kind: 'bullet', T, date: leg.final };
+    if (LT.REGULAR.includes(leg.freq)) {
+      const dates = LT.legDates(leg, loan);
+      const mpp = LT.MONTHS_PER[leg.freq];
+      if (dates.length && dates.every((d, k) => d === shiftMonths(dates[0], k * mpp, leg.day))) return { kind: 'regular', T, frequency: LT.FREQ_LABEL[leg.freq], first: dates[0], count: dates.length, day: leg.day };
+    }
+  }
+  return { kind: 'split', T };
 }
 /** The instalment date `months` after a date, on the loan's Monthly Instalment Date */
 const firstDue = (from, instalmentDay, months) => shiftMonths(from, months, instalmentDay === 'last' ? 'last' : (Number(instalmentDay) || +from.slice(8, 10)));
@@ -97,11 +135,16 @@ function loanGaps(loan) {
 /** The settings first shown for a loan (taken from the Loan Master: nothing the master already holds is asked again) */
 function defaults(loan) {
   const start = loan.start_date || '';
-  return {
+  const d = {
     disbursement_date: start, first_emi_date: start ? firstDue(start, loan.instalment_day, 1) : '', emi_mode: 'auto', emi_amount: '', frequency: 'Monthly', repayment_type: 'Equal EMI',
     moratorium_months: '0', moratorium_treatment: 'pay', interest_basis: 'Monthly', day_count: 'Actual/365', rounding: 'Exact', balloon: '', instalments: loan.tenure_months ? String(loan.tenure_months) : '',
     broken_period: 'add',
   };
+  const st = structureOf(loan);
+  if (st.kind === 'regular') Object.assign(d, { frequency: st.frequency, first_emi_date: st.first, instalments: String(st.count) });
+  else if (st.kind === 'bullet') Object.assign(d, { repayment_type: 'Bullet Repayment', first_emi_date: st.date, instalments: '1' });
+  else if (st.kind === 'split') Object.assign(d, { structure: 'split', principal_method: 'equal', principal_amounts: '' });
+  return d;
 }
 
 /** raw settings (from the form) → { s, errors } — s with dates as ISO, amounts in paise, counts as numbers */
@@ -163,6 +206,8 @@ function cleanSettings(raw, loan) {
 function generate(loan, raw, opts = {}) {
   const gaps = loanGaps(loan);
   if (gaps.length) return { errors: { loan: `Complete ${gaps.join(', ')} in the Loan Master first (Edit Loan)` } };
+  const st = structureOf(loan);
+  if (st.kind === 'split') return generateSplit(loan, raw, opts, st);
   const { s, errors } = cleanSettings(raw, loan);
   if (Object.keys(errors).length) return { errors, settings: s };
   const annual = opts.rate === undefined || opts.rate === null ? loan.rate_pct : opts.rate;
@@ -170,7 +215,7 @@ function generate(loan, raw, opts = {}) {
   const mpp = FREQ[s.frequency], ppy = 12 / mpp, r = annual / 100 / ppy;
   const flat = loan.interest_method === 'Fixed';
   const R = v => roundP(v, s.rounding);
-  const rule = dayRule(s.first_emi_date, loan.instalment_day);
+  const rule = dayRule(s.first_emi_date, dayOf(loan));
   const M = s.moratorium_months / mpp;
   const n = s.instalments;
   const dates = [];
@@ -276,7 +321,118 @@ function generate(loan, raw, opts = {}) {
   if (loan.end_date && last && last.date > loan.end_date) warnings.push({ code: 'after_end', level: 'info', message: `The last instalment falls on ${LN.dmy(last.date)}, after the loan's End Date (${LN.dmy(loan.end_date)})` });
   const months = s.moratorium_months + n * mpp;
   if (s.repayment_type !== 'Bullet Repayment' && loan.tenure_months && months !== loan.tenure_months) warnings.push({ code: 'tenure', level: 'info', message: `${s.moratorium_months ? `${s.moratorium_months} months of moratorium + ` : ''}${n} ${s.frequency.toLowerCase()} instalment(s) = ${months} months; the loan's tenure is ${loan.tenure_months} months` });
+  if (st.kind !== 'legacy') s.terms_sig = LT.signature(st.T, loan);
   return { rows, totals: totalsOf(rows), emi, adjustments, warnings, settings: s, rate: annual, method: loan.interest_method };
+}
+
+// ── Different principal and interest dates (generateSplit) ────────────────────────────────────────────────────────
+/**
+ * Whole months and the part-month from a to b (a < b), counted back from b on the day rule: 31/03 → 30/04 = 1, 30/06 → 30/09 = 3,
+ * 15/03 → 10/04 = 26/31. The rule is the leg's day when b is on it, else b's own day (its month's last day → 'last').
+ */
+function monthsBack(a, b, rule) {
+  if (!(a < b)) return 0;
+  const [y, m, d] = parts(b);
+  const r = rule && LT.onDay(y, m, rule) === b ? rule : d === U.daysInMonth(y, m) ? 'last' : d;
+  let k = 0;
+  while (k < 1200 && shiftMonths(b, -(k + 1), r) >= a) k += 1;
+  const anchor = k === 0 ? b : shiftMonths(b, -k, r);
+  const rem = U.daysBetween(a, anchor);
+  return k + (rem > 0 ? rem / U.daysBetween(shiftMonths(b, -(k + 1), r), anchor) : 0);
+}
+/**
+ * Interest of one period (from, to] made of parts [{ from, to, bal, rate }] (the balance and rate of each part) — Monthly basis: rate ÷ 12
+ * for the period's months (monthsBack), weighted by the parts' days; Actual Days: part by part on the day count.
+ */
+function periodInterest(segs, from, to, s, rule) {
+  if (!(from < to)) return 0;
+  if (s.interest_basis === 'Actual Days') return segs.reduce((a, g) => a + g.bal * g.rate / 100 * yearFrac(g.from, g.to, s.day_count), 0);
+  const days = U.daysBetween(from, to);
+  const w = segs.reduce((a, g) => a + g.bal * g.rate * U.daysBetween(g.from, g.to), 0) / days;
+  return w / 100 / 12 * monthsBack(from, to, rule);
+}
+const SPLIT_METHODS = { equal: 'Equal principal instalments', amounts: 'Principal amounts as per the lender (one per principal date)' };
+
+/** Settings of a split schedule → { s, errors } */
+function cleanSplit(raw, loan, PD) {
+  const R = raw || {};
+  const errors = {};
+  const get = (k, d) => (R[k] === undefined || R[k] === null || String(R[k]).trim() === '' ? d : String(R[k]).trim());
+  const s = { structure: 'split' };
+  const pick = (k, list, d) => { const v = get(k, d); if (!list.includes(v)) { errors[k] = `Choose the ${LABEL[k] || k}`; return d; } return v; };
+  s.interest_basis = pick('interest_basis', BASES, 'Monthly');
+  s.day_count = pick('day_count', DAY_COUNTS, 'Actual/365');
+  s.rounding = pick('rounding', ROUNDINGS, 'Exact');
+  s.principal_method = pick('principal_method', Object.keys(SPLIT_METHODS), 'equal');
+  const dd = LN.toDate(get('disbursement_date', loan.start_date || ''));
+  if (!dd) errors.disbursement_date = 'Disbursement Date must be a date (DD/MM/YYYY)';
+  s.disbursement_date = dd || '';
+  if (s.disbursement_date && loan.start_date && s.disbursement_date < loan.start_date) errors.disbursement_date = `The Disbursement Date cannot be before the loan's Start Date (${LN.dmy(loan.start_date)})`;
+  s.amounts_paise = null;
+  if (s.principal_method === 'amounts') {
+    const list = Array.isArray(R.principal_amounts) ? R.principal_amounts : String(R.principal_amounts ?? '').split(/[\n;\t]+|,(?=\s)|\s{2,}/).map(x => x.trim()).filter(Boolean);
+    const bad = [];
+    const got = list.map(x => { const p = LN.toPaise(String(x).replace(/\/-$/, '')); if (p === undefined || p === null) bad.push(String(x).slice(0, 20)); return p; });
+    if (bad.length) errors.principal_amounts = `Not an amount: ${bad.slice(0, 3).join(', ')}`;
+    else if (got.length !== PD.length) errors.principal_amounts = `Enter one principal amount for each of the ${PD.length} principal date(s) — ${got.length} entered`;
+    else s.amounts_paise = got;
+  }
+  return { s, errors };
+}
+
+function generateSplit(loan, raw, opts, st) {
+  const td = LT.termDates(st.T, loan);
+  const ID = td.interest, PD = td.principal;
+  if (!ID.length || !PD.length) return { errors: { loan: `The repayment terms give no ${!ID.length ? 'interest' : 'principal'} due dates — complete the Repayment Terms & Frequency in Edit Loan` } };
+  const { s, errors } = cleanSplit(raw, loan, PD);
+  if (!errors.disbursement_date && (ID[0] <= s.disbursement_date || PD[0] <= s.disbursement_date)) errors.disbursement_date = `The first ${ID[0] <= PD[0] ? 'interest' : 'principal'} date (${LN.dmy(ID[0] <= PD[0] ? ID[0] : PD[0])}) must be after the Disbursement Date`;
+  if (Object.keys(errors).length) return { errors, settings: s };
+  const annual = opts.rate === undefined || opts.rate === null ? loan.rate_pct : opts.rate;
+  const P = loan.disbursed_paise;
+  const flat = loan.interest_method === 'Fixed';
+  const R = v => roundP(v, s.rounding);
+  const n = PD.length;
+  let amounts = s.amounts_paise;
+  if (!amounts) { const each = R(P / n); amounts = PD.map((_, k) => (k < n - 1 ? each : P - each * (n - 1))); }
+  const pAt = new Map(PD.map((d, k) => [d, amounts[k]]));
+  const lastP = PD[n - 1];
+  const iSet = new Set(ID);
+  const dates = [...new Set([...ID.filter(d => d <= lastP), ...PD])].sort();
+  if (dates.length > MAX_ROWS) return { errors: { loan: `At most ${MAX_ROWS} rows` }, settings: s };
+  const rule = LT.REGULAR.includes(st.T.interest.freq) ? st.T.interest.day : null;
+  const warnings = [], adjustments = [];
+  const rows = [];
+  let bal = P, prevI = s.disbursement_date, segFrom = prevI, segs = [];
+  for (const d of dates) {
+    segs.push({ from: segFrom, to: d, bal: flat ? P : bal, rate: annual });
+    segFrom = d;
+    let interest = 0;
+    const due = iSet.has(d);
+    if (due || d === lastP) {
+      interest = R(periodInterest(segs.filter(g => g.from < g.to), prevI, d, s, rule));
+      if (!due && interest) adjustments.push({ no: rows.length + 1, amount: interest, reason: 'interest after the last interest date', text: `Interest from ${LN.dmy(prevI)} to ${LN.dmy(d)} (${rupeeText(interest)}) is taken with the final principal instalment — no interest date falls on or after it` });
+      prevI = d; segs = [];
+    }
+    const principal = pAt.get(d) || 0;
+    bal -= principal;
+    rows.push({ no: rows.length + 1, date: d, kind: principal && interest ? 'regular' : principal ? 'principal' : 'interest', rate: annual, principal, interest, emi: principal + interest, closing: bal });
+  }
+  if (rows.length) rows[rows.length - 1].kind = 'final';
+  const total = amounts.reduce((a, x) => a + x, 0);
+  if (total !== P) {
+    rows[rows.length - 1].flags = [bal > 0 ? 'not_repaid' : 'over_repaid'];
+    warnings.push({ code: bal > 0 ? 'not_repaid' : 'over_repaid', level: 'error', message: `The principal amounts total ${rupeeText(total)}; the Disbursed Amount is ${rupeeText(P)} — ${bal > 0 ? `${rupeeText(bal)} is still outstanding after the last instalment` : `over-repaid by ${rupeeText(-bal)}`} (it was not moved into the last instalment)` });
+  }
+  const after = ID.filter(d => d > lastP).length;
+  if (after) warnings.push({ code: 'interest_dates_after', level: 'info', message: `${after} interest date(s) after the last principal instalment (${LN.dmy(lastP)}) are left out — nothing is outstanding then` });
+  const firstF = s.interest_basis === 'Monthly' ? monthsBack(s.disbursement_date, ID[0], rule) : null;
+  if (firstF !== null && Math.abs(firstF - Math.round(firstF)) > 1e-9) warnings.push({ code: 'broken_period', level: 'info', message: `First interest period ${LN.dmy(s.disbursement_date)} → ${LN.dmy(ID[0])} is not a whole number of months (broken period: ${U.daysBetween(s.disbursement_date, ID[0])} days) — its interest is worked on the days` });
+  if (loan.end_date && lastP > LT.boundOf(loan)) warnings.push({ code: 'after_end', level: 'info', message: `The last instalment falls on ${LN.dmy(lastP)}, after the loan's End Date (${LN.dmy(loan.end_date)})` });
+  s.terms_sig = LT.signature(st.T, loan);
+  s.interest_dates = ID.length; s.principal_dates = n;
+  delete s.amounts_paise;
+  if (s.principal_method === 'amounts') s.principal_amounts = amounts.map(p => (p / 100).toFixed(2)).join('\n');
+  return { rows, totals: totalsOf(rows), emi: null, adjustments, warnings, settings: s, rate: annual, method: loan.interest_method };
 }
 
 /** Simple interest for a bullet loan on the Monthly basis: whole months at rate ÷ 12, the remaining days on actual days */
@@ -333,7 +489,8 @@ function revise(version, loan, input, ctx = {}) {
   if (!/^\d{1,3}(\.\d{1,4})?$/.test(rate) || Number(rate) > 100) errors.rate = 'The revised rate must be a percentage per annum between 0 and 100 (up to four decimals)';
   const E = LN.toDate(input.effective_date);
   if (!E) errors.effective_date = 'Give the effective date (DD/MM/YYYY)';
-  const mode = ['keep_emi', 'keep_tenure'].includes(input.mode) ? input.mode : '';
+  const split = (version.settings && version.settings.structure === 'split') || structureOf(loan).kind === 'split';
+  const mode = split ? 'keep_principal' : ['keep_emi', 'keep_tenure'].includes(input.mode) ? input.mode : '';
   if (!mode) errors.mode = 'Choose how to recalculate: keep the EMI (revise the tenure) or keep the tenure (revise the EMI)';
   if (loan.interest_method === 'Fixed') errors.rate = 'This loan uses flat interest; a revised flat schedule is taken from the lender — import it (Import Revised Schedule)';
   if (Object.keys(errors).length) return { errors };
@@ -341,6 +498,7 @@ function revise(version, loan, input, ctx = {}) {
   if (!rows.length) return { errors: { effective_date: 'The schedule has no instalments' } };
   const k = rows.findIndex(x => x.date > E);
   if (k < 0) return { errors: { effective_date: `No instalment falls after ${LN.dmy(E)} — the last one is on ${LN.dmy(rows[rows.length - 1].date)}` } };
+  if (split) return reviseSplit(rows, k, E, Number(rate), loan, version.settings, ctx);
   const st = version.settings && !version.settings.inferred ? version.settings : inferSettings(rows, loan);
   const newA = Number(rate);
   const mpp = FREQ[st.frequency] || 1, ppy = 12 / mpp;
@@ -415,6 +573,44 @@ function revise(version, loan, input, ctx = {}) {
   }
   if (out.length && E > (k ? rows[k - 1].date : startDate)) out[0].rate_note = `${oldA}% up to ${LN.dmy(U.addDays(E, -1))}, ${newA}% from ${LN.dmy(E)}`;
   return { rows: [...kept, ...out], kept: kept.length, changed: out.length, emi, adjustments, warnings, settings: st, old_rate: oldA, rate: newA, effective_date: E, mode };
+}
+/**
+ * A rate revision of a schedule with its own principal plan (different principal and interest dates): the principal stays as it is; the
+ * interest of each interest date after the effective date is worked again — the old rate up to the day before it, the new rate from it.
+ */
+function reviseSplit(rows, k, E, newA, loan, settings, ctx) {
+  const st = settings || {};
+  const s = { interest_basis: st.interest_basis || 'Monthly', day_count: st.day_count || 'Actual/365' };
+  const rnd = st.rounding || (rows.every(x => [x.principal, x.interest].every(v => v === null || v === undefined || v % 100 === 0)) ? 'Nearest Rupee' : 'Exact');
+  const R = v => roundP(v, rnd);
+  const flat = loan.interest_method === 'Fixed';
+  const first = rows[0];
+  const opening = (first.closing ?? 0) + (first.principal ?? 0);
+  const oldA = rows[k].rate ?? ctx.oldRate ?? loan.rate_pct;
+  const T = LT.repaymentOf(loan);
+  const rule = T && !T.migrated && LT.REGULAR.includes(T.interest.freq) ? T.interest.day : null;
+  const isI = x => (x.interest || 0) !== 0 || x.kind === 'final';
+  let pIdx = -1;                                                   // the last interest row before the first changed one
+  for (let j = k - 1; j >= 0; j--) if (isI(rows[j])) { pIdx = j; break; }
+  const out = rows.map(x => ({ ...x }));
+  const balAfter = j => (j < 0 ? opening : out[j].closing ?? 0);   // the balance from row j's date to the next row
+  for (let j = k; j < out.length; j++) {
+    if (!isI(rows[j])) continue;
+    const prevI = pIdx < 0 ? (st.disbursement_date || loan.start_date) : out[pIdx].date;
+    const segs = [];
+    for (let q = pIdx + 1; q <= j; q++) {
+      const from = q === pIdx + 1 ? prevI : out[q - 1].date, to = out[q].date;
+      const bal = flat ? opening : balAfter(q - 1);
+      if (from < E && E < to) segs.push({ from, to: E, bal, rate: oldA }, { from: E, to, bal, rate: newA });
+      else segs.push({ from, to, bal, rate: from >= E ? newA : oldA });
+    }
+    const interest = R(periodInterest(segs.filter(g => g.from < g.to), prevI, out[j].date, s, rule));
+    out[j] = { ...out[j], interest, emi: (out[j].principal || 0) + interest, rate: newA };
+    if (prevI < E && E < out[j].date) out[j].rate_note = `${oldA}% up to ${LN.dmy(U.addDays(E, -1))}, ${newA}% from ${LN.dmy(E)}`;
+    pIdx = j;
+  }
+  for (let j = k; j < out.length; j++) { out[j].no = j + 1; if (!isI(rows[j])) out[j].rate = newA; }
+  return { rows: out, kept: k, changed: out.length - k, emi: null, adjustments: [], warnings: [{ code: 'principal_kept', level: 'info', message: 'Principal instalments are unchanged; the interest after the effective date is recalculated at the revised rate' }], settings: st, old_rate: oldA, rate: newA, effective_date: E, mode: 'keep_principal' };
 }
 function dayRuleOfRows(rows) {
   const days = rows.map(x => x.date).filter(Boolean);
@@ -567,7 +763,9 @@ function checkRows(input, opts = {}) {
       else seenDate.set(out.date, i);
       const prev = rows.length ? rows[rows.length - 1].date : '';
       if (prev && out.date < prev) flag('date', 'date_order', 'error', `Earlier than the previous instalment (${LN.dmy(prev)})`);
-      if (opts.instalmentDay && src.date !== 'calc') {
+      if (opts.termDates && src.date !== 'calc') {
+        if (!opts.termDates.has(out.date)) flag('date', 'other_day', 'info', 'Not a due date of the loan\'s repayment terms (Edit Loan → Repayment Terms & Frequency)');
+      } else if (opts.instalmentDay && src.date !== 'calc') {
         const [y, m, d] = parts(out.date);
         const want = opts.instalmentDay === 'last' ? U.daysInMonth(y, m) : Math.min(Number(opts.instalmentDay), U.daysInMonth(y, m));
         if (d !== want) flag('date', 'other_day', 'info', `Not on the Monthly Instalment Date (${opts.instalmentDay === 'last' ? 'last day' : LN.ordinal(Number(opts.instalmentDay))})`);
@@ -616,7 +814,15 @@ function kpis(rows, { today, asOf, opening }) {
     as_of: on, scheduled_outstanding: done.length ? done[done.length - 1].closing : open0,
     remaining: paid.filter(x => x.date >= today).length, past: paid.filter(x => x.date < today).length,
     regular_emi: reg.emi, emi_equal: reg.equal,
+    ...legKpis(rows, today),
   };
+}
+/** Next and remaining interest / principal instalments (counted separately: one row may carry both) */
+function legKpis(rows, today) {
+  const leg = k => { const all = rows.filter(x => (x[k] || 0) > 0); const nx = all.find(x => x.date >= today) || null; return [nx, all.filter(x => x.date >= today).length, all.length]; };
+  const [ni, ri, ti] = leg('interest'), [np, rp, tp] = leg('principal');
+  return { next_interest_date: ni ? ni.date : '', next_interest: ni ? ni.interest : null, remaining_interest: ri, interest_instalments: ti,
+    next_principal_date: np ? np.date : '', next_principal: np ? np.principal : null, remaining_principal: rp, principal_instalments: tp };
 }
 
 // ── Reconciliation with the Loan Master (import preview) ──────────────────────────────────────────────────────────
@@ -638,14 +844,28 @@ function reconcile(loan, rows, opts = {}) {
   const sum = k => rows.reduce((a, x) => a + (x[k] || 0), 0);
   money('principal', 'Disbursed Amount / Total Principal', loan.disbursed_paise, have('principal') ? sum('principal') : null);
   const dates = rows.map(x => x.date).filter(Boolean);
-  if (loan.tenure_months) {
+  const T = LT.repaymentOf(loan);
+  if (T && !T.migrated) {
+    const td = LT.termDates(T, loan);
+    const date = (key, label, master, got) => { if (!master) return; out.push({ key, label, master, imported: got || null, diff: null, status: !got ? 'missing' : got === master ? 'matched' : got.slice(0, 7) === master.slice(0, 7) ? 'verify' : 'mismatch', note: got && got !== master ? 'As per the Repayment Terms & Frequency of the Loan Master' : '', kind: 'date' }); };
+    const count = (key, label, master, got) => out.push({ key, label, master, imported: got, diff: got - master, status: got === master ? 'matched' : 'mismatch', note: '', kind: 'count' });
+    const iRows = rows.filter(x => (x.interest || 0) > 0), pRows = rows.filter(x => (x.principal || 0) > 0);
+    if (T.same === 'Yes') { count('tenure', 'Instalments (as per the repayment terms)', td.all.length, rows.length); date('first', 'First EMI Date', td.all[0] && td.all[0].date, dates[0]); }
+    else {
+      count('interest_count', 'Interest instalments', td.interest.length, iRows.length); count('principal_count', 'Principal instalments', td.principal.length, pRows.length);
+      date('first_interest', 'First Interest Date', td.interest[0], iRows[0] && iRows[0].date); date('first_principal', 'First Principal Date', td.principal[0], pRows[0] && pRows[0].date);
+    }
+    const due = new Set(td.all.map(x => x.date));
+    const off = dates.filter(d => !due.has(d)).length;
+    if (off) out.push({ key: 'off_dates', label: 'Dates not due under the repayment terms', master: null, imported: off, diff: null, status: 'verify', note: 'Marked in the table', kind: 'count' });
+  } else if (loan.tenure_months) {
     const gaps = dates.slice(1).map((d, i) => { const [a, b] = [parts(dates[i]), parts(d)]; return (b[0] - a[0]) * 12 + (b[1] - a[1]); }).sort((a, b) => a - b);
     const mpp = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 1;
     const expect = FREQ_BY_GAP[mpp] ? Math.ceil(loan.tenure_months / mpp) : null;
     if (expect === null) out.push({ key: 'tenure', label: 'Tenure / Instalments', master: loan.tenure_months, imported: n, diff: null, status: 'verify', note: 'The instalments are not monthly, quarterly, half-yearly or yearly — check the count', kind: 'count' });
     else out.push({ key: 'tenure', label: 'Tenure / Instalments', master: expect, imported: n, diff: n - expect, status: n === expect ? 'matched' : 'mismatch', note: `${loan.tenure_months} months${mpp > 1 ? `, ${FREQ_BY_GAP[mpp].toLowerCase()}` : ''}`, kind: 'count' });
   }
-  if (loan.start_date && dates.length) {
+  if (loan.start_date && dates.length && !(T && !T.migrated)) {
     const exp = firstDue(loan.start_date, loan.instalment_day, 1);
     out.push({ key: 'first', label: 'First EMI Date', master: exp, imported: dates[0], diff: null, status: exp === dates[0] ? 'matched' : 'verify', note: exp === dates[0] ? '' : 'Expected from the Start Date and the Monthly Instalment Date (the master has no first EMI date) — check against the sanction letter', kind: 'date' });
   }
@@ -671,5 +891,6 @@ const rowsHash = rows => U.sha256(JSON.stringify(rows.map(x => [x.date, x.princi
 module.exports = {
   FREQ, TYPES, BASES, DAY_COUNTS, ROUNDINGS, MORATORIUM, BROKEN, SOURCES, TOL, MAX_ROWS, LABEL, FIELDS, AMOUNTS, FIELD_LABEL,
   shiftMonths, dayRule, firstDue, yearFrac, roundP, annuity, loanGaps, defaults, cleanSettings, generate, totalsOf, inferSettings, regularEmi, revise,
+  dayOf, structureOf, monthsBack, periodInterest, generateSplit, reviseSplit, legKpis, SPLIT_METHODS,
   parseAmount, parseDate, dateOrder, checkRows, storeRows, kpis, reconcile, rowsHash,
 };

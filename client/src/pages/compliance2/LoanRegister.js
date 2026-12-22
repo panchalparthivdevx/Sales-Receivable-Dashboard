@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, errMsg } from './api';
 import { C, Btn, Drawer, Modal, Empty } from './ui';
 import { Icon, Fld, DateBox, LoanStatus, rupee, dmy, dtmText, isIso } from './loanUi';
+import { TermsCell } from './loanTermsUi';
 
 // Loans → Add New Loans → the loan register (the tab's landing view): every loan of the companies the user may see, filters, and per
 // loan: View Loan, Edit Loan, View Client Details, View ESCROW Details, View Contact Details, View Change History; status changes
@@ -10,7 +11,7 @@ import { Icon, Fld, DateBox, LoanStatus, rupee, dmy, dtmText, isIso } from './lo
 const ALL = '';
 const rate = v => (v === null || v === undefined || v === '' ? '—' : `${Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}%`);
 const tenure = l => (l.tenure_value === null || l.tenure_value === undefined ? '—' : `${l.tenure_value} ${l.tenure_unit}`);
-const instal = l => (!l.instalment_day ? '—' : l.instalment_day === 'last' ? 'Last day' : l.instalment_text.replace(' of every month', ''));
+const termsOf = l => l.repayment || {};
 
 /** Actions of one loan, in a small menu that stays on screen (fixed position) */
 function Actions({ loan, canEdit, onAction }) {
@@ -168,7 +169,7 @@ export function LoanView({ id, focus, onClose, onEdit, onHistory, onChanged, toa
                   <Row k="Rate of Interest" v={loan.rate === null ? '—' : `${rate(loan.rate)} p.a.`} /><Row k="Type of Rate" v={loan.rate_type} /><Row k="Method of Calculating Interest" v={loan.interest_method === 'Fixed' ? 'Fixed (flat)' : loan.interest_method} />
                   <Row k="Tenure" v={loan.tenure_text} /><Row k="Start Date" v={loan.start_date ? dmy(loan.start_date) : ''} />
                   <Row k="End Date" v={<>{loan.end_date ? dmy(loan.end_date) : '—'}{loan.tenure_mismatch && <div style={{ fontSize: 11.5, color: '#B54708' }}>⚠ Tenure gives {dmy(loan.suggested_end)}</div>}</>} />
-                  <Row k="Monthly Instalment Date" v={loan.instalment_text} /><Row k="ESCROW Mechanism" v={loan.escrow} />
+                  <Row k="Interest Repayment" v={(loan.repayment_terms && loan.repayment_terms.interest_text) || '—'} /><Row k="Principal Repayment" v={(loan.repayment_terms && loan.repayment_terms.principal_text) || '—'} /><Row k="ESCROW Mechanism" v={loan.escrow} />
                   {loan.closed_on && <Row k={`${loan.status} on`} v={dmy(loan.closed_on)} />}
                 </div>
               </Block>
@@ -234,7 +235,7 @@ export function LoanHistory({ loan, onClose }) {
       {d && d.entries.map((h, i) => (
         <div key={i} style={{ border: `1px solid ${C.border}`, borderRadius: 11, padding: 12, marginBottom: 10 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
-            <b style={{ fontSize: 13 }}>{{ created: 'Created', updated: 'Changed', status: 'Status changed', schedule_saved: 'Repayment schedule saved', schedule_draft: 'Repayment schedule draft', schedule_rate: 'Interest rate revised', schedule_import: 'Repayment schedule file read', fd: 'Fixed deposit', document: 'Document' }[h.action] || h.action}</b>
+            <b style={{ fontSize: 13 }}>{{ created: 'Created', updated: 'Changed', status: 'Status changed', schedule_saved: 'Repayment schedule saved', schedule_draft: 'Repayment schedule draft', schedule_rate: 'Interest rate revised', schedule_import: 'Repayment schedule file read', fd: 'Fixed deposit', fd_withdrawal: 'FD withdrawal', document: 'Document' }[h.action] || h.action}</b>
             <span style={{ fontSize: 12, color: C.muted }}>{dtmText(h.at)} IST · {h.by}</span>
             <LoanStatus status={h.status} />
             {h.note && <span style={{ fontSize: 11.5, color: C.faint }}>{h.note}</span>}
@@ -317,17 +318,17 @@ export default function LoanRegister({ lm, loans, loading, error, onAdd, onEdit,
       </div>
       {error && <div className="ln-err" role="alert">{error} <button type="button" className="ln-link" onClick={onReload}>Try again</button></div>}
       <div className="c2-scroll" style={{ overflowX: 'auto', border: `1px solid ${C.border}`, borderRadius: 11 }}>
-        <table className="ln-table" style={{ minWidth: 1500 }}>
+        <table className="ln-table" style={{ minWidth: 1560 }}>
           <thead>
             <tr>
               <th className="ln-stick-l">Loan ID</th><th>Company Name</th><th>Lender Name</th><th>Category</th><th>Type of Loan</th><th className="num">Sanction Amount</th><th className="num">Disbursed Amount</th>
-              <th className="num">Rate of Interest</th><th>Tenure</th><th>Start Date</th><th>End Date</th><th>Instalment Date</th><th>ESCROW</th><th>Status</th><th className="ln-stick-r">Action</th>
+              <th className="num">Rate of Interest</th><th>Tenure</th><th>Start Date</th><th>End Date</th><th style={{ whiteSpace: 'normal', minWidth: 96 }}>Interest Repayment</th><th style={{ whiteSpace: 'normal', minWidth: 96 }}>Principal Repayment</th><th>ESCROW</th><th>Status</th><th className="ln-stick-r">Action</th>
             </tr>
           </thead>
           <tbody>
-            {loading && !loans && <tr><td colSpan={15} style={{ textAlign: 'center', color: C.muted, padding: 22 }}>Loading loans…</td></tr>}
+            {loading && !loans && <tr><td colSpan={16} style={{ textAlign: 'center', color: C.muted, padding: 22 }}>Loading loans…</td></tr>}
             {loans && rows.length === 0 && (
-              <tr><td colSpan={15} style={{ textAlign: 'center', color: C.muted, padding: 26 }}>
+              <tr><td colSpan={16} style={{ textAlign: 'center', color: C.muted, padding: 26 }}>
                 {loans.length ? 'No loan matches these filters.' : <>No loans registered yet.{lm.can_edit && <> Click <b>+ Add New Loan</b> to register the first one.</>}</>}
               </td></tr>
             )}
@@ -344,7 +345,8 @@ export default function LoanRegister({ lm, loans, loading, error, onAdd, onEdit,
                 <td style={{ whiteSpace: 'nowrap' }}>{tenure(l)}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>{l.start_date ? dmy(l.start_date) : '—'}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>{l.end_date ? dmy(l.end_date) : '—'}{l.tenure_mismatch && <span title={`Tenure gives ${dmy(l.suggested_end)}`} style={{ color: '#B54708', marginLeft: 4 }}>⚠</span>}</td>
-                <td style={{ whiteSpace: 'nowrap' }}>{instal(l)}</td>
+                <td><TermsCell text={termsOf(l).interest_text} review={termsOf(l).review} carried={termsOf(l).migrated} /></td>
+                <td><TermsCell text={termsOf(l).principal_text} review={termsOf(l).review} carried={termsOf(l).migrated} /></td>
                 <td>{l.escrow || '—'}</td>
                 <td><LoanStatus status={l.status} />{l.client_risks > 0 && <div title="Clients whose lock-in / agreement ends before the loan" style={{ fontSize: 10.5, color: '#B54708', marginTop: 3 }}>⚠ {l.client_risks} client{l.client_risks === 1 ? '' : 's'}</div>}</td>
                 <td className="ln-stick-r"><Actions loan={l} canEdit={lm.can_edit} onAction={act} /></td>

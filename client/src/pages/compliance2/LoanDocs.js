@@ -283,7 +283,7 @@ export default function LoanDocs({ loanId, loanNo, toast, onImport, onChanged, c
                   <tr key={x.id}>
                     <td style={{ whiteSpace: 'nowrap' }}>{x.type}</td>
                     <td style={{ maxWidth: 280 }}><button type="button" className="ln-link" style={{ textAlign: 'left' }} onClick={() => setModal({ kind: 'preview', doc: x, v: x.version })}>{x.name}</button>
-                      <div style={{ fontSize: 11, color: C.faint, overflowWrap: 'anywhere' }}>{x.current.original_name} · {kb(x.current.size)}{x.source === 'import' ? ' · from the schedule import' : ''}</div>{x.remarks && <div style={{ fontSize: 11, color: C.muted }}>{x.remarks}</div>}</td>
+                      <div style={{ fontSize: 11, color: C.faint, overflowWrap: 'anywhere' }}>{x.current.original_name} · {kb(x.current.size)}{x.source === 'import' ? ' · from the schedule import' : ''}</div>{x.link && x.link.kind === 'fd_withdrawal' && <div style={{ fontSize: 11, color: '#6656D6' }}>FD withdrawal · FD No. {x.link.fd_no} · {dmy(x.link.date)}</div>}{x.remarks && <div style={{ fontSize: 11, color: C.muted }}>{x.remarks}</div>}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>{x.date ? dmy(x.date) : '—'}</td>
                     <td><button type="button" className="ln-link" onClick={() => setModal({ kind: 'versions', doc: x })} title="All versions">{x.version_label}</button>{x.versions.length > 1 && <div style={{ fontSize: 10.5, color: C.faint }}>{x.versions.length} versions</div>}</td>
                     <td>{x.current.by}</td><td style={{ whiteSpace: 'nowrap' }}>{dtmText(x.current.at)}</td>
