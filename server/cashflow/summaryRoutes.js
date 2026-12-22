@@ -39,11 +39,15 @@ function mount(router, h, src) {
     const qq = { company: co.id, from: q.from, to: q.to, as_of: q.as_of, no_fetch: q.no_fetch };
     const iv = await src.inflowView(req, qq, { fetchBank: false });
     const t = today();
-    // bank balances: the opening of every month begun (Zoho's closing of the day before)
+    // the columns: the combined months before the opening month (22 Dec 2026, "Apr-26 to Oct-26"), then the months
+    const prior = iv.prior;
+    const keys = prior ? [prior.key, ...iv.months] : iv.months;
+    // bank balances: the opening of every month begun (Zoho's closing of the day before); of the block, the opening of its first month
     const bank = {}, bankAsOf = {};
-    for (const m of iv.months) {
-      if (M.monthStart(m) > t) break;
-      const asOf = M.monthEnd(M.addMonths(m, -1));
+    for (const m of keys) {
+      const first = prior && m === prior.key ? prior.from : m;
+      if (M.monthStart(first) > t) break;
+      const asOf = M.monthEnd(M.addMonths(first, -1));
       bankAsOf[m] = asOf;
       try { bank[m] = await need().inflow.bankFor(co.id, asOf, { fetch: q.no_fetch !== '1' }); }
       catch (e) { bank[m] = IN.bankView({ rows: [], asOf, accounts: { rows: [] }, bs: { error: e.message } }); }
@@ -65,9 +69,9 @@ function mount(router, h, src) {
     if (iv.notices.mismatches.length) mismatches.unshift({ row: 'rec_regular', label: 'Client Receivables', tab: 'receivables', count: iv.notices.mismatches.length });
     const doc = await store.read(docKey(co), docDef());
     const branch = String(q.branch || '').slice(0, 200);
-    const v = SU.buildSummary({ months: iv.months, branch, bank, groups: iv.groups, others: iv.others, registers, doc });
+    const v = SU.buildSummary({ months: keys, branch, bank, groups: iv.groups, others: iv.others, registers, doc });
     const bankIssues = Object.entries(bank).filter(([, b]) => b.incomplete).map(([m, b]) => ({ month: m, as_of: b.as_of, attention: [...b.current.attention, ...b.escrow.attention] }));
-    return { ...v, months: iv.months, from: iv.from, to: iv.to, as_of: iv.as_of, today: t, branch, company: { id: co.id, name: co.name }, bank_as_of: bankAsOf,
+    return { ...v, months: iv.months, prior, first_month: prior ? prior.from : iv.from, from: iv.from, to: iv.to, as_of: iv.as_of, today: t, branch, company: { id: co.id, name: co.name }, bank_as_of: bankAsOf,
       notices: { earlier, mismatches, bank: bankIssues, invoices_waiting: iv.notices.pending || 0, bills_waiting: billsWaiting },
       statuses: iv.statuses, coa_ready: !!pre.coaDoc, field_labels: FIELD_LABEL };
   }
@@ -78,7 +82,8 @@ function mount(router, h, src) {
     const co = companyOf(req);
     const body = req.body || {};
     const row = String(body.row || ''), month = String(body.month || ''), field = String(body.field || '');
-    if (!M.isMonth(month)) throw fail(400, 'Choose a month');
+    // a month, or the combined months before the opening month ("2026-04..2026-10", 22 Dec 2026) typed as a whole
+    if (!M.isMonth(month) && !M.isPeriod(month)) throw fail(400, 'Choose a month');
     const typed = SU.typedOf(row);
     if (!typed.length) throw fail(400, 'Unknown row');
     if (!typed.includes(field)) {

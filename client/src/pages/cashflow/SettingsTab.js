@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { S, Field, Tag, dtm } from '../billbooking/ui';
-import { cf, errMsg } from './cfApi';
+import { cf, errMsg, longMonth } from './cfApi';
 import { Section } from './cfUi';
 
 // ─── Settings: which Zoho accounts make each category, which bills are read, refresh status per company ───
@@ -22,7 +22,7 @@ function InflowSettings({ meta, reloadMeta, setErr, setOk }) {
           <select style={S.select} value={start} onChange={e => setStart(e.target.value)}>{opts.map(m => <option key={m} value={m}>{m}</option>)}</select>
         </Field>
         {start !== inf.start_month && <button type="button" style={S.primary} onClick={async () => { setErr(''); setOk(''); try { await cf.inflowConfig({ start_month: start }); setOk('Saved — the next refresh reads the invoices from the new opening month.'); await reloadMeta(); } catch (e) { setErr(errMsg(e)); } }}>Save</button>}
-        <span style={S.small}>The workbook starts with November 2026. Bank balances are taken at the day before the opening month chosen on the page.</span>
+        <span style={S.small}>The workbook starts with November 2026. Bank balances are taken at the day before the opening month chosen on the page. The months of its financial year before it (from April) show first as one block, "Combined Months"{inf.read_from ? ` — invoices are read from ${longMonth(inf.read_from)}` : ''}.</span>
       </div>
       <table style={{ width: '100%', borderCollapse: 'collapse' }}>
         <thead><tr>{['Company', 'Invoices read', 'Waiting to be read', 'Last reading', 'Whole list read', 'Complete as of', 'Notes'].map(h => <th key={h} style={S.th}>{h}</th>)}</tr></thead>
@@ -43,7 +43,7 @@ function InflowSettings({ meta, reloadMeta, setErr, setOk }) {
           })}
         </tbody>
       </table>
-      <div style={{ ...S.small, marginTop: 6 }}>Invoices dated from the opening month are read with their payments and credit notes; an invoice is read again when it changes in Zoho, and once a day while money is still due. Bank balances come from Zoho's balance sheet. {meta.vercel ? 'Online this continues every 15 minutes by itself.' : 'On this PC it continues every 30 minutes by itself.'}</div>
+      <div style={{ ...S.small, marginTop: 6 }}>Invoices dated from April of the opening month's financial year are read with their payments and credit notes; an invoice is read again when it changes in Zoho, and once a day while money is still due. Bank balances come from Zoho's balance sheet. {meta.vercel ? 'Online this continues every 15 minutes by itself.' : 'On this PC it continues every 30 minutes by itself.'}</div>
     </Section>
   );
 }

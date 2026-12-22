@@ -25,7 +25,8 @@ function world() {
   const invoices = [
     zInv({ id: '101', date: '2026-11-05', cust: '1', cname: 'ACME LTD', bid: '11', bname: 'Amd_The First', sub: 100000, tax: 18000, tds: 2000, paid: 70000, lmt: '2026-11-20T10:00:00+0530', cat: 'Managed Space ' }),
     zInv({ id: '102', date: '2026-11-10', cust: '2', cname: 'NEDDLE AND THREAD DESIGNS LLP', bid: '11', bname: 'Amd_The First', sub: 20000, tax: 3600 }),
-    zInv({ id: '103', date: '2026-10-15', cust: '1', cname: 'ACME LTD', bid: '11', bname: 'Amd_The First', sub: 25000, tax: 0 }),
+    // before the financial year of the opening month (22 Dec 2026: invoices are read from April of that year — tests/prior.test.js)
+    zInv({ id: '103', date: '2026-03-15', cust: '1', cname: 'ACME LTD', bid: '11', bname: 'Amd_The First', sub: 25000, tax: 0 }),
     zInv({ id: '104', date: '2026-11-12', cust: '3', cname: 'WIDGETS PVT LTD', bid: '12', bname: 'Pun_Solitaire', sub: 5000, tax: 900, status: 'void' }),
     zInv({ id: '105', date: '2026-11-15', cust: '3', cname: 'WIDGETS PVT LTD', bid: '12', bname: 'Pun_Solitaire', sub: 10000, tax: 1800, paid: 10000, cn: 1800, lmt: '2026-11-26T10:00:00+0530' }),
   ];
@@ -191,7 +192,7 @@ test('API: the Cashflow Summary — bank subtotals at 31 Oct, three groups equal
     assert.equal(summary(v, 'group_other').cells['2026-11'], 0);
     for (const g of v.groups) for (const m of v.months) assert.equal(summary(v, `group_${g.key}`).cells[m], g.totals[m].out);
     assert.equal(rowOf(v, 'WIDGETS PVT LTD').cells['2026-11'].credits, 1800, 'credit note applied');
-    assert.equal(v.notices.earlier.out, 25000, 'October invoice still unpaid: a notice, not in the format');
+    assert.equal(v.notices.earlier.out, 25000, 'March invoice (before the financial year) still unpaid: a notice, not in the format');
     assert.equal(v.summary.total.cells['2026-11'], v.bank.total + 46000 + 23600);
     assert.equal(v.invoices['devx:101'].at.tds, 2000);
     assert.equal(v.invoices['devx:101'].cat, 'Managed Space', 'Invoice Category in the drill-down');

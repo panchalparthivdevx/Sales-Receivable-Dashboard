@@ -86,8 +86,9 @@ function makeView(h, spec) {
     const heads = spec.heads ? CL.accountCategories(coa, Object.fromEntries(Object.values(rootList).flat().map(r => [r, { account_roots: [r] }]))) : null;
     // AMC: a bill tagged so in Zoho brings in its lines booked outside every tab (the user's choice, 21 Dec 2026)
     const claim = spec.claim ? { kind: spec.register, test: b => CL.claimOf(b.vc, req.cfg.categories) === spec.register, taken: CL.takenAccounts(coa, req.cfg.categories, CAM_ROOTS) } : null;
-    const v = R.buildRent({ bills, accKind, doc, months: rg.months, from: rg.from, asOf, today: t, company: co, register: spec.register, heads, claim });
-    return { co, doc, view: { ...v, branches: branchesOf(bills), months: rg.months, from: rg.from, to: rg.to, as_of: asOf === IN.FAR ? '' : asOf, today: t, coa_ready: !!coaDoc, statuses: { [co.id]: status },
+    // prior: the months of the year before the opening month, as one combined block before it (22 Dec 2026)
+    const v = R.buildRent({ bills, accKind, doc, months: rg.months, from: rg.from, asOf, today: t, company: co, register: spec.register, heads, claim, prior: rg.prior });
+    return { co, doc, view: { ...v, branches: branchesOf(bills), months: rg.months, from: rg.from, to: rg.to, first_month: v.prior ? v.prior.from : rg.from, as_of: asOf === IN.FAR ? '' : asOf, today: t, coa_ready: !!coaDoc, statuses: { [co.id]: status },
       roots: rootList, fields: K.LABEL } };
   };
 }

@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { S, Tag, dtm } from '../../billbooking/ui';
-import { inr, inr2, dmy, monthLabel, longMonth } from '../cfApi';
+import { cf, errMsg, inr, inr2, dmy, monthLabel, longMonth, columnsOf } from '../cfApi';
 import { C, Modal } from '../cfUi';
 
 // Shared pieces of the Inflow tabs (Cashflow Summary, Bank Balances, Client Receivables, Other Inflows)
@@ -20,6 +20,8 @@ export const diffOf = (budget, basic) => {
 /** How a month's Monthly Billing was found: set for the month, or worked out from the contract (pro-rata days, escalations) */
 export function budgetHow(b) {
   if (!b) return [];
+  // the combined months (22 Dec 2026): each month's own Monthly Billing, added up
+  if (b.src === 'period') return ['The months added up:', ...(b.months || []).map(x => `${monthLabel(x.month)}: ${inr2(x.amount)}${x.src === 'month' ? ' (set for the month)' : ''}`), `Total ${inr2(b.amount)}`];
   if (b.src === 'month') return ['Set for this month.'];
   if (b.src === 'items') return [`All ${b.n} item lines added up.`];
   const lines = ['Worked out from the item line\'s terms:'];
@@ -39,9 +41,25 @@ function DiffNote({ note }) {
 export const stick = (left, extra = {}) => ({ position: 'sticky', left, zIndex: 2, background: '#FFFFFF', ...extra });
 export const stickHead = (left, extra = {}) => ({ position: 'sticky', left, top: 0, zIndex: 4, background: '#F9F9F9', ...extra });
 
-/** Invoices behind a figure, with their seven columns, payments and credit notes */
+/**
+ * Invoices behind a figure, with their seven columns, payments and credit notes. Invoices of the combined months are not in the view
+ * (22 Dec 2026 — several thousand would make it too large): they are asked for from the server when the table opens.
+ */
 export function InvoiceTable({ keys, view, showClient = true }) {
-  const list = keys.map(k => view.invoices[k]).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date) || a.no.localeCompare(b.no));
+  const missing = keys.filter(k => !view.invoices[k]);
+  const want = missing.join('|');
+  const [more, setMore] = useState({ want: '', invoices: {}, error: '' });
+  useEffect(() => {
+    if (!want) return undefined;
+    let live = true;
+    cf.inflowInvoices({ keys: want.split('|'), as_of: view.as_of || undefined })
+      .then(r => { if (live) setMore({ want, invoices: r.invoices || {}, error: '' }); })
+      .catch(e => { if (live) setMore({ want, invoices: {}, error: errMsg(e) }); });
+    return () => { live = false; };
+  }, [want, view.as_of]);
+  if (want && more.want !== want) return <div style={S.center}>Loading {missing.length} invoice{missing.length === 1 ? '' : 's'}…</div>;
+  if (want && more.error) return <div style={S.error}>{more.error}</div>;
+  const list = keys.map(k => view.invoices[k] || more.invoices[k]).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date) || a.no.localeCompare(b.no));
   if (!list.length) return <div style={S.center}>No invoices.</div>;
   const tot = f => list.reduce((s, x) => s + (Number(f(x)) || 0), 0);
   const H = [...(showClient ? ['Client', 'Branch'] : []), 'Invoice Category', 'Invoice', 'Invoice date', 'Basic Amount', 'Invoice Amt.', 'TDS', 'Receivable Amount', 'Payments received (date · amount)', 'Credit notes / write-off', 'Outstanding Amount'];
@@ -135,7 +153,7 @@ export function InflowDrill({ drill, view, onClose, onTab }) {
   } else if (kind === 'group') {
     const g = view.groups.find(x => x.key === drill.group);
     title = `${g.summary_label} — Outstanding Amount`;
-    const keys = month ? g.totals[month].invoices : view.months.flatMap(m => g.totals[m].invoices);
+    const keys = month ? g.totals[month].invoices : columnsOf(view).flatMap(m => (g.totals[m] || {}).invoices || []);
     body = (<>
       <div style={{ ...S.small, marginBottom: 6 }}>Invoices dated in {month ? longMonth(month) : 'the months shown'} of every client in this group. An invoice stays in its own month until paid, so it is counted once.</div>
       <InvoiceTable keys={keys} view={view} />
@@ -208,10 +226,11 @@ export function InflowDrill({ drill, view, onClose, onTab }) {
       </table>
     );
   } else if (kind === 'earlier') {
-    title = `Invoices dated before ${monthLabel(view.from)} still outstanding`;
+    const firstM = view.first_month || view.from;
+    title = `Invoices dated before ${monthLabel(firstM)} still outstanding`;
     const rows = view.notices.earlier.rows;
     body = (<>
-      <div style={{ ...S.small, marginBottom: 6 }}>Not part of the workbook's format (it starts with {longMonth(view.from)}), so not in Total Inflow. Invoices before {monthLabel(view.window_start)} show Zoho's balance today.</div>
+      <div style={{ ...S.small, marginBottom: 6 }}>Not part of the workbook's format (it starts with {longMonth(firstM)}), so not in Total Inflow. Invoices before {monthLabel(view.window_start)} show Zoho's balance today.</div>
       <table style={{ width: '100%', borderCollapse: 'collapse' }}>
         <thead><tr>{['Client', 'Branch', 'Invoice', 'Date', 'Outstanding'].map(h => <th key={h} style={{ ...S.th, ...(h === 'Outstanding' ? C.num : {}) }}>{h}</th>)}</tr></thead>
         <tbody>

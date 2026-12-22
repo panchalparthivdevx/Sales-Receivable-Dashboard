@@ -152,7 +152,7 @@ router.get('/meta', gate(), wrap(async (req, res) => {
   for (const c of cfg.companies) { statuses[c.id] = await statusOf(c.id); istatuses[c.id] = await store.read(`istatus_${c.id}`, {}); }
   const icfg = await need().inflow.inflowCfg();
   res.json({
-    inflow: { start_month: icfg.start_month, status: istatuses, groups: IC.GROUPS, months_ahead: icfg.months_ahead, max_months: icfg.max_months },
+    inflow: { start_month: icfg.start_month, read_from: IC.readFrom(icfg.start_month), status: istatuses, groups: IC.GROUPS, months_ahead: icfg.months_ahead, max_months: icfg.max_months },
     rights: { plan: r.plan, payments: r.payments, config: r.config, admin: r.admin },
     me: { id: r.user.id, name: r.user.name || r.user.username },
     companies: cfg.companies.map(c => ({ id: c.id, name: c.name, org_id: c.org_id })),

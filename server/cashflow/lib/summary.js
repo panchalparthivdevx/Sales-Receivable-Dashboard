@@ -14,9 +14,15 @@
  * (C) = 0, and both balance columns show that bank balance; a month not begun yet has no bank figure.
  * Rows without a tab yet carry the Budget only (the user's choice). Added rows: Other Inflows lines (their amount = (B), (C) typed)
  * and outflow lines added here ((A), (B), (C) typed). Bills and invoices sit in the month of their date, as on every tab.
+ *
+ * The combined months (22 Dec 2026, the user: "April 26 to Oct 26 (Combined Months)" before Nov-26): a block keyed "2026-04..2026-10"
+ * is a column like a month. (B) and (C) are the tabs' block cells; the bank balance is the opening of its first month; (A) and the other
+ * typed columns are typed for the block as a whole — and an amount typed for a month or a block inside it counts too (the opening month
+ * moved later: Nov-26's Budget is then part of "Apr-26 to Nov-26").
  */
 
 const { r2 } = require('./inflow');
+const M = require('./months');
 
 const sum = (a, f) => a.reduce((s, x) => s + (Number(f(x)) || 0), 0);
 const MEASURES = ['a', 'b', 'c', 'ab', 'bc'];
@@ -90,6 +96,29 @@ function buildSummary({ months, branch = '', bank = {}, groups = [], others = []
   const all = !branch;
   const typedCell = (rowKey, m) => (((doc.cells || {})[rowKey] || {})[m]) || {};
   const amountOf = e => (e && e.amount !== undefined && e.amount !== null ? e.amount : null);
+  /** A typed column of a month (its own entry); of a block: its own entry plus those of the months / blocks inside it → { amount, within } */
+  const typedAmount = (rowKey, key, f) => {
+    const p = M.periodOf(key);
+    if (!p) return { amount: amountOf(typedCell(rowKey, key)[f]), within: [] };
+    let amount = null;
+    const within = [];
+    for (const [k, c] of Object.entries((doc.cells || {})[rowKey] || {})) {
+      const q = M.isMonth(k) ? { from: k, to: k } : M.periodOf(k);
+      if (!q || q.from < p.from || q.to > p.to) continue;
+      const a = amountOf((c || {})[f]);
+      if (a === null) continue;
+      amount = r2((amount || 0) + a);
+      if (k !== key) within.push({ key: k, amount: a });
+    }
+    within.sort((x, y) => x.key.localeCompare(y.key));
+    return { amount, within };
+  };
+  /** An Other Inflows line's amount for a month or a block (its months added up) */
+  const otherAmount = (amounts, key) => {
+    const p = M.periodOf(key);
+    const list = (p ? p.months : [key]).map(m => amounts && amounts[m]).filter(a => a !== undefined && a !== null && Number(a));
+    return list.length ? r2(list.reduce((t, a) => t + Number(a), 0)) : null;
+  };
   const inBranch = b => all || b === branch;
 
   // the sums behind (B) and (C) for a month: receivables and registers
@@ -108,7 +137,12 @@ function buildSummary({ months, branch = '', bank = {}, groups = [], others = []
       const typed = typedOf(def.key);
       cell.set = {};
       if (all) for (const f of typed) if (t[f]) cell.set[f] = t[f];      // the typed amounts belong to the whole company
-      if (all) cell.a = amountOf(t.a);
+      const typedOfCell = f => {
+        const x = typedAmount(def.key, m, f);
+        if (x.within.length) (cell.within = cell.within || {})[f] = x.within;
+        return x.amount;
+      };
+      if (all) cell.a = typedOfCell('a');
       if (def.src === 'bank') {
         const x = all ? bank[m] : null;
         const g = x && x[def.bank];
@@ -125,10 +159,11 @@ function buildSummary({ months, branch = '', bank = {}, groups = [], others = []
         const s = sumCells(lines, m, c => c.rec - c.credits);
         if (s) Object.assign(cell, s);
       } else if (def.src === 'other') {
-        if (all && extra.amounts && extra.amounts[m]) { cell.b = r2(extra.amounts[m]); cell.n = 1; }
-        if (all) cell.c = amountOf(t.c);
+        const amt = all ? otherAmount(extra.amounts, m) : null;
+        if (amt !== null) { cell.b = amt; cell.n = 1; }
+        if (all) cell.c = typedOfCell('c');
       } else if (def.src === 'custom') {
-        if (all) { cell.b = amountOf(t.b); cell.c = amountOf(t.c); }
+        if (all) { cell.b = typedOfCell('b'); cell.c = typedOfCell('c'); }
       }
       if (def.src === 'bank') { cell.ab = cell.b; cell.bc = cell.b; }       // the format: both balances = the bank balance
       else {

@@ -10,6 +10,8 @@
  *   payments        GET /invoices/{id}/payments — each payment's date, cash applied and TDS withheld (only when the invoice has any)
  *   credit notes    GET /invoices/{id}/creditsapplied — date and amount (only when the invoice has credits applied)
  *   older unpaid    GET /invoices?filter_by=Status.Unpaid — invoices dated before the window still unpaid (a notice, not in the format)
+ *   window          from April of the opening month's financial year (IC.readFrom, 22 Dec 2026 — the months before the opening month
+ *                   show as one combined block); it was the opening month itself before
  *   bank            GET /bankaccounts (daily) and GET /reports/balancesheet?to_date=<as-of>&show_rows=all (all accounts, zero ones
  *                   included, in one call) — kept for a few hours per date
  *
@@ -174,7 +176,9 @@ function create({ zr, cfgNow, log = console }) {
     if (!(await lease(company, by))) return { ...(await store.read(`istatus_${company}`, {})), busy: true };
     const icfg = await inflowCfg();
     const paceMs = paceOf(cfg);
-    const win = M.monthStart(icfg.start_month);
+    // invoices from April of the opening month's financial year: the months before the opening month show as one combined block
+    // (22 Dec 2026); the bank balance stays at the day before the opening month
+    const win = M.monthStart(IC.readFrom(icfg.start_month));
     const errors = [];
     let fetched = 0, queued = 0, listedCount = 0, full = false, idx = null;
     const room = calls => Date.now() < until - calls * paceMs - 1500;

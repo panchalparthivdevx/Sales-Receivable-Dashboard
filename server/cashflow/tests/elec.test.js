@@ -128,7 +128,12 @@ test('API: the view, the monthly amount (first entry, change from a date, a mont
   const { call, close } = await app();
   try {
     let v = await elecView(call);
-    assert.deepEqual(v.tables.map(t => `${t.label}:${t.rows.length}`), ['Electricity Charges:3']);
+    // the September-only line shows too: its bill is in the combined months Apr-26 to Oct-26 before Nov-26 (22 Dec 2026)
+    assert.deepEqual(v.tables.map(t => `${t.label}:${t.rows.length}`), ['Electricity Charges:4']);
+    assert.equal(v.prior.key, '2026-04..2026-10');
+    const sep = lineOf(v, 'Torrent Power C-03');
+    assert.deepEqual([sep.cells['2026-04..2026-10'].basic, sep.cells['2026-04..2026-10'].out, sep.cells['2026-09']], [7000, 8260, undefined], 'in the block, not as a month of its own');
+    assert.equal(v.notices.earlier.electricity.count, 0, 'no longer "before the months shown"');
     assert.deepEqual(v.roots, { electricity: ['Electricity Expense'] });
     const g = lineOf(v, 'GIFT Power Company Limited-Electricity', 'Amd_Gift City_Gandhinagar');
     const u = `/elec/rows/${g.id}`;

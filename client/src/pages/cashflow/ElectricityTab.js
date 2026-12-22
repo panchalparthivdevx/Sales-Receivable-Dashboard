@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Upload, Download, Search, Undo2 } from 'lucide-react';
 import { S, Field, Tag, dtm } from '../billbooking/ui';
-import { REG_API, errMsg, inr, inr2, dmy, monthLabel, longMonth } from './cfApi';
+import { REG_API, errMsg, inr, inr2, dmy, monthLabel, longMonth, columnsOf, columnLabel, isPeriod } from './cfApi';
 import { C, Modal, Drawer } from './cfUi';
 import { stick, stickHead, budgetHow, diffOf } from './inflow/inflowUi';
 import { InlineAmount } from './inflow/ReceivablesTab';
@@ -17,6 +17,9 @@ import { TermEditor, fmtTerm, timelineText } from './inflow/ContractEdit';
 // Category" in front): prop register = 'electricity' | 'recurring' | 'amc' (REGS below). Those two show the Vendor Category (from
 // Zoho) as the first column and the expense heads under the vendor's name instead of meters; an AMC line brought in by the bill's
 // "AMC (Annual Main. Contract)" tag in Zoho is marked.
+//
+// 22 Dec 2026: the months of the year before the opening month come first as one block, "Apr-26 to Oct-26 (Combined Months)", with
+// the same columns (each the months added up; its (A) is not typed there).
 
 const AMOUNT = 'Monthly Billing/ Contract Amount/ Budgeted Amount';
 const SUB = [['budget', `${AMOUNT} (A)`], ['diff', 'Difference Amount (C) = (A) − (B)'], ['basic', 'Basic Amount (B)'], ['gst', 'GST'], ['inv', 'Bill Amount'],
@@ -106,11 +109,11 @@ export default function ElectricityTab({ register = 'electricity', view, meta, r
         {rights.plan && <button type="button" style={S.btn} onClick={() => setImporting(true)}><Upload size={12} /> Import from Excel</button>}
       </div>
       {!view.coa_ready && <div style={S.notice}>Zoho has not been read yet for these bills (the chart of accounts is missing) — they fill in once the reading runs.</div>}
-      {early && early.count > 0 && <div style={S.notice}>{reg.label} bills dated before {monthLabel(view.from)} still unpaid: {early.count} bill(s) {inr(early.out)} — not in the months shown <button type="button" style={C.link} onClick={() => setDrill({ title: `${reg.label} bills before ${monthLabel(view.from)} still unpaid`, keys: n.earlier.rows.map(r => r.key) })}>show them</button></div>}
+      {early && early.count > 0 && <div style={S.notice}>{reg.label} bills dated before {monthLabel(view.first_month || view.from)} still unpaid: {early.count} bill(s) {inr(early.out)} — not in the months shown <button type="button" style={C.link} onClick={() => setDrill({ title: `${reg.label} bills before ${monthLabel(view.first_month || view.from)} still unpaid`, keys: n.earlier.rows.map(r => r.key) })}>show them</button></div>}
       {n.mismatches?.length > 0 && <div style={S.notice}>{n.mismatches.length} bill(s) differ from Zoho's balance: {n.mismatches.slice(0, 4).map(x => `${x.no} (${x.owner}: ours ${inr2(x.ours)}, Zoho ${inr2(x.zoho)})`).join('; ')}{n.mismatches.length > 4 ? ' …' : ''}</div>}
       {err && <div style={S.error}>{err} <button type="button" style={{ float: 'right', background: 'none', border: 'none', cursor: 'pointer', color: 'inherit' }} onClick={() => setErr('')}>✕</button></div>}
 
-      <Table reg={reg} api={api} t={t} rows={t.rows.filter(match)} filtering={filtering} months={view.months} view={view} canEdit={rights.plan} company={company}
+      <Table reg={reg} api={api} t={t} rows={t.rows.filter(match)} filtering={filtering} months={columnsOf(view)} view={view} canEdit={rights.plan} company={company}
         onVendor={setVendor} onBranch={setMoving} onDrill={setDrill} onEdit={edit} onSaved={saved} onError={setErr} />
 
       {vendor && <VendorDrawer reg={reg} api={api} vid={vendor} view={view} canEdit={rights.plan} company={company} onClose={() => setVendor(null)} onEdit={edit} onBranch={setMoving} onChanged={saved} onDrill={setDrill} onError={setErr} />}
@@ -136,8 +139,9 @@ function AmountCell({ v, canEdit, onEdit }) {
     onClick={() => onEdit(v)}>{body}</button>;
 }
 
-/** A month's (A): its own amount, else the line's monthly amount */
-function BudgetCell({ api, v, m, canEdit, company, onSaved, onError }) {
+/** A month's (A): its own amount, else the line's monthly amount; the combined months: their months added up, not typed there */
+function BudgetCell({ api, v, m, canEdit: canEditMonth, company, onSaved, onError }) {
+  const canEdit = canEditMonth && !isPeriod(m);
   const b = v.budget[m];
   const how = [...budgetHow(b), ...(b && b.src === 'default' && canEdit ? ['Type to set this month\'s own amount.'] : [])].join('\n');
   const display = b ? <span style={b.src === 'default' ? { color: '#5D6C7B' } : { fontWeight: 600 }} title={how}>{inr(b.amount)}</span> : null;
@@ -233,7 +237,7 @@ function Table({ reg, api, t, rows, filtering, months, view, canEdit, company, o
                 <th rowSpan={2} style={{ ...th, ...stickHead(X0), minWidth: W_BRANCH, maxWidth: W_BRANCH }}>Branch Name</th>
                 <th rowSpan={2} style={{ ...th, ...stickHead(X0 + W_BRANCH, { borderRight: '2px solid #DFE7E3' }), minWidth: W_VENDOR, maxWidth: W_VENDOR }}>Vendor Name</th>
                 <th rowSpan={2} style={{ ...th, ...C.num, whiteSpace: 'normal', minWidth: W_AMOUNT, maxWidth: W_AMOUNT, background: '#F3F7F5', fontSize: '0.62rem' }}>{AMOUNT}</th>
-                {months.map(m => <th key={m} colSpan={SUB.length} style={{ ...th, textAlign: 'left', paddingLeft: 12, borderLeft: '2px solid #DFE7E3', background: '#EEF5F1', color: '#1C4942', fontSize: '0.74rem' }}>{monthLabel(m)}</th>)}
+                {months.map(m => <th key={m} colSpan={SUB.length} data-col={m} style={{ ...th, textAlign: 'left', paddingLeft: 12, borderLeft: '2px solid #DFE7E3', background: '#EEF5F1', color: '#1C4942', fontSize: '0.74rem' }}>{columnLabel(m)}</th>)}
               </tr>
               <tr>
                 {months.flatMap(m => SUB.map(([k, l], i) => <th key={`${m}-${k}`} style={{ ...th, top: H1, minWidth: k === 'budget' || k === 'diff' ? W_BUDGET : W_SUB, maxWidth: k === 'budget' || k === 'diff' ? W_BUDGET + 20 : W_SUB + 10, ...(k !== 'dates' ? C.num : {}), whiteSpace: 'normal', ...first(i), ...(k === 'budget' || k === 'diff' ? { background: '#F3F7F5' } : {}), fontSize: '0.62rem' }}>{l}</th>))}
@@ -332,7 +336,7 @@ function VendorDrawer({ reg, api, vid, view, canEdit, company, onClose, onEdit, 
             <tr style={C.groupRow}><td style={{ ...S.td, fontWeight: 700 }} colSpan={4}>Total</td><td style={{ ...S.td, ...C.num, fontWeight: 700 }}>{inr(total)}</td></tr>
           </tbody>
         </table>
-        <div style={{ ...S.small, marginTop: 6 }}>Outstanding on every bill of the line that was read (also those dated before {monthLabel(view.from)}).</div>
+        <div style={{ ...S.small, marginTop: 6 }}>Outstanding on every bill of the line that was read (also those dated before {monthLabel(view.first_month || view.from)}).</div>
       </div></div>
       {rows.map(v => {
         const up = v.contract.upcoming && Object.prototype.hasOwnProperty.call(v.contract.upcoming.fields, 'monthly_amount') ? v.contract.upcoming : null;

@@ -22,12 +22,18 @@ const XLSX = require('xlsx');
 const K = require('./contracts');
 const IMP = require('./inflowImport');
 const R = require('./rent');
+const M = require('./months');
 
 const HEAD = ['Branch Name', 'Office No.', 'Owner', 'Monthly Amount / Contract Amount / Budgeted Amount', 'Agreement Start Date', 'Agreement End Date', 'Lock-in End Date',
   'Escalation Date', 'Escalation %', 'Security Deposit', 'Effective From (blank = from the beginning)', 'Last billed (from Zoho)', 'Row ID (do not change)'];
 const WIDTH = [30, 16, 44, 20, 14, 14, 14, 14, 11, 16, 18, 28, 22];
 const C_AMOUNT = [3, 9], C_DATE = [4, 5, 6, 7, 10], C_PCT = 8;
 const DATE_FIELDS = ['agreement_start', 'agreement_end', 'lockin_end', 'escalation_date'];
+/** The latest month with bills of a line; the combined months before the opening month (22 Dec 2026) only when it has no other */
+function lastKey(cells) {
+  const keys = Object.keys(cells || {});
+  return keys.filter(M.isMonth).sort().pop() || keys.find(M.isPeriod) || '';
+}
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const EPOCH = Date.UTC(1899, 11, 30);
 const serial = iso => (Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10))) - EPOCH) / 86400e3;
@@ -51,10 +57,10 @@ function listWorkbook({ view, company, today }) {
     for (const v of t.rows) {
       const n = v.contract.now;
       const since = v.contract.versions.filter(x => x.from && x.from <= today).map(x => x.from).sort().pop() || '';
-      const last = Object.keys(v.cells).sort().pop();
+      const last = lastKey(v.cells);
       push([v.branch, v.office, v.owner, blank(n.monthly_amount) ? '' : Number(n.monthly_amount), ...DATE_FIELDS.map(f => (blank(n[f]) ? '' : n[f])),
         blank(n.escalation_pct) ? '' : Number(n.escalation_pct), blank(n.security_deposit) ? '' : Number(n.security_deposit), since,
-        last ? `${MON[Number(last.slice(5)) - 1]}-${last.slice(2, 4)}: ${inr(v.cells[last].basic)}` : '', v.id], 'data');
+        last ? `${M.label(last)}: ${inr(v.cells[last].basic)}` : '', v.id], 'data');
     }
     push([]);
   }
@@ -89,10 +95,10 @@ function elecWorkbook({ view, company, today }) {
     for (const v of t.rows) {
       const n = v.contract.now;
       const since = v.contract.versions.filter(x => x.from && x.from <= today).map(x => x.from).sort().pop() || '';
-      const last = Object.keys(v.cells).sort().pop();
+      const last = lastKey(v.cells);
       data.push(aoa.length);
       aoa.push([v.branch, v.owner, (v.meters || []).join(', '), blank(n.monthly_amount) ? '' : Number(n.monthly_amount), since,
-        last ? `${MON[Number(last.slice(5)) - 1]}-${last.slice(2, 4)}: ${inr(v.cells[last].basic)}` : '', v.id]);
+        last ? `${M.label(last)}: ${inr(v.cells[last].basic)}` : '', v.id]);
     }
   }
   const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -126,10 +132,10 @@ function vendorWorkbook({ view, company, today }) {
     for (const v of t.rows) {
       const n = v.contract.now;
       const since = v.contract.versions.filter(x => x.from && x.from <= today).map(x => x.from).sort().pop() || '';
-      const last = Object.keys(v.cells).sort().pop();
+      const last = lastKey(v.cells);
       data.push(aoa.length);
       aoa.push([v.category || '', v.branch, v.owner, (v.heads || []).join(', '), blank(n.monthly_amount) ? '' : Number(n.monthly_amount), since,
-        last ? `${MON[Number(last.slice(5)) - 1]}-${last.slice(2, 4)}: ${inr(v.cells[last].basic)}` : '', v.id]);
+        last ? `${M.label(last)}: ${inr(v.cells[last].basic)}` : '', v.id]);
     }
   }
   const ws = XLSX.utils.aoa_to_sheet(aoa);

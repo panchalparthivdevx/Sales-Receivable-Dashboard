@@ -42,6 +42,8 @@ export const cf = {
   summaryDelRow: (id, company)         => axios.delete(`${B}/summary/rows/${encodeURIComponent(id)}`, { params: { company } }).then(d),
   // Inflow: Bank Balances, Client Receivables, Other Inflows (server/cashflow/inflowRoutes.js)
   inflowView:    (params)              => axios.get(`${B}/inflow/view`, { params }).then(d),
+  // the invoices behind a figure of the combined months (not in the view, to keep it small) — { keys: ['devx:<id>'], as_of } → { invoices }
+  inflowInvoices: (body)               => axios.post(`${B}/inflow/invoices`, body).then(d),
   customers:     (company, q)          => axios.get(`${B}/inflow/customers`, { params: { company, q } }).then(d),
   branches:      (company, cust)       => axios.get(`${B}/inflow/branches`, { params: { company, cust } }).then(d),
   bankAccounts:  (company)             => axios.get(`${B}/inflow/bank-accounts`, { params: { company } }).then(d),
@@ -106,8 +108,20 @@ export const inr = n => {
 };
 /** ₹ with paise (details) */
 export const inr2 = n => (n == null || n === '' ? '—' : `${Number(n) < 0 ? '−' : ''}₹${Math.abs(Number(n)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
-export const monthLabel = m => (m ? `${MON[Number(m.slice(5)) - 1]}-${m.slice(2, 4)}` : '—');
-export const longMonth = m => (m ? `${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][Number(m.slice(5)) - 1]} ${m.slice(0, 4)}` : '');
+// The combined months before the opening month (22 Dec 2026): a block keyed "2026-04..2026-10" stands where a month would
+const PERIOD_RE = /^(\d{4}-\d{2})\.\.(\d{4}-\d{2})$/;
+/** "2026-04..2026-10" → { from, to }; a month (or anything else) → null */
+export const periodOf = k => { const p = PERIOD_RE.exec(String(k || '')); return p ? { from: p[1], to: p[2] } : null; };
+export const isPeriod = k => !!periodOf(k);
+const LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/** "2026-11" → "Nov-26"; a block → "Apr-26 to Oct-26" */
+export const monthLabel = m => { const p = periodOf(m); if (p) return `${monthLabel(p.from)} to ${monthLabel(p.to)}`; return m ? `${MON[Number(m.slice(5)) - 1]}-${m.slice(2, 4)}` : '—'; };
+/** "2026-11" → "November 2026"; a block → "April 2026 to October 2026" */
+export const longMonth = m => { const p = periodOf(m); if (p) return `${longMonth(p.from)} to ${longMonth(p.to)}`; return m ? `${LONG[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}` : ''; };
+/** The columns of a tab: the combined months first (view.prior, when the opening month is not April), then the months */
+export const columnsOf = view => (view.prior ? [view.prior.key, ...view.months] : view.months);
+/** The heading of a column: a month as "Nov-26", the block as "Apr-26 to Oct-26 (Combined Months)" */
+export const columnLabel = k => (isPeriod(k) ? `${monthLabel(k)} (Combined Months)` : monthLabel(k));
 export const dmy = s => (s ? `${s.slice(8, 10)}-${MON[Number(s.slice(5, 7)) - 1]}-${s.slice(2, 4)}` : '—');
 export const fyMonths = fy => { const y = Number(fy.slice(0, 4)); return Array.from({ length: 12 }, (_, i) => { const t = y * 12 + 3 + i; return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}`; }); };
 export const fyOfMonth = m => { const y = Number(m.slice(0, 4)), mo = Number(m.slice(5)); const s = mo >= 4 ? y : y - 1; return `${s}-${String((s + 1) % 100).padStart(2, '0')}`; };

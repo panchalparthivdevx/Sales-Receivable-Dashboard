@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Upload, Download, Search, Trash2 } from 'lucide-react';
 import { S, Tag, Field, dtm } from '../../billbooking/ui';
-import { cf, errMsg, inr, inr2, dmy, monthLabel, longMonth } from '../cfApi';
+import { cf, errMsg, inr, inr2, dmy, monthLabel, longMonth, columnsOf, columnLabel, isPeriod } from '../cfApi';
 import { C, Modal } from '../cfUi';
 import { InflowDrill, asOfText, stick, stickHead, budgetHow, diffOf } from './inflowUi';
 import { ClientDrawer, AddClientModal, ImportDialog } from './ClientForms';
@@ -48,8 +48,12 @@ export function InlineAmount({ label, current, display, placeholder = '', canEdi
     onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { cancelled.current = true; setEdit(false); } }} />;
 }
 
-/** A month's Monthly Billing of an item line (k; null = the client has no line yet — typing starts one); empty = worked out from the line */
-function BudgetCell({ c, k, m, canEdit, onSaved, onError }) {
+/**
+ * A month's Monthly Billing of an item line (k; null = the client has no line yet — typing starts one); empty = worked out from the line.
+ * The combined months (22 Dec 2026) show their months' amounts added up — not typed there (hover lists the months).
+ */
+function BudgetCell({ c, k, m, canEdit: canEditMonth, onSaved, onError }) {
+  const canEdit = canEditMonth && !isPeriod(m);
   const b = k ? k.budget[m] : null;
   const many = c.contracts.length > 1;
   const how = [...budgetHow(b), ...(b && b.src === 'default' && canEdit ? ['Type to set this month\'s own amount.'] : [])].join('\n');
@@ -109,7 +113,7 @@ export default function ReceivablesTab({ view, meta, rights, filters, onChanged,
   const [editing, setEditing] = useState(null);   // { client, contract, field }
   const [noting, setNoting] = useState(null);     // the Difference whose comment is open: { c, k, m, budget, basic, basicName, drill }
   const [err, setErr] = useState('');
-  const M = view.months;
+  const M = columnsOf(view);       // the combined months before the opening month first (22 Dec 2026), then the months
   const allClients = useMemo(() => view.groups.flatMap(g => g.clients), [view]);
   const branches = useMemo(() => [...new Set(allClients.map(c => c.branch).filter(Boolean))].sort(), [allClients]);
   const filtering = !!(q.trim() || branch);
@@ -140,7 +144,7 @@ export default function ReceivablesTab({ view, meta, rights, filters, onChanged,
           </span></label>
         <label><span style={S.label}>Branch</span>
           <select style={S.select} value={branch} onChange={e => setBranch(e.target.value)}><option value="">All branches</option>{branches.map(b => <option key={b} value={b}>{b}</option>)}</select></label>
-        <span style={{ ...S.small, flex: 1, minWidth: 220 }}>Receivables {asOfText(view)}. Each client has an item line per Zoho item it is billed for: Monthly Billing, Item Name, agreement dates, escalation and deposit, kept here by hand{rights.plan ? ' — click a value to change it (from a date you choose, or as a correction), or download the client list, fill it in and import it' : ''}. Each month's Monthly Billing is worked out from them (pro-rata by days, rising by Escalation % from the Escalation Date and every 12 months after) unless a month has its own amount; next to it, the Difference: Monthly Billing less Basic Amount (on an item's own row, less that item's invoice lines){rights.plan ? ' — click a Difference to add a comment explaining it; the comment shows below the amount for everyone' : ' — a comment explaining it shows below the amount (click to read it)'}. The other monthly columns come from Zoho. Click a client for its details, a month figure for its invoices.</span>
+        <span style={{ ...S.small, flex: 1, minWidth: 220 }}>Receivables {asOfText(view)}. Each client has an item line per Zoho item it is billed for: Monthly Billing, Item Name, agreement dates, escalation and deposit, kept here by hand{rights.plan ? ' — click a value to change it (from a date you choose, or as a correction), or download the client list, fill it in and import it' : ''}. Each month's Monthly Billing is worked out from them (pro-rata by days, rising by Escalation % from the Escalation Date and every 12 months after) unless a month has its own amount{view.prior ? `; the first block, ${monthLabel(view.prior.key)} (Combined Months), adds those months up — every column is the months' figures together` : ''}; next to it, the Difference: Monthly Billing less Basic Amount (on an item's own row, less that item's invoice lines){rights.plan ? ' — click a Difference to add a comment explaining it; the comment shows below the amount for everyone' : ' — a comment explaining it shows below the amount (click to read it)'}. The other monthly columns come from Zoho. Click a client for its details, a month figure for its invoices.</span>
         <button type="button" style={S.btn} disabled={downloading} onClick={downloadList} title="Every client and item as an Excel sheet with the hand-kept columns — fill it in and import it back"><Download size={12} /> {downloading ? 'Preparing…' : 'Download client list'}</button>
         {rights.plan && <button type="button" style={S.btn} onClick={() => setImporting(true)}><Upload size={12} /> Import from Excel</button>}
         {rights.plan && <button type="button" style={S.primary} onClick={() => setAdding(true)}><Plus size={13} /> Add New Client</button>}
@@ -277,7 +281,7 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                 <th rowSpan={2} style={{ ...th, ...stickHead(0), minWidth: W_BRANCH, maxWidth: W_BRANCH }}>Branch Name</th>
                 <th rowSpan={2} style={{ ...th, ...stickHead(W_BRANCH, { borderRight: '2px solid #DFE7E3' }), minWidth: W_CLIENT, maxWidth: W_CLIENT }}>Client Name</th>
                 {FIXED.map(([k, l, w, kind]) => <th key={k} rowSpan={2} style={{ ...th, minWidth: w, maxWidth: w, ...(kind === 'amount' ? C.num : {}), whiteSpace: 'normal', ...(k === 'monthly_amount' || k === 'item' ? { background: '#F3F7F5', fontSize: '0.62rem' } : {}) }}>{l}</th>)}
-                {months.map(m => <th key={m} colSpan={SUB.length} style={{ ...th, textAlign: 'left', paddingLeft: 12, borderLeft: '2px solid #DFE7E3', background: '#EEF5F1', color: '#1C4942', fontSize: '0.74rem' }}>{monthLabel(m)}</th>)}
+                {months.map(m => <th key={m} colSpan={SUB.length} data-col={m} style={{ ...th, textAlign: 'left', paddingLeft: 12, borderLeft: '2px solid #DFE7E3', background: '#EEF5F1', color: '#1C4942', fontSize: '0.74rem' }}>{columnLabel(m)}</th>)}
               </tr>
               <tr>
                 {months.flatMap(m => SUB.map(([k, l], i) => (

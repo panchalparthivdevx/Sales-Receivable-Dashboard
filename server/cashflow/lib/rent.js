@@ -33,6 +33,7 @@ const M = require('./months');
 const K = require('./contracts');
 const IN = require('./inflow');
 const CL = require('./classify');
+const PD = require('./period');
 
 const { r2, num, norm, FAR } = IN;
 const sum = (a, f) => a.reduce((s, x) => s + (Number(f(x)) || 0), 0);
@@ -179,12 +180,15 @@ const naturalOffice = (a, b) => (a === NOT_STATED) - (b === NOT_STATED) || Strin
 
 /**
  * bills, accKind, doc (rent_<co> / elec_<co>: { rows: { id → saved row } }), months, from (first month shown), asOf, today, company,
- * register ('rent' | 'electricity' | 'recurring' | 'amc'), heads / claim (see partsOf)
- * → { tables: [{ kind, label, rows, totals }], bills (drill-downs), owners (vid → all their lines), notices }
+ * register ('rent' | 'electricity' | 'recurring' | 'amc'), heads / claim (see partsOf), prior (the combined months before the opening
+ * month, 22 Dec 2026 — worked out month by month, then added into one cell under its key)
+ * → { tables: [{ kind, label, rows, totals }], bills (drill-downs), owners (vid → all their lines), notices, prior }
  */
-function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today = M.todayIST(), company = { id: 'devx', name: '' }, register = 'rent', heads = null, claim = null }) {
+function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today = M.todayIST(), company = { id: 'devx', name: '' }, register = 'rent', heads = null, claim = null, prior = null }) {
   const reg = registerOf(register);
-  const inRange = new Set(months);
+  const span = PD.spanOf(months, prior), keys = PD.keysOf(months, prior);
+  const inRange = new Set(span);
+  const first = prior ? prior.from : from;
   const saved = Object.values(doc.rows || {}).filter(r => r && !r.deleted && reg.kinds.includes(r.kind));
   const byId = new Map();
   const earlier = { rows: [] };
@@ -235,7 +239,7 @@ function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today =
     billsOut[key] = { key, id: p.bill_id, no: p.no, date: p.date, due: p.due, status: p.status, kind: p.kind, office: p.office, owner: p.vn, branch: p.branch, row: v.key,
       lines: p.lines, meters: p.meters || [], zoho_balance: p.bal, share: r2(p.w * 10000) / 10000, at,
       ...(reg.category ? { category: p.vc, heads: p.heads || [], tagged: !!p.tagged } : {}) };
-    if (m < from) {
+    if (m < first) {
       if (at.out > 0.5) { const e = notices.earlier[p.kind]; e.count++; e.out = r2(e.out + at.out); notices.earlier.rows.push({ key, kind: p.kind, no: p.no, date: p.date, owner: p.vn, branch: p.branch, office: p.office, out: at.out }); }
       continue;
     }
@@ -255,11 +259,12 @@ function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today =
     v.heads = [...v._heads].sort(); v.category = v._vm || v._vc || '';
     delete v._heads; delete v._vm; delete v._vc; delete v._vcAt;
     for (const m of Object.keys(v.cells)) v.cells[m].dates = [...new Set(v.cells[m].dates)].sort();
-    for (const m of months) {
+    for (const m of span) {
       const b = K.contractMonth({ versions: v._c.versions || [], by_month: v._c.by_month || {} }, m);
       if (b) { v.contract.budget[m] = b; v.budget[m] = b; }
     }
     delete v._c;
+    if (prior) { PD.foldInto(v.cells, prior); PD.foldBudgetInto(v.budget, prior); v.contract.budget = { ...v.budget }; }
     (owners[v.vid] = owners[v.vid] || []).push({ key: v.key, id: v.id, kind: v.kind, branch: v.branch, office: v.office, out: v.out_all, bills: v.n_all, monthly: v.contract.now.monthly_amount, meters: v.meters,
       ...(reg.category ? { heads: v.heads, category: v.category } : {}) });
     // a line is shown while it has bills in the months shown or the team has kept details for it
@@ -269,7 +274,7 @@ function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today =
   }
   for (const t of tables) {
     t.rows.sort((a, b) => a.branch.localeCompare(b.branch) || naturalOffice(a.office, b.office) || a.owner.localeCompare(b.owner));
-    for (const m of months) {
+    for (const m of keys) {
       const x = blankCell();
       for (const v of t.rows) { const c = v.cells[m]; if (!c) continue; for (const k of CELL_NUM) x[k] = r2(x[k] + c[k]); x.n += c.n; x.bills.push(...c.bills); }
       t.totals[m] = { ...x, dates: [], budget: r2(sum(t.rows, v => (v.budget[m] ? v.budget[m].amount : 0))) };
@@ -277,7 +282,7 @@ function buildRent({ bills, accKind, doc = {}, months, from, asOf = FAR, today =
   }
   for (const list of Object.values(owners)) list.sort((a, b) => a.kind.localeCompare(b.kind) * -1 || a.branch.localeCompare(b.branch) || naturalOffice(a.office, b.office));
   notices.earlier.rows.sort((a, b) => b.out - a.out);
-  return { tables, bills: billsOut, owners, notices };
+  return { tables, bills: billsOut, owners, notices, prior: PD.viewOf(prior) };
 }
 
 module.exports = { KINDS, KIND_LABEL, REGISTERS, NOT_STATED, descOffices, nameOffices, metersOf, rowId, partsOf, partAt, buildRent };

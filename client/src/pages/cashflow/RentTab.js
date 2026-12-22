@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Upload, Download, Search, Undo2 } from 'lucide-react';
 import { S, Field, Tag, dtm } from '../billbooking/ui';
-import { cf, errMsg, inr, inr2, dmy, monthLabel, longMonth } from './cfApi';
+import { cf, errMsg, inr, inr2, dmy, monthLabel, longMonth, columnsOf, columnLabel, isPeriod } from './cfApi';
 import { C, Modal, Drawer } from './cfUi';
 import { stick, stickHead, budgetHow, diffOf } from './inflow/inflowUi';
 import { InlineAmount } from './inflow/ReceivablesTab';
@@ -10,6 +10,8 @@ import { TermEditor, TERM_FIELDS, fmtTerm, timelineText } from './inflow/Contrac
 // ─── Rent Expense in the Client Receivables layout (14 Dec 2026; server/cashflow/lib/rent.js) ───
 // Two tables — Rent, then Maintenance (CAM) — each Branch → Office No. → Owner. An office with several owners gets an office total;
 // every branch a total. An owner leasing several offices appears under each (never combined); clicking the owner lists them all.
+// 22 Dec 2026: the months of the year before the opening month come first as one block, "Apr-26 to Oct-26 (Combined Months)", with
+// the same columns (each the months added up; its monthly amount is not typed there).
 
 const AMOUNT_LABEL = { rent: 'Monthly Rent/ Contract Amount/ Budgeted Amount', cam: 'Monthly CAM/ Contract Amount/ Budgeted Amount' };
 const MONTHLY = kind => AMOUNT_LABEL[kind].split('/')[0];
@@ -89,12 +91,12 @@ export default function RentTab({ view, meta, rights, filters, onChanged }) {
         {rights.plan && <button type="button" style={S.btn} onClick={() => setImporting(true)}><Upload size={12} /> Import from Excel</button>}
       </div>
       {!view.coa_ready && <div style={S.notice}>Zoho has not been read yet for these bills (the chart of accounts is missing) — they fill in once the reading runs.</div>}
-      {(n.earlier?.rent?.count > 0 || n.earlier?.cam?.count > 0) && <div style={S.notice}>Bills dated before {monthLabel(view.from)} still unpaid: Rent {n.earlier.rent.count} bill(s) {inr(n.earlier.rent.out)} · Maintenance (CAM) {n.earlier.cam.count} bill(s) {inr(n.earlier.cam.out)} — not in the months shown <button type="button" style={C.link} onClick={() => setDrill({ title: `Bills before ${monthLabel(view.from)} still unpaid`, keys: n.earlier.rows.map(r => r.key) })}>show them</button></div>}
+      {(n.earlier?.rent?.count > 0 || n.earlier?.cam?.count > 0) && <div style={S.notice}>Bills dated before {monthLabel(view.first_month || view.from)} still unpaid: Rent {n.earlier.rent.count} bill(s) {inr(n.earlier.rent.out)} · Maintenance (CAM) {n.earlier.cam.count} bill(s) {inr(n.earlier.cam.out)} — not in the months shown <button type="button" style={C.link} onClick={() => setDrill({ title: `Bills before ${monthLabel(view.first_month || view.from)} still unpaid`, keys: n.earlier.rows.map(r => r.key) })}>show them</button></div>}
       {n.not_stated > 0 && <div style={S.notice}>{n.not_stated} line(s) have no office number in Zoho ("{NOT_STATED}"){rights.plan ? ' — click the office cell to set it, or fill "Office No." in the owner list' : ''}.</div>}
       {n.mismatches?.length > 0 && <div style={S.notice}>{n.mismatches.length} bill(s) differ from Zoho's balance: {n.mismatches.slice(0, 4).map(x => `${x.no} (${x.owner}: ours ${inr2(x.ours)}, Zoho ${inr2(x.zoho)})`).join('; ')}{n.mismatches.length > 4 ? ' …' : ''}</div>}
       {err && <div style={S.error}>{err} <button type="button" style={{ float: 'right', background: 'none', border: 'none', cursor: 'pointer', color: 'inherit' }} onClick={() => setErr('')}>✕</button></div>}
 
-      {view.tables.map(t => <Section key={t.kind} t={t} rows={t.rows.filter(match)} filtering={filtering} months={view.months} view={view} canEdit={rights.plan} company={company}
+      {view.tables.map(t => <Section key={t.kind} t={t} rows={t.rows.filter(match)} filtering={filtering} months={columnsOf(view)} view={view} canEdit={rights.plan} company={company}
         onOwner={setOwner} onOffice={setOffice} onBranch={setMoving} onDrill={setDrill} onEdit={edit} onSaved={saved} onError={setErr} />)}
 
       {owner && <OwnerDrawer vid={owner} lines={ownerLines} view={view} canEdit={rights.plan} company={company} onClose={() => setOwner(null)} onEdit={edit} onBranch={setMoving} onChanged={saved} onDrill={setDrill} onError={setErr} />}
@@ -121,8 +123,9 @@ function TermCell({ v, field, label, kind, canEdit, onEdit }) {
     onClick={() => onEdit(v, field)}>{body}</button>;
 }
 
-/** A month's amount of a line (empty = worked out from its terms) */
-function BudgetCell({ v, m, canEdit, company, onSaved, onError }) {
+/** A month's amount of a line (empty = worked out from its terms); the combined months: their months added up, not typed there */
+function BudgetCell({ v, m, canEdit: canEditMonth, company, onSaved, onError }) {
+  const canEdit = canEditMonth && !isPeriod(m);
   const b = v.budget[m];
   const how = [...budgetHow(b), ...(b && b.src === 'default' && canEdit ? ['Type to set this month\'s own amount.'] : [])].join('\n');
   const display = b ? <span style={b.src === 'default' ? { color: '#5D6C7B' } : { fontWeight: 600 }} title={how}>{inr(b.amount)}</span> : null;
@@ -228,7 +231,7 @@ function Section({ t, rows, filtering, months, view, canEdit, company, onOwner, 
                 <th rowSpan={2} style={{ ...th, ...stickHead(W_BRANCH), minWidth: W_OFFICE, maxWidth: W_OFFICE }}>Office No.</th>
                 <th rowSpan={2} style={{ ...th, ...stickHead(W_BRANCH + W_OFFICE, { borderRight: '2px solid #DFE7E3' }), minWidth: W_OWNER, maxWidth: W_OWNER }}>Owner</th>
                 {fixedHead.map(([k, l, w, kind]) => <th key={k} rowSpan={2} style={{ ...th, minWidth: w, maxWidth: w, ...(kind === 'amount' ? C.num : {}), whiteSpace: 'normal', ...(k === 'monthly_amount' ? { background: '#F3F7F5', fontSize: '0.62rem' } : {}) }}>{l}</th>)}
-                {months.map(m => <th key={m} colSpan={sub.length} style={{ ...th, textAlign: 'left', paddingLeft: 12, borderLeft: '2px solid #DFE7E3', background: '#EEF5F1', color: '#1C4942', fontSize: '0.74rem' }}>{monthLabel(m)}</th>)}
+                {months.map(m => <th key={m} colSpan={sub.length} data-col={m} style={{ ...th, textAlign: 'left', paddingLeft: 12, borderLeft: '2px solid #DFE7E3', background: '#EEF5F1', color: '#1C4942', fontSize: '0.74rem' }}>{columnLabel(m)}</th>)}
               </tr>
               <tr>
                 {months.flatMap(m => sub.map(([k, l], i) => <th key={`${m}-${k}`} style={{ ...th, top: H1, minWidth: WIDE(k) ? W_BUDGET : W_SUB, maxWidth: (WIDE(k) ? W_BUDGET : W_SUB) + 10, ...(k !== 'dates' ? C.num : {}), whiteSpace: 'normal', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3', background: '#F3F7F5' } : k === 'diff' ? { background: '#F3F7F5' } : {}), fontSize: '0.62rem' }}>{l}</th>))}
@@ -375,7 +378,7 @@ function OwnerDrawer({ vid, lines, view, canEdit, company, onClose, onEdit, onBr
             <tr style={C.groupRow}><td style={{ ...S.td, fontWeight: 700 }} colSpan={5}>Total — Rent {inr(tot('rent'))} · Maintenance (CAM) {inr(tot('cam'))}</td><td style={{ ...S.td, ...C.num, fontWeight: 700 }}>{inr(tot('rent') + tot('cam'))}</td></tr>
           </tbody>
         </table>
-        <div style={{ ...S.small, marginTop: 6 }}>Outstanding on every bill of the line that was read (also those dated before {monthLabel(view.from)}).</div>
+        <div style={{ ...S.small, marginTop: 6 }}>Outstanding on every bill of the line that was read (also those dated before {monthLabel(view.first_month || view.from)}).</div>
       </div></div>
       {rows.map(v => (
         <div key={v.id} style={S.card}><div style={S.cardBody}>

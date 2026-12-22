@@ -31,6 +31,7 @@
 const M = require('./months');
 const IC = require('./inflowConfig');
 const K = require('./contracts');
+const PD = require('./period');
 
 const r2 = n => { const v = Math.round((Number(n) || 0) * 100) / 100; return v === 0 ? 0 : v; };   // never −0
 const num = v => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -127,7 +128,8 @@ function rangeOf({ from, to, start, today, ahead = IC.DEFAULTS.months_ahead, max
   const defTo = [M.addMonths(f, ahead), M.addMonths(cur, 3)].sort().pop();
   let t = IC.isMonth(to) && to >= f ? to : defTo;
   if (M.monthDiff(f, t) >= max) t = M.addMonths(f, max - 1);
-  return { from: f, to: t, months: monthsBetween(f, t), bank_as_of: M.monthEnd(M.addMonths(f, -1)) };
+  // prior: the months of the financial year before the opening month, shown as one combined block (22 Dec 2026)
+  return { from: f, to: t, months: monthsBetween(f, t), bank_as_of: M.monthEnd(M.addMonths(f, -1)), prior: M.priorOf(f) };
 }
 
 // ── Bank balances ─────────────────────────────────────────────────────────────
@@ -243,13 +245,44 @@ function budgetOf(v, m) {
 
 // ── The whole inflow view ─────────────────────────────────────────────────────
 
+/** One invoice as the drill-downs show it (its seven columns as at asOf in `at`) */
+function invoiceEntry(coId, inv, at, rowKey, cat, asOf = FAR) {
+  return { key: `${coId}:${inv.id}`, company: coId, id: inv.id, no: inv.no, date: inv.date, due: inv.due, status: inv.status, cat, cname: inv.cname, bname: inv.bname, row: rowKey,
+    lines: inv.lines || null, zoho_total: inv.total, zoho_balance: inv.bal, write_off: inv.wo, ref: inv.ref, diff: asOf === FAR ? zohoDiff(inv) : null, at };
+}
+
+/**
+ * Invoices asked for by id (the drill-downs of the combined months, whose invoices the view leaves out to stay small — 22 Dec 2026):
+ * co, doc (inflow_<co>), invoices (stored), rows (index list rows, for the category), ids → { key → entry }
+ */
+function invoiceEntries({ co, doc, invoices, rows = {}, ids, asOf = FAR }) {
+  const { claim } = claims(doc || {});
+  const want = new Set((ids || []).map(String));
+  const out = {};
+  for (const inv of invoices || []) {
+    if (!want.has(String(inv.id)) || !counts(inv)) continue;
+    const at = invoiceAt(inv, asOf);
+    if (!at) continue;
+    const id = claim.get(linkKey(inv.cust, inv.bid)) || autoId(inv.cust, inv.bid);
+    const cat = inv.cat || (rows[inv.id] && rows[inv.id].cat) || '';
+    const e = invoiceEntry(co.id, inv, at, `${co.id}:${id}`, cat, asOf);
+    out[e.key] = e;
+  }
+  return out;
+}
+
 /**
  * parts: one per company { co: {id,name}, doc (inflow_<co>), invoices: [stored], bank: bankView(…), pre: [list rows before the window], status,
  *        rows: {invoice id → latest list row} (optional; supplies the category of invoices read before it was kept) }
  * → summary (the Cashflow Summery sheet), groups (the Client Receivables sheet), bank, others, invoices (for the drill-downs), notices
  */
-function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.intercompany_names, windowStart, today = M.todayIST() }) {
-  const inRange = new Set(months);
+function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.intercompany_names, windowStart, today = M.todayIST(), prior = null }) {
+  // prior: the combined months before the opening month (22 Dec 2026) — worked out month by month with the others, then added into one
+  // cell under its key; its invoices stay out of `invoices` (the screen asks for them when a figure is clicked)
+  const span = PD.spanOf(months, prior), keys = PD.keysOf(months, prior);
+  const inRange = new Set(span);
+  const priorSet = new Set(prior ? prior.months : []);
+  const first = prior ? prior.from : from;
   const multi = parts.length > 1;
   const viewRows = [];
   const invoices = {};
@@ -298,7 +331,7 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
       const at = invoiceAt(inv, asOf);
       if (asOf === FAR && Math.abs(zohoDiff(inv)) > 1) notices.mismatches.push({ key, no: inv.no, cname: inv.cname, ours: invoiceAt(inv, FAR).out, zoho: inv.bal });
       if (!at) continue;
-      if (m < from) {
+      if (m < first) {
         if (at.out > 0.5) { notices.earlier.count++; notices.earlier.out = r2(notices.earlier.out + at.out); notices.earlier.rows.push({ company: co.id, no: inv.no, date: inv.date, cname: inv.cname, bname: inv.bname, out: at.out, source: 'read' }); }
         continue;
       }
@@ -321,12 +354,11 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
         cell.citem = r2(cell.citem + a);
         if (!cell.citem_invoices.includes(key)) { cell.citem_invoices.push(key); cell.citem_n++; }
       }
-      invoices[key] = { key, company: co.id, id: inv.id, no: inv.no, date: inv.date, due: inv.due, status: inv.status, cat, cname: inv.cname, bname: inv.bname, row: v.key,
-        lines: inv.lines || null, zoho_total: inv.total, zoho_balance: inv.bal, write_off: inv.wo, ref: inv.ref, diff: asOf === FAR ? zohoDiff(inv) : null, at };
+      if (!priorSet.has(m)) invoices[key] = invoiceEntry(co.id, inv, at, v.key, cat, asOf);
     }
     // invoices dated before the reading window, still unpaid today (Zoho's list): not part of the format, shown as a notice
     for (const r of p.pre || []) {
-      if (!(num(r.balance) > 0.5) || !r.date || r.date >= (windowStart || from) || r.status === 'void' || r.status === 'draft') continue;
+      if (!(num(r.balance) > 0.5) || !r.date || r.date >= (windowStart || first) || r.status === 'void' || r.status === 'draft') continue;
       notices.earlier.count++; notices.earlier.out = r2(notices.earlier.out + num(r.balance));
       notices.earlier.rows.push({ company: co.id, no: r.invoice_number, date: r.date, cname: r.customer_name, bname: r.branch_name || '', out: num(r.balance), source: 'zoho_list' });
     }
@@ -337,10 +369,12 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
       v.name_corrected = !!(v.client_label || v.branch_label);
       for (const m of Object.keys(v.cells)) v.cells[m] = finishCell(v.cells[m]);
       for (const c of v.contracts) {
-        for (const m of months) { const b = K.contractMonth({ versions: c.versions_raw, by_month: c.by_month }, m); if (b) c.budget[m] = b; }
+        for (const m of span) { const b = K.contractMonth({ versions: c.versions_raw, by_month: c.by_month }, m); if (b) c.budget[m] = b; }
         delete c.versions_raw;
+        if (prior) { PD.foldBudgetInto(c.budget, prior); PD.foldInto(c.cells, prior); }
       }
-      for (const m of months) { const b = budgetOf(v, m); if (b) v.budget[m] = b; }
+      if (prior) PD.foldInto(v.cells, prior);
+      for (const m of keys) { const b = budgetOf(v, m); if (b) v.budget[m] = b; }
       // a row made from Zoho is shown while it has invoices in the months shown or the team has kept details for it
       if (v.saved || Object.keys(v.cells).length) viewRows.push(v);
     }
@@ -350,7 +384,7 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
     const clients = viewRows.filter(v => v.group === g.key)
       .sort((a, b) => a.branch.localeCompare(b.branch) || a.client.localeCompare(b.client) || a.company.localeCompare(b.company));
     const totals = {};
-    for (const m of months) {
+    for (const m of keys) {
       const t = blankCell();
       for (const c of clients) { const x = c.cells[m]; if (!x) continue; for (const k of CELL_NUM) t[k] = r2(t[k] + x[k]); t.n += x.n; t.citem_n += x.citem_n; t.invoices.push(...x.invoices); t.citem_invoices.push(...x.citem_invoices); }
       totals[m] = { ...t, dates: [], budget: r2(sum(clients, c => (c.budget[m] ? c.budget[m].amount : 0))) };
@@ -395,10 +429,11 @@ function buildInflow({ parts, months, from, asOf = FAR, icNames = IC.DEFAULTS.in
     total: { label: 'Total Inflow', cells: totalCells, total: r2(sum(Object.values(totalCells), x => x)) },
   };
   notices.earlier.rows.sort((a, b) => b.out - a.out);
-  return { groups, others, bank, summary, invoices, notices };
+  return { groups, others, bank, summary, invoices, notices, prior: PD.viewOf(prior) };
 }
 
 module.exports = {
   r2, num, norm, FAR, listSig, categoryOf, compactInvoice, counts, invoiceAt, zohoDiff, monthsBetween, rangeOf,
   balanceSheetRows, autoMatch, bankView, linkKey, autoId, linksOf, autoGroup, claims, budgetOf, contractMonth, escalationsOn: K.escalationsOn, linesOf, lineMatches, buildInflow,
+  invoiceEntry, invoiceEntries,
 };

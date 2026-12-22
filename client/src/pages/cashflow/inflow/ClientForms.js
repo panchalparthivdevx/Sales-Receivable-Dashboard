@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Trash2, Link2, X } from 'lucide-react';
 import { S, Field, Tag, dtm } from '../../billbooking/ui';
-import { cf, errMsg, inr, dmy, monthLabel } from '../cfApi';
+import { cf, errMsg, inr, dmy, monthLabel, columnsOf } from '../cfApi';
 import { C, Modal, Drawer } from '../cfUi';
 import { ContractsPanel, ItemPicker } from './ContractEdit';
 
@@ -91,7 +91,7 @@ export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged
   const changed = Object.keys(f).filter(k => String(f[k] ?? '') !== String(base[k] ?? ''));
   const linksChanged = JSON.stringify(links.map(l => `${l.cust}|${l.bid}`)) !== JSON.stringify(c.links.map(l => `${l.cust}|${l.bid}`));
   const canEdit = rights.plan;
-  const months = view.months.filter(m => c.cells[m]);
+  const months = columnsOf(view).filter(m => c.cells[m]);   // the combined months first (22 Dec 2026)
 
   async function save() {
     setBusy(true); setErr('');
@@ -160,7 +160,7 @@ export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged
 
       <div style={S.card}><div style={S.cardBody}>
         <div style={{ fontWeight: 700, fontSize: '0.84rem', marginBottom: 6 }}>Invoices in the months shown</div>
-        {!months.length ? <div style={S.small}>None in {monthLabel(view.months[0])} – {monthLabel(view.months[view.months.length - 1])}.</div> : (
+        {!months.length ? <div style={S.small}>None in {monthLabel((view.prior || {}).from || view.months[0])} – {monthLabel(view.months[view.months.length - 1])}.</div> : (
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead><tr>{['Month', 'Invoices', 'Receivable', 'Received', 'Outstanding'].map(h => <th key={h} style={{ ...S.th, ...(h === 'Month' ? {} : C.num) }}>{h}</th>)}</tr></thead>
             <tbody>{months.map(m => { const x = c.cells[m]; return (

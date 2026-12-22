@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, AlertTriangle, Pencil, Trash2 } from 'lucide-react';
 import { S, Tag, dtm } from '../billbooking/ui';
-import { cf, errMsg, inr, dmy, monthLabel, longMonth } from './cfApi';
+import { cf, errMsg, inr, dmy, monthLabel, longMonth, columnsOf, columnLabel, isPeriod } from './cfApi';
 import { C, Modal } from './cfUi';
 import { stick, stickHead } from './inflow/inflowUi';
 
@@ -10,6 +10,9 @@ import { stick, stickHead } from './inflow/inflowUi';
 // (A) is typed by hand for the whole company (earlier amounts kept with date and name); (B) and (C) come from the tabs — amount less TDS,
 // so (B) − (C) is each tab's Outstanding. Filters: Branch (server) and Select Period — a month, quarter or half year shows its months and a
 // total block (bank balances in the total: the opening of its first month).
+// 22 Dec 2026: with All months, the months of the year before the opening month come first as one block, "Apr-26 to Oct-26 (Combined
+// Months)" — (B) and (C) the tabs' block, the bank balance its opening (1 April), (A) typed for the block as a whole (plus any amount
+// typed for a month inside it, listed under the figure).
 
 const SUB = [['a', 'Budget Amt. (A)'], ['b', 'Actual Amt. (B)'], ['c', 'Paid Amount (C)'], ['ab', 'Bal. Amt. (A) − (C)'], ['bc', 'Bal. Amt. (B) − (C)']];
 const FIELD = { a: 'Budget Amt. (A)', b: 'Actual Amt. (B)', c: 'Paid Amount (C)' };
@@ -60,7 +63,7 @@ export default function SummaryTab({ view, rights, branch, setBranch, onTab, onA
 
   const periods = useMemo(() => (ptype === 'all' ? [] : periodsOf(view.months, ptype)), [view.months, ptype]);
   const period = periods.find(p => p.key === pick) || null;
-  const shown = period ? period.months : view.months;
+  const shown = period ? period.months : ptype === 'all' ? columnsOf(view) : [];
   const totalBlock = period && period.months.length > 1 ? period : null;
   const rowsIn = view.rows.filter(r => r.side === 'in'), rowsOut = view.rows.filter(r => r.side === 'out');
   const blockTotals = useMemo(() => {
@@ -69,7 +72,7 @@ export default function SummaryTab({ view, rights, branch, setBranch, onTab, onA
     return { in: i, out: o, net: netOf(i, o) };
   }, [totalBlock, rowsIn, rowsOut]);
 
-  const blocks = [...shown.map(m => ({ key: m, label: monthLabel(m), month: m })), ...(totalBlock ? [{ key: `total:${totalBlock.key}`, label: `Total · ${totalBlock.label}`, total: true }] : [])];
+  const blocks = [...shown.map(m => ({ key: m, label: columnLabel(m), month: m, combined: isPeriod(m) })), ...(totalBlock ? [{ key: `total:${totalBlock.key}`, label: `Total · ${totalBlock.label}`, total: true }] : [])];
   const head = { ...S.th, ...C.num, minWidth: COL_W, maxWidth: COL_W, whiteSpace: 'normal', lineHeight: 1.25, verticalAlign: 'bottom' };
   const first = (k, b) => (k === 'a' ? { borderLeft: b.total ? '2px solid #A7C4BC' : '1px solid #DFE7E3' } : {});
   const td = { ...S.td, ...C.num, minWidth: COL_W, maxWidth: COL_W };
@@ -104,6 +107,7 @@ export default function SummaryTab({ view, rights, branch, setBranch, onTab, onA
     if (!b.total && ['a', 'b', 'c'].includes(k) && r.typed.includes(k)) {
       const set = (c.set || {})[k];
       const prev = set && set.earlier && set.earlier.length ? set.earlier[0] : null;
+      const within = (c.within || {})[k] || [];     // a block's (A): amounts typed for months (or a block) inside it, added in
       return (
         <td key={k} style={style} data-cell={id}>
           {canType ? (
@@ -113,6 +117,10 @@ export default function SummaryTab({ view, rights, branch, setBranch, onTab, onA
           ) : fmt(v)}
           {prev && <div style={{ fontSize: '0.66rem', color: '#9BA8B0', marginTop: 2 }} title={(set.earlier || []).map(e => `${e.amount === null ? '(cleared)' : inr(e.amount)} — ${e.by} ${dtm(e.at)}`).join('\n')} data-was="1">
             {prev.amount === null ? 'was cleared' : `was ${inr(prev.amount)}`} · changed {dmy(String(set.at || '').slice(0, 10))}
+          </div>}
+          {within.length > 0 && <div style={{ fontSize: '0.66rem', color: '#9BA8B0', marginTop: 2 }} data-within="1"
+            title={within.map(w => `${monthLabel(w.key)}: ${inr(w.amount)}`).join('\n')}>
+            incl. {within.length === 1 ? `${monthLabel(within[0].key)} ${inr(within[0].amount)}` : `${within.length} amounts typed inside it ${inr(within.reduce((t, w) => t + w.amount, 0))}`}
           </div>}
         </td>
       );
@@ -160,9 +168,10 @@ export default function SummaryTab({ view, rights, branch, setBranch, onTab, onA
       <div style={S.card}>
         <div style={S.cardHead}>
           <div>
-            <span style={S.cardTitle}>Cashflow Summary — {longMonth(view.months[0])} to {longMonth(view.months[view.months.length - 1])}{branch ? ` · ${branch}` : ''}</span>
+            <span style={S.cardTitle}>Cashflow Summary — {longMonth(view.prior && ptype === 'all' ? view.prior.from : view.months[0])} to {longMonth(view.months[view.months.length - 1])}{branch ? ` · ${branch}` : ''}</span>
             <div style={{ ...S.small, maxWidth: 980, lineHeight: 1.45 }}>
               Figures {asOf}. Actual (B) = the month's invoices / bills less TDS (and credit notes / vendor credits applied), so (B) − (C) is the Outstanding each tab shows; bills and invoices sit in the month of their date. Bank balances: the opening balance of each month begun (Zoho closing of the day before); Paid is 0 and both balance columns show the bank balance. Budget (A) is typed for the whole company — a changed amount keeps the earlier one with its date.
+              {view.prior && <> The first block, {monthLabel(view.prior.key)} (Combined Months), is those months added up (bank balance: its opening on {dmy(view.bank_as_of?.[view.prior.key] || '')}); its Budget (A) is typed for the block as a whole.</>}
             </div>
           </div>
           {rights.plan && <div style={{ display: 'flex', gap: 6 }}>
@@ -184,6 +193,7 @@ export default function SummaryTab({ view, rights, branch, setBranch, onTab, onA
             <select aria-label={`Select ${ptype === 'month' ? 'Month' : ptype === 'quarter' ? 'Quarter' : 'Half Year'}`} style={{ ...S.select, maxWidth: 440 }} value={pick} onChange={e => setPick(e.target.value)}>
               <option value="">— choose —</option>{periods.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
             </select></label>}
+          {view.prior && ptype !== 'all' && <span style={{ ...S.small, alignSelf: 'center' }}>{monthLabel(view.prior.key)} (Combined Months) shows with All months.</span>}
           {branch && <span style={{ ...S.small, color: '#92400E', alignSelf: 'center' }}>Branch chosen: Budget (A), bank balances and typed lines are for the whole company, so they show with All branches only.</span>}
         </div>
         <div style={{ overflow: 'auto', maxHeight: '74vh' }}>
@@ -191,7 +201,7 @@ export default function SummaryTab({ view, rights, branch, setBranch, onTab, onA
             <thead>
               <tr>
                 <th rowSpan={2} style={{ ...S.th, ...stickHead(0, { zIndex: 5 }), minWidth: LABEL_W, verticalAlign: 'bottom' }}>Particulars</th>
-                {blocks.map(b => <th key={b.key} colSpan={SUB.length} style={{ ...S.th, textAlign: 'center', borderLeft: b.total ? '2px solid #A7C4BC' : '1px solid #DFE7E3', background: b.total ? '#EEF5F2' : '#F9F9F9', color: '#1C4942' }} data-block={b.key}>{b.label}</th>)}
+                {blocks.map(b => <th key={b.key} colSpan={SUB.length} style={{ ...S.th, textAlign: 'center', borderLeft: b.total ? '2px solid #A7C4BC' : '1px solid #DFE7E3', background: b.total || b.combined ? '#EEF5F2' : '#F9F9F9', color: '#1C4942' }} data-block={b.key}>{b.label}</th>)}
               </tr>
               <tr>
                 {blocks.map(b => SUB.map(([k, l]) => <th key={`${b.key}${k}`} style={{ ...head, ...first(k, b), top: 30 }}>{l}</th>))}
@@ -237,8 +247,9 @@ function CellEditor({ edit, view, onClose, onSaved }) {
     } catch (e) { setErr(errMsg(e)); setBusy(false); }
   }
   const history = set ? [{ amount: set.amount, by: set.by, at: set.at, now: true }, ...(set.earlier || [])] : [];
+  const within = ((row.cells[month].within || {})[field]) || [];
   return (
-    <Modal title={`${FIELD[field]} — ${row.label}`} sub={`${longMonth(month)} · for the whole company`} onClose={onClose}
+    <Modal title={`${FIELD[field]} — ${row.label}`} sub={`${longMonth(month)}${isPeriod(month) ? ' (Combined Months) — one amount for the block' : ''} · for the whole company`} onClose={onClose}
       footer={<>
         {set && set.amount !== null && <button type="button" style={S.ghost} disabled={busy} onClick={() => save('')}>Clear</button>}
         <button type="button" style={S.ghost} onClick={onClose}>Cancel</button>
@@ -248,6 +259,9 @@ function CellEditor({ edit, view, onClose, onSaved }) {
         <input autoFocus aria-label={`New ${FIELD[field]}`} style={{ ...S.input, width: 220 }} value={val} inputMode="decimal" placeholder="e.g. 1500000"
           onChange={e => setVal(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') save(val); }} /></label>
       {err && <div style={{ ...S.error, marginTop: 8 }}>{err}</div>}
+      {within.length > 0 && <div style={{ ...S.small, marginTop: 8 }} data-within-note="1">
+        Also added to this block (typed for months inside it): {within.map(w => `${monthLabel(w.key)} ${inr(w.amount)}`).join(' · ')}.
+      </div>}
       <div style={{ marginTop: 14 }}>
         <div style={S.label}>History</div>
         {!history.length && <div style={S.small}>Not typed before.</div>}
@@ -282,7 +296,7 @@ function NameForm({ title, hint, label, placeholder, initial = '', onClose, save
 function Notices({ view, onTab }) {
   const n = view.notices;
   const items = [];
-  for (const e of n.earlier) items.push(<button key={`e${e.row}`} type="button" style={{ ...C.link, textDecoration: 'none' }} onClick={() => onTab(e.tab)}><Tag tone="violet">{e.label}: {inr(e.out)} outstanding on {e.count} {e.row.startsWith('rec_') ? 'invoice' : 'bill'}(s) dated before {monthLabel(view.from)} — not in this format</Tag></button>);
+  for (const e of n.earlier) items.push(<button key={`e${e.row}`} type="button" style={{ ...C.link, textDecoration: 'none' }} onClick={() => onTab(e.tab)}><Tag tone="violet">{e.label}: {inr(e.out)} outstanding on {e.count} {e.row.startsWith('rec_') ? 'invoice' : 'bill'}(s) dated before {monthLabel(view.first_month || view.from)} — not in this format</Tag></button>);
   for (const e of n.mismatches) items.push(<button key={`m${e.row}`} type="button" style={{ ...C.link, textDecoration: 'none' }} onClick={() => onTab(e.tab)}><Tag tone="red">{e.label}: {e.count} {e.row.startsWith('rec_') ? 'invoice' : 'bill'}(s) differ from Zoho's balance</Tag></button>);
   for (const b of n.bank) items.push(<button key={`b${b.month}`} type="button" style={{ ...C.link, textDecoration: 'none' }} onClick={() => onTab('bank')}><Tag tone="amber">Bank balances at {dmy(b.as_of)} incomplete: {b.attention.join(', ')}</Tag></button>);
   if (n.invoices_waiting) items.push(<Tag key="iw" tone="amber">{n.invoices_waiting} invoice(s) still being read from Zoho</Tag>);

@@ -58,6 +58,17 @@ const FIELD_LABEL = {
 
 const isMonth = m => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(m || ''));
 
+/**
+ * The first month whose invoices are read from Zoho: April of the opening month's financial year (22 Dec 2026 — the tabs show the
+ * months of the year before the opening month as one combined block, "Apr-26 to Oct-26" before Nov-26). The opening month itself still
+ * starts the report and fixes the bank balance date.
+ */
+function readFrom(startMonth) {
+  if (!isMonth(startMonth)) return startMonth;
+  const y = Number(startMonth.slice(0, 4)), m = Number(startMonth.slice(5));
+  return `${m >= 4 ? y : y - 1}-04`;
+}
+
 /** Stored inflow settings (config.inflow) over the defaults */
 function merge(saved) {
   const c = JSON.parse(JSON.stringify(DEFAULTS));
@@ -67,4 +78,4 @@ function merge(saved) {
   return c;
 }
 
-module.exports = { GROUPS, GROUP_KEYS, BANK_GROUPS, DEVX_BANK, DEFAULTS, MANUAL_FIELDS, FIELD_LABEL, merge, isMonth };
+module.exports = { GROUPS, GROUP_KEYS, BANK_GROUPS, DEVX_BANK, DEFAULTS, MANUAL_FIELDS, FIELD_LABEL, merge, isMonth, readFrom };

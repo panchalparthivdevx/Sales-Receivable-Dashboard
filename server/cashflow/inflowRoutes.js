@@ -129,11 +129,36 @@ function mount(router, h) {
       statuses[co.id] = { ...status, read: !!idx, full_at: idx ? idx.full_at : null, pre_at: idx && idx.pre ? idx.pre.at : null };
       parts.push({ co, doc, invoices, bank, pre: (idx && idx.pre && idx.pre.rows) || [], rows: (idx && idx.rows) || {}, status });
     }
-    const v = IN.buildInflow({ parts, months: rg.months, from: rg.from, asOf, icNames: icfg.intercompany_names, windowStart: M.monthStart(icfg.start_month), today: t });
-    return { ...v, months: rg.months, from: rg.from, to: rg.to, as_of: asOf === IN.FAR ? '' : asOf, today: t, window_start: icfg.start_month, bank_as_of: rg.bank_as_of,
-      statuses, groups_meta: IC.GROUPS, bank_groups: IC.BANK_GROUPS, fields: IC.FIELD_LABEL };
+    // invoices are read from April of the opening month's year: the months before the opening month show as one block (22 Dec 2026)
+    const readFrom = IC.readFrom(icfg.start_month);
+    const v = IN.buildInflow({ parts, months: rg.months, from: rg.from, asOf, icNames: icfg.intercompany_names, windowStart: M.monthStart(readFrom), today: t, prior: rg.prior });
+    return { ...v, months: rg.months, from: rg.from, to: rg.to, as_of: asOf === IN.FAR ? '' : asOf, today: t, window_start: readFrom, bank_as_of: rg.bank_as_of,
+      first_month: v.prior ? v.prior.from : rg.from, statuses, groups_meta: IC.GROUPS, bank_groups: IC.BANK_GROUPS, fields: IC.FIELD_LABEL };
   }
   router.get('/inflow/view', gate(), wrap(async (req, res) => { res.json(await viewOf(req, req.query)); }));
+
+  // The invoices behind a figure of the combined months (22 Dec 2026): the view leaves them out (several thousand would make it too
+  // large to send), so the screen asks for them when a figure is clicked. keys: "<company>:<invoice id>"; as_of as on the view.
+  router.post('/inflow/invoices', gate(), wrap(async (req, res) => {
+    const body = req.body || {};
+    if (!Array.isArray(body.keys)) throw fail(400, 'Which invoices?');
+    if (body.keys.length > 6000) throw fail(400, 'Too many invoices at once');
+    const asOf = M.isDate(body.as_of) ? body.as_of : IN.FAR;
+    const byCo = new Map();
+    for (const k of body.keys) {
+      const m = /^([A-Za-z0-9_-]{1,30}):(\d{1,25})$/.exec(String(k));
+      if (!m) throw fail(400, 'Unknown invoice');
+      if (!byCo.has(m[1])) byCo.set(m[1], []);
+      byCo.get(m[1]).push(m[2]);
+    }
+    const out = {};
+    for (const [id, ids] of byCo) {
+      const co = companyOf(req, id);
+      const [doc, invoices, idx] = await Promise.all([store.read(`inflow_${co.id}`, docDef()), inflow().loadInvoices(co.id), inflow().loadIndex(co.id)]);
+      Object.assign(out, IN.invoiceEntries({ co, doc, invoices, rows: (idx && idx.rows) || {}, ids, asOf }));
+    }
+    res.json({ invoices: out });
+  }));
 
   // ── Download client list: every client as an Excel sheet to fill in and import back ──
   router.get('/inflow/client-list', gate(), wrap(async (req, res) => {
@@ -387,7 +412,7 @@ function mount(router, h) {
     const co = companyOf(req);
     const body = req.body || {};
     const month = String(body.month || '');
-    if (!IC.isMonth(month)) throw fail(400, 'Choose the month');
+    if (!IC.isMonth(month) && !M.isPeriod(month)) throw fail(400, 'Choose the month');   // a month, or the combined months (22 Dec 2026)
     if (body.text !== undefined && body.text !== null && typeof body.text !== 'string') throw fail(400, 'The comment must be text');
     const text = String(body.text || '').replace(/\r\n?/g, '\n').trim();
     if (text.length > NOTE_MAX) throw fail(400, `A comment can be up to ${NOTE_MAX} characters (this one has ${text.length})`);

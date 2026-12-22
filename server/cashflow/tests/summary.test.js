@@ -234,7 +234,9 @@ test('API: the summary agrees with every tab — (B) − (C) = the tab\'s Outsta
   try {
     const v = await sview(call);
     assert.equal(v.from, '2026-11');
-    assert.deepEqual(v.bank_as_of, { '2026-11': '2026-10-31', '2026-12': '2026-11-30' }, 'months begun only');
+    // months begun only; the combined months Apr-26 to Oct-26 (22 Dec 2026): the opening of their first month
+    assert.deepEqual(v.bank_as_of, { '2026-04..2026-10': '2026-03-31', '2026-11': '2026-10-31', '2026-12': '2026-11-30' }, 'months begun only');
+    assert.ok(zr.calls.includes('balancesheet 2026-03-31'), 'the opening of April read from Zoho');
     assert.ok(zr.calls.includes('balancesheet 2026-11-30'), 'December\'s opening read from Zoho');
     assert.equal(v.rows.length, 25);
     // bank: (B) = Zoho's closing of the day before; the 30 Nov figures are twice the 31 Oct ones in this Zoho
