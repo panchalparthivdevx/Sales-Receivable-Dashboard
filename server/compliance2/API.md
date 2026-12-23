@@ -269,6 +269,41 @@ The register of the group companies' loans and borrowing facilities. Sub-tabs Da
 
 Rules kept on the server as well as the screen: amounts in exact paise (up to ₹1 lakh crore, two decimals); ROI from 0 to 100% p.a. (four decimals; 0 allowed, e.g. an interest-free ICD); tenure in months or years → months; suggested End Date = Start + tenure − 1 day (a missing day rolls to the 1st of the next month first), a different End Date is a warning, before the Start Date an error; instalment day 1–31 or `last` (a missing day = the month's last day); IFSC `AAAA0XXXXXX` upper-cased; account number 6–20 letters / digits with leading zeros kept; contacts up to five, Mail ID or mobile required on Save Loan, no duplicate name / Mail ID / mobile, exactly one primary; clients need branch and client, the same branch + client + agreement end twice is refused. Demo: three illustrative loans made when the demo's loans are first opened (and again after a demo reset); the live space never gets sample loans.
 
+## Notice Management (notices.js, lib/notice*.js, 22–23 Dec 2026)
+
+All paths start with `/nm`. Every request is checked against the person's company scope and their Notice Management role
+(Settings → Roles & Permissions; by default taken from their ticks). Mutations take an optional `rev`; a stale one answers
+409 with `current_rev`. Errors answer `{ error, errors?, warnings?, duplicates?, ask?, current_rev? }`; when `ask` is
+set the screen asks the person and sends the request again with the confirmation. Demo only: header `X-NM-As`
+(`initiator`, `approver`, `cfo`, `consultant`, `auditor`) tries the module as that role. Nothing is sent to a portal,
+by email or by Teams, and nothing is written to Zoho.
+
+| Method and path | Right | Purpose |
+|---|---|---|
+| GET `/meta` | view | Masters, constants, users with their roles, the person's permissions, `today` (IST), space. |
+| GET `/notices` | view | Register rows with derived fields (effective due, overdue, demand totals, pending actions). |
+| POST `/check` | view | `{ entity_id, dept_id, ref_no?, din?, id? }` → `{ next_no, duplicates[] }`. |
+| GET `/notices/:id`, GET `/notices/:id/history` | view | One notice with `derived` and `can`; its activity history. |
+| POST `/notices`, PUT `/notices/:id` | create / edit | Add or change a notice (duplicates asked, `allow_duplicate` + reason). |
+| POST `/notices/:id/assign`, `/status`, `/close`, `/closure-decide`, `/reopen`, `/archive`, `/exposure` | assign / edit / close / approve / reopen / archive | Lifecycle steps; close needs the final outcome. |
+| POST `/notices/:id/delete` | delete (Administrator) | Permanent delete with a reason; the whole record is kept in the audit trail. |
+| POST `/notices/:id/replies`, `/replies/:rid`, `/replies/:rid/do/:action` | edit / approve | Replies: save, new draft version, submit for review, approve, return, record submission and acknowledgement, skip approval (admin). |
+| GET `/notices/:id/replies/:rid/drafts` | view | Draft versions of one reply. |
+| POST `/notices/:id/extensions`, `/extensions/:xid/decide` | edit / approve | Extension request and decision. |
+| POST `/notices/:id/hearings[/:hid]`, `/orders[/:oid]`, `/appeals[/:aid]` | edit | Hearings, orders (dropped / additional / confirmed demand), appeals (level, stay, outcome, relief). |
+| POST `/notices/:id/payments`, `/payments/:pid/reverse`, `/payments/:pid/adjust` | edit | Payments; the same challan twice is asked first. |
+| GET, POST `/notices/:id/comments` | view / edit | Internal discussion (consultants see only consultant comments). |
+| GET `/tasks`, POST `/notices/:id/tasks`, POST `/tasks/:tid` | view / edit | Internal tasks: add, done, cancel, reopen. |
+| GET `/approvals` | view | Replies waiting for review or approval, extension and closure requests. |
+| GET `/dashboard`, GET `/events`, GET `/reports/:key` | view | Dashboard, deadlines (`from`, `to`), the 20 reports (global filters + `from`, `to`, `basis`, `archived`). |
+| GET `/notifications`, POST `/notifications/read`, GET `/reminders` | view | In-app reminders and the reminder history (`delivered` / `not_sent`). |
+| GET, POST `/notices/:id/documents`; POST `.../:docId/version`, `.../:docId/share`, `.../:docId/link-url`; POST `/notices/:id/documents/link`; GET `/notices/:id/linkable` | view / upload / download | Documents of a notice (multipart `file`, category d01–d14), new versions, consultant sharing, links to files already in the module. |
+| GET `/notices/:id/documents/:docId/v/:v/inline`, GET `/notices/:id/documents.zip` | download | Preview one version; all documents as a ZIP. |
+| GET `/documents` | view | Document Repository (company, department, FY, folder, search). |
+| POST `/import` | create | `{ rows[], commit, allow_duplicates?, reason? }` — `commit: false` checks only; at most 1,000 rows. |
+| PUT `/settings/master/:name`, PUT `/settings/config`, PUT `/settings/roles` | Administrator | Masters (records are deactivated, never deleted), approval / reminders / escalation / numbering, roles and permissions. |
+| POST `/ai/:what` | — | Always 501: Phase 4 is not built; nothing is read or generated. |
+
 ## Team, settings, audit, exports, import, demo
 
 | Method and path | Right | Purpose |

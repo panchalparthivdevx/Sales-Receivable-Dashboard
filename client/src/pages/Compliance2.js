@@ -22,6 +22,7 @@ import RulesTab from './compliance2/RulesTab';
 import SettingsTab from './compliance2/SettingsTab';
 import DocumentsTab from './compliance2/DocumentsTab';
 import LoansTab from './compliance2/LoansTab';
+import NoticesTab from './compliance2/NoticesTab';
 import TaskDrawer from './compliance2/TaskDrawer';
 
 // ─── Compliance Dashboard Vr.2.0 ──────────────────────────────────────────────
@@ -32,7 +33,7 @@ import TaskDrawer from './compliance2/TaskDrawer';
 
 const TABS = [
   ['overview', 'Overview', true], ['reports', 'Reports'], ['register', 'Compliance register', true], ['calendar', 'Calendar', true], ['gst', 'GST workspace', true],
-  ['tds', 'TDS', true], ['payroll', 'Provident Fund & PT', true], ['loans', 'Loans'], ['imports', 'Payroll imports'], ['taxaudit', 'Tax audit'], ['updates', 'Compliance Updates'],
+  ['tds', 'TDS', true], ['payroll', 'Provident Fund & PT', true], ['loans', 'Loans'], ['notices', 'Notice Management'], ['imports', 'Payroll imports'], ['taxaudit', 'Tax audit'], ['updates', 'Compliance Updates'],
   ['coverage', 'Coverage & rules'], ['masters', 'Companies & GSTINs'], ['evidence', 'Evidence vault'], ['folders', 'Document Folders'], ['team', 'Team & approvals', true], ['prompt', 'Claude build prompt'], ['settings', 'Settings & audit'], ['documents', 'Documents Management'],
 ];
 const OLD = { approvals: 'team', workload: 'team', rules: 'coverage' };          // tab ids saved by the previous layout
@@ -81,6 +82,7 @@ export default function Compliance2() {
   const [filters, setFilters] = useState(() => ({ ...EMPTY_FILTERS, ...read('c2_filters', {}) }));
   const [registerView, setRegisterView] = useState(null);
   const [openTask, setOpenTask] = useState(null);
+  const [openNotice, setOpenNotice] = useState(null);         // a notice entry clicked in the Calendar tab → Notice Management opens it
   const [stamp, setStamp] = useState(0);
   // a tab with unsaved work (the loan form) may hold back a move to another tab or space until the user says so: guard(go) → false = it asked
   const leaveGuard = useRef(null);
@@ -106,7 +108,9 @@ export default function Compliance2() {
   const changed = useCallback(() => { setStamp(s => s + 1); api.org().then(setOrg).catch(() => {}); }, []);
   const drill = useCallback(extra => { setFilters(f => ({ ...f, ...extra })); setRegisterView('all'); setTab('register'); }, []);
   const goto = useCallback((id, page) => { setTab(id); if (id === 'reports') setReportPage(page || null); window.scrollTo?.(0, 0); }, []);
-  const switchSpace = sp => { setSpace(sp); setPersona(''); setOrg(null); setFilters({ ...EMPTY_FILTERS }); setOpenTask(null); };
+  const openNoticeFromCalendar = useCallback((id, kind) => leave(() => { setOpenNotice({ id, kind }); setTab('notices'); window.scrollTo?.(0, 0); }), [leave]);
+  const noticeOpened = useCallback(() => setOpenNotice(null), []);
+  const switchSpace = sp => { setSpace(sp); setPersona(''); setOrg(null); setFilters({ ...EMPTY_FILTERS }); setOpenTask(null); setOpenNotice(null); };
 
   if (!meta || !org || !ws) {
     return <div className="c2 c2-page" style={S.page}><GlobalStyle />{err ? <Note tone="error">{err}</Note> : <Empty>Loading Compliance Dashboard Vr.2.0…</Empty>}</div>;
@@ -154,11 +158,12 @@ export default function Compliance2() {
         {tab === 'overview' && <OverviewTab {...common} onDrill={drill} />}
         {tab === 'reports' && <ReportsTab {...common} initialPage={reportPage} />}
         {tab === 'register' && <RegisterTab params={params} stamp={stamp} onOpenTask={setOpenTask} initialView={registerView} />}
-        {tab === 'calendar' && <CalendarTab params={params} stamp={stamp} onOpenTask={setOpenTask} today={meta.today} demo={demo} />}
+        {tab === 'calendar' && <CalendarTab params={params} stamp={stamp} onOpenTask={setOpenTask} today={meta.today} demo={demo} onOpenNotice={openNoticeFromCalendar} />}
         {tab === 'gst' && <GstTab {...common} params={gstParams} />}
         {tab === 'tds' && <TdsTab {...common} params={tdsParams} />}
         {tab === 'payroll' && <PayrollTab {...common} />}
         {tab === 'loans' && <LoansTab {...common} setLeaveGuard={setLeaveGuard} />}
+        {tab === 'notices' && <NoticesTab {...common} setLeaveGuard={setLeaveGuard} openNotice={openNotice} onOpenedNotice={noticeOpened} />}
         {tab === 'imports' && <ImportsTab {...common} />}
         {tab === 'taxaudit' && <TaxAuditTab {...common} />}
         {tab === 'updates' && <UpdatesTab {...common} />}

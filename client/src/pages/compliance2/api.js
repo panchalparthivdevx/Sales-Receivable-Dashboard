@@ -176,3 +176,59 @@ export async function openDocument(docId, version) {
   a.href = url; a.rel = 'noopener';
   document.body.appendChild(a); a.click(); a.remove();
 }
+
+// ── Notice Management (server/compliance2/notices.js, routes /nm/*) ───────────
+// In the demo space only, X-NM-As lets one person try the module as another role (Accounts Executive, Finance Manager, CFO, consultant, auditor)
+let nmAs = '';
+export const setNmAs = v => { nmAs = v || ''; };
+export const getNmAs = () => nmAs;
+const nmCfg = (extra = {}) => { const c = cfg(extra); if (ctx.space === 'demo' && nmAs) c.headers['X-NM-As'] = nmAs; return c; };
+const nget = (p, params) => axios.get(`${B}/nm${p}`, nmCfg({ params: clean(params) })).then(d);
+const npost = (p, body, extra) => axios.post(`${B}/nm${p}`, body, nmCfg(extra)).then(d);
+const nput = (p, body) => axios.put(`${B}/nm${p}`, body, nmCfg()).then(d);
+const nid = id => encodeURIComponent(id);
+export const nm = {
+  meta: () => nget('/meta'), notices: () => nget('/notices'), check: body => npost('/check', body), notice: id => nget(`/notices/${nid(id)}`), history: id => nget(`/notices/${nid(id)}/history`),
+  create: body => npost('/notices', body), update: (id, body) => nput(`/notices/${nid(id)}`, body),
+  // assign | status | close | closure-decide | reopen | archive | exposure
+  op: (id, op, body) => npost(`/notices/${nid(id)}/${op}`, body || {}), remove: (id, body) => npost(`/notices/${nid(id)}/delete`, body),
+  // replies, replies/:rid, replies/:rid/do/:action, extensions, extensions/:xid/decide, hearings[/:hid], orders[/:oid], appeals[/:aid], payments, payments/:pid/reverse|adjust
+  sub: (id, path, body) => npost(`/notices/${nid(id)}/${path}`, body || {}), drafts: (id, rid) => nget(`/notices/${nid(id)}/replies/${rid}/drafts`),
+  comments: id => nget(`/notices/${nid(id)}/comments`), comment: (id, body) => npost(`/notices/${nid(id)}/comments`, body),
+  tasks: () => nget('/tasks'), addTask: (id, body) => npost(`/notices/${nid(id)}/tasks`, body), setTask: (tid, body) => npost(`/tasks/${tid}`, body), approvals: () => nget('/approvals'),
+  dashboard: params => nget('/dashboard', params), events: params => nget('/events', params), report: (key, params) => nget(`/reports/${key}`, params),
+  notifications: () => nget('/notifications'), readAll: () => npost('/notifications/read', {}), reminders: () => nget('/reminders'),
+  docs: id => nget(`/notices/${nid(id)}/documents`), upload: (id, form, onUploadProgress) => npost(`/notices/${nid(id)}/documents`, form, { timeout: 300000, onUploadProgress }),
+  version: (id, docId, form, onUploadProgress) => npost(`/notices/${nid(id)}/documents/${docId}/version`, form, { timeout: 300000, onUploadProgress }),
+  linkable: id => nget(`/notices/${nid(id)}/linkable`), link: (id, body) => npost(`/notices/${nid(id)}/documents/link`, body), share: (id, docId, share) => npost(`/notices/${nid(id)}/documents/${docId}/share`, { share }),
+  linkUrl: (id, docId, v) => npost(`/notices/${nid(id)}/documents/${docId}/link-url`, { v }), repository: () => nget('/documents'),
+  importRows: body => npost('/import', body, { timeout: 300000 }),
+  saveMaster: (name, records) => nput(`/settings/master/${name}`, { records }), saveConfig: body => nput('/settings/config', body), saveRoles: body => nput('/settings/roles', body),
+  ai: (what, body) => npost(`/ai/${what}`, body || {}),
+};
+const blobError = async (e, fallback) => {
+  if (e?.response?.data instanceof Blob) { let msg; try { msg = JSON.parse(await e.response.data.text()).error; } catch (_) { /* not JSON */ } throw new Error(msg || fallback); }
+  throw e;
+};
+/** A notice document as a blob (PDF / picture) for the in-app preview; the caller revokes the URL */
+export async function nmDocBlobUrl(id, docId, v) {
+  try { const r = await axios.get(`${B}/nm/notices/${nid(id)}/documents/${docId}/v/${v}/inline`, nmCfg({ responseType: 'blob', timeout: 120000 })); return URL.createObjectURL(r.data); } catch (e) { return blobError(e, 'The preview could not be opened'); }
+}
+/** Opens a notice document (the original file) through a short-lived signed link */
+export async function nmOpenDoc(id, docId, v) {
+  const { url } = await nm.linkUrl(id, docId, v);
+  const a = document.createElement('a');
+  a.href = url; a.rel = 'noopener';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+/** Every current document of a notice as one ZIP */
+export async function nmZip(id, fallbackName) {
+  try {
+    const r = await axios.get(`${B}/nm/notices/${nid(id)}/documents.zip`, nmCfg({ responseType: 'blob', timeout: 300000 }));
+    const m = (r.headers['content-disposition'] || '').match(/filename="([^"]+)"/);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(r.data); a.download = m ? m[1] : fallbackName;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) { await blobError(e, 'The download failed'); }
+}

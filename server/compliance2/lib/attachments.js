@@ -25,6 +25,8 @@ const KINDS = {
   cm_esic: 'ESIC registration', cm_pt: 'Professional Tax registration', cm_shops: 'Shop & Establishment registration', cm_msme: 'MSME registration', cm_other: 'Company document',
   // Loans → a loan → Documents (lib/loanDocs.js, 21 Dec 2026)
   loan_doc: 'Loan document',
+  // Notice Management → a notice → Documents (lib/noticeDocs.js)
+  nm_doc: 'Notice Management document',
   other: 'Other',
 };
 const EMPTY = () => ({ files: [] });

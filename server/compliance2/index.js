@@ -51,6 +51,9 @@ const DM = require('./lib/docMaster');
 const LN = require('./lib/loans');
 const LDOC = require('./lib/loanDocs');
 const LDT = require('./loanDetails');
+const NMS = require('./lib/noticeMasters');
+const NTC = require('./lib/notices');
+const NDOC = require('./lib/noticeDocs');
 const { background } = require('../background');
 
 const router = express.Router();
@@ -149,6 +152,7 @@ async function resetDemo(actor, { onlyIfEmpty } = {}) {
   const work = await DEMO2.build({ org: built.org, snapshot: built.meta.snapshot_date });
   const old = (await store.list('demo_tasks_')).map(k => k.slice('demo_tasks_'.length));
   const oldLoanHist = await store.list('demo_loan_hist_');
+  const oldNotices = [...Object.values(NTC.KEYS('demo')), ...await store.list('demo_nm_hist_'), ...await store.list('demo_nm_talk_')];   // Notice Management (22 Dec 2026)
   const oldLoanMore = [...await store.list('demo_loan_sched_'), ...await store.list('demo_loan_import_'), ...LDT.FIXED_KEYS('demo')];   // Loans → loan details (21 Dec 2026)
   await store.transaction(async tx => {
     if (onlyIfEmpty && (await tx.get('demo_meta', {})).initialised_at) return;
@@ -157,6 +161,7 @@ async function resetDemo(actor, { onlyIfEmpty } = {}) {
     for (const fy of U.uniq([...old, ...Object.keys(built.tasksDocs)])) tx.set(T.taskKey('demo', fy), built.tasksDocs[fy] || { tasks: [] });
     tx.set('demo_folders', PV.EMPTY());                    // the simulated OneDrive starts empty again
     for (const k of [...Object.values(LN.KEYS('demo')), ...oldLoanHist, ...oldLoanMore]) tx.set(k, null);   // Loans: its illustrative loans are made again on opening
+    for (const k of oldNotices) tx.set(k, null);          // Notice Management: its illustrative notices are made again on opening
     tx.set('demo_graphsim', null);
     demoSim = null;
     await AU.append(tx, 'demo', { actor, action: 'demo_reset', summary: `Demo space rebuilt with ILLUSTRATIVE data (snapshot ${built.meta.snapshot_date}): ${Object.values(built.tasksDocs).reduce((a, d) => a + d.tasks.length, 0)} sample tasks` });
@@ -1111,6 +1116,8 @@ async function loadFolders(src, sp) {
 }
 /** Folders of the categories users added in Documents Management (22_<Name>, …) — part of the plan of every FY */
 const dmAddedOf = async (src, sp) => DC.addedFolders(await S.get(src, DC.KEY(sp), DC.EMPTY()));
+/** Notice Management: every notice's folders (Notice_Management / Department / FY / Notice ID / 14 sub-folders) — part of the plan */
+const nmFoldersOf = async (src, sp) => NDOC.folderSpecs(await S.get(src, NTC.KEYS(sp).notices, null), NMS.complete(await S.get(src, NTC.KEYS(sp).settings, null)));
 const folderFys = (mapping, meta, sp) => (mapping.settings?.fys?.length ? mapping.settings.fys : [U.fyOf(S.todayFor(sp, meta))]);
 
 /** Plan → create what is missing → save. One run per space at a time. */
@@ -1126,7 +1133,7 @@ async function runFolders(sp, { entityIds, fys, force, actor, scanFirst } = {}) 
     let scanRes = null;
     if (scanFirst && mapping.root?.item_id) scanRes = await PV.scan({ graph, mapping, org });
     PV.autoLinkFound(mapping, org);                                   // a company added since: its folder found earlier is linked now
-    const planned = FO.plan(org, { fys: fys?.length ? fys : folderFys(mapping, meta, sp), entityIds, trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org), dmAdded: await dmAddedOf(store, sp) });
+    const planned = FO.plan(org, { fys: fys?.length ? fys : folderFys(mapping, meta, sp), entityIds, trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org), dmAdded: await dmAddedOf(store, sp), notices: await nmFoldersOf(store, sp) });
     const res = await PV.apply({ graph, mapping, planned, force, maxMs: IS_VERCEL ? 240000 : 900000 });
     await store.transaction(async tx => {
       const stored = await loadFolders(tx, sp);
@@ -1250,6 +1257,13 @@ function recordLookup(sp) {
       }
       return LDOC.lookupIn({ docs: cache.get('ld_docs'), types: cache.get('ld_types'), loans: cache.get('ld_loans'), lenders: cache.get('ld_lenders') }, id);
     }
+    if (m === NDOC.MODULE) {                                            // Notice Management → a notice → Documents (notices.js, lib/noticeDocs.js)
+      const k = NTC.KEYS(sp);
+      for (const [n, key, def] of [['nm_docs', k.docs, NTC.EMPTY.docs], ['nm_notices', k.notices, NTC.EMPTY.notices], ['nm_settings', k.settings, () => null]]) {
+        if (!cache.has(n)) cache.set(n, (await store.read(key, null)) || def());
+      }
+      return NDOC.lookupIn({ docs: cache.get('nm_docs'), notices: cache.get('nm_notices'), settings: NMS.complete(cache.get('nm_settings')) }, id);
+    }
     const set = DSETS.byModule(m);
     if (set) {                                                          // Documents Management: Financial Statements, Payroll … (docmgmt.js)
       const key = set.KEY(sp, entityId);
@@ -1371,11 +1385,11 @@ router.get('/folders', gate(), wrap(async (req, res) => {
   const mapping = await loadFolders(store, sp);
   const fys = folderFys(mapping, meta, sp);
   const visible = S.visibleEntities(org, actor).map(e => e.id);
-  const all = FO.plan(org, { fys, entityIds: visible, trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org), dmAdded: await dmAddedOf(store, sp) });
+  const all = FO.plan(org, { fys, entityIds: visible, trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org), dmAdded: await dmAddedOf(store, sp), notices: await nmFoldersOf(store, sp) });
   const pv = PV.preview(mapping, all);
   const entityId = visible.includes(String(req.query.entity_id)) ? String(req.query.entity_id) : visible[0] || '';
   const fy = fys.includes(req.query.fy) ? req.query.fy : fys[fys.length - 1];
-  const tree = all.nodes.filter(n => n.key === 'ROOT' || (n.entity_id === entityId && (n.kind === 'company' || n.key.includes(`|FY:${fy}`) || n.key.startsWith(`E:${entityId}|DOCS`)))).map(n => {
+  const tree = all.nodes.filter(n => n.key === 'ROOT' || (n.entity_id === entityId && (n.kind === 'company' || n.key.includes(`|FY:${fy}`) || n.key.startsWith(`E:${entityId}|DOCS`) || n.key.startsWith(`E:${entityId}|NM`)))).map(n => {
     const m = n.key === 'ROOT' ? mapping.root : mapping.nodes[n.key];
     return { key: n.key, parent: n.parent, name: m?.name || n.name, kind: n.kind, status: m?.item_id ? (m.status || 'mapped') : m?.status === 'failed' ? 'failed' : 'planned', web_url: m?.web_url || '', error: m?.error || '' };
   });
@@ -1395,7 +1409,7 @@ router.post('/folders/preview', gate(), wrap(async (req, res) => {
   const { org, meta } = await S.load(store, sp, ['org', 'meta']);
   const mapping = await loadFolders(store, sp);
   const fys = (req.body?.fys || []).filter(U.validFy);
-  res.json(PV.preview(mapping, FO.plan(org, { fys: fys.length ? fys : folderFys(mapping, meta, sp), entityIds: entityScope(req, req.body?.entity_ids || []), trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org), dmAdded: await dmAddedOf(store, sp) })));
+  res.json(PV.preview(mapping, FO.plan(org, { fys: fys.length ? fys : folderFys(mapping, meta, sp), entityIds: entityScope(req, req.body?.entity_ids || []), trigger: mapping.settings.trigger, live: sp === 'live', hold: holdOf(mapping, org), dmAdded: await dmAddedOf(store, sp), notices: await nmFoldersOf(store, sp) })));
 }));
 
 router.post('/folders/provision', gate('master'), wrap(async (req, res) => {
@@ -1647,6 +1661,18 @@ require('./docmgmt').mount(router, { gate, wrap, audit, store, upload, autoCopyF
 // 21 Dec 2026: a loan's details page — repayment schedule, fixed deposits, documents (loanDetails.js, mounted by loans.js)
 require('./loans').mount(router, { gate, wrap, audit, store, get clientDirectory() { return clientDirectoryFn; }, upload, autoCopyFiles, oneDrive: oneDriveState, maxMb: settings => Math.min(MAX_MB(), settings.max_upload_mb || 25), isVercel: IS_VERCEL });
 
+// Notice Management (22 Dec 2026): the tab after Loans — notices of every department, replies, extensions, hearings, orders, appeals,
+// demand and payments, documents, reports (notices.js, lib/notices.js, lib/noticeMasters.js, lib/noticeReports.js, lib/noticeDocs.js)
+/** A notice added: its OneDrive folders are made now (once OneDrive is set up; demo: the simulated OneDrive) */
+function noticeFolders(sp, entityId, actor) {
+  background((async () => {
+    const mapping = await loadFolders(store, sp);
+    if (!mapping.base?.item_id || !mapping.root?.item_id || !(await graphFor(sp))) return;
+    await runFolders(sp, { entityIds: entityId ? [entityId] : undefined, actor });
+  })().catch(e => console.error('[compliance2] notice folders:', e.message)));
+}
+require('./notices').mount(router, { gate, wrap, audit, store, upload, autoCopyFiles, oneDrive: oneDriveState, noticeFolders, maxMb: settings => Math.min(MAX_MB(), settings.max_upload_mb || 25), isVercel: IS_VERCEL });
+
 // ── No deletion in this module ────────────────────────────────────────────────
 // Nothing in Compliance Dashboard Vr.2.0 is deleted (3 Dec 2026, at the user's request): records are edited, closed (a registration's
 // Expiry / inactive), reversed or cancelled, and their history kept. Any DELETE request is refused for every user and the attempt is audited.
@@ -1667,7 +1693,7 @@ router.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   const status = err.status || 500;
   if (status >= 500 && !err.status) console.error('[compliance2]', err.stack || err.message);   // unexpected errors only
   res.status(status).json({ error: status >= 500 && !err.status ? `Server error: ${err.message}` : err.message, ...(err.errors ? { errors: err.errors } : {}), ...(err.warnings ? { warnings: err.warnings } : {}),
-    ...(err.missing ? { missing: err.missing } : {}), ...(err.results ? { results: err.results, counts: err.counts } : {}), ...(err.preview ? { preview: err.preview } : {}), ...(err.current_rev ? { current_rev: err.current_rev } : {}),
+    ...(err.missing ? { missing: err.missing } : {}), ...(err.results ? { results: err.results, counts: err.counts } : {}), ...(err.preview ? { preview: err.preview } : {}), ...(err.current_rev ? { current_rev: err.current_rev } : {}), ...(err.duplicates ? { duplicates: err.duplicates } : {}),
     ...(err.ask ? { ask: true, current: err.current } : {}) });
 });
 

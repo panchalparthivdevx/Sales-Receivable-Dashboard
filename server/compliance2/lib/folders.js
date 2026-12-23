@@ -95,7 +95,7 @@ const regFolder = r => (GST_REG_TYPES.includes(r.type) ? `${stateName(r.state)}_
  * Folders that should exist. opts: { fys, entityIds, trigger: 'saved' | 'approved', live }.
  * Returns { nodes: [{ key, parent, name, kind, entity_id }], pending: [{ key?, entity_id, text }] } — parents before children.
  */
-function plan(org, { fys = [], entityIds, trigger = 'saved', live = true, hold = null, dmAdded = [] } = {}) {
+function plan(org, { fys = [], entityIds, trigger = 'saved', live = true, hold = null, dmAdded = [], notices = [] } = {}) {
   const nodes = [{ key: 'ROOT', parent: null, name: ROOT_NAME, kind: 'root' }];
   const pending = [];
   const add = (key, parent, name, kind, entity_id, extra) => { nodes.push({ key, parent, name: safeName(name), kind, entity_id, ...(extra || {}) }); return key; };
@@ -121,6 +121,10 @@ function plan(org, { fys = [], entityIds, trigger = 'saved', live = true, hold =
     // Documents Management → 1. Company Master Documents (lib/docMaster.js): a folder per item (GST certificates stay in 01_Registrations),
     // and below an item kept per registration (TAN, PF, ESIC, PT …) one per registration of the company — made up front with the keys
     // routeFile gives an upload. A document added for one company ("+ Add Document", 14_<Name> …) gets its folder when it is added.
+    // Notice Management (22 Dec 2026): Notice_Management / <Department> / FY / <Notice ID> / 01_Original_Notice … 14_Closure_Documents for
+    // every notice of the company (lib/noticeDocs.js folderSpecs — the same keys routeFile gives its documents)
+    const seen = new Set();
+    for (const s of notices) if (s.entity_id === e.id) for (const n of s.nodes) if (!seen.has(n.key)) { seen.add(n.key); add(n.key, n.parent, n.name, 'folder', e.id); }
     const MD = add(`${CD}|MASTER`, CD, COMPANY_DOCS.master, 'folder', e.id);
     for (const it of DM.ITEMS.filter(x => x.folder)) {
       const k = add(`${MD}|DM:${it.id}`, MD, it.folder, 'folder', e.id);
@@ -315,7 +319,7 @@ const SECTION_CAT = { GST: 'gst', 'Provident Fund': 'pf', ESIC: 'esic', 'Profess
 const SLOT_LABEL = { gst_certificate: 'GSTCertificate', tan_letter: 'TANLetter', pf_letter: 'PFLetter', esic_letter: 'ESICLetter', prc_letter: 'PRCLetter', pec_letter: 'PECLetter' };
 const MODULE_LABEL = { registration: 'Registration certificate / letter', tdsw_challan: 'TDS challan (Returns and Challans)', tds_challan: 'TDS challan (section-wise register)', payment: 'Payment register', recon: 'Reconciliation', import_batch: 'Payroll import', taxaudit_payment: 'Tax-audit payment',
   fs_doc: 'Documents Management → Financial Statements', pay_doc: 'Documents Management → Payroll', cm_doc: 'Documents Management → Company Master Documents',
-  loan_doc: 'Loans → Documents' };
+  loan_doc: 'Loans → Documents', nm_doc: 'Notice Management → Documents' };
 const isYm = s => /^\d{4}-\d{2}$/.test(String(s || ''));
 const monthOf = ym => DE.monthPeriod(+String(ym).slice(0, 4), +String(ym).slice(5, 7));
 const extOf = name => (String(name || '').match(/\.([A-Za-z0-9]{1,6})$/) || [null, 'bin'])[1].toLowerCase();
@@ -429,6 +433,15 @@ function routeFile({ file, link, record, entity, org }) {
     add(`${N}|LT:${x.type_id}`, N, x.type_folder);
     const base = String(x.name || file.original_name || 'file').replace(/\.[A-Za-z0-9]{1,6}$/, '').slice(0, 60);
     return { path, fy: x.fy, category: 'Loans', file_name: nameOf([sc, String(x.loan_no || '').replace(/\//g, '-'), x.type_name, base, `V${x.v || 1}`, String(file.id).slice(-6)], ext) };
+  }
+  if (link.module === 'nm_doc') {
+    // Notice Management → a notice → Documents (22 Dec 2026): Notice_Management / <Department> / FY <year of the Notice ID> / <Notice ID> /
+    // <NN_Document category> (record from index.js recordLookup → lib/noticeDocs.js lookupIn, which gives the folder chain; keys from ids)
+    const x = record;
+    if (!x.chain || !x.chain.length || x.chain[0].parent !== E) return { unrouted: 'The notice of this document was not found' };
+    for (const c of x.chain) add(c.key, c.parent, c.name);
+    const base = String(x.name || file.original_name || 'file').replace(/\.[A-Za-z0-9]{1,6}$/, '').slice(0, 60);
+    return { path, fy: x.fy || null, category: 'Notice Management', file_name: nameOf([sc, String(x.notice_no || '').replace(/\//g, '-'), x.category_name, base, `V${x.v || 1}`, String(file.id).slice(-6)], ext) };
   }
   const set = DSETS.byModule(link.module);
   if (set) {

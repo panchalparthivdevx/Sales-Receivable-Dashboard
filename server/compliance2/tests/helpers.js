@@ -67,9 +67,9 @@ async function start() {
 async function stop() { if (server) await new Promise(r => server.close(r)); server = null; }
 
 /** call('m', 'POST', '/org/entity', body, { space: 'demo', persona: 'checker' }) → { status, body, headers, raw } */
-async function call(user, method, p, body, { space, persona, form } = {}) {
+async function call(user, method, p, body, { space, persona, form, headers: extra } = {}) {
   const url = `${base}${p}${space ? `${p.includes('?') ? '&' : '?'}space=${space}` : ''}`;
-  const headers = {};
+  const headers = { ...(extra || {}) };
   if (user) headers['x-test-user'] = user;
   if (persona) headers['x-c2-persona'] = persona;
   let payload;

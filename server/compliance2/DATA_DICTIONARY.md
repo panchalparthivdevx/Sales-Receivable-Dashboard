@@ -185,6 +185,21 @@ the SHA-256 of the original bytes.
 | `<sp>_loan_contacts` | `{ <loan id>: [{ id, name, email, mobile (+91…), primary, added_by, added_at }] }` — up to five, one primary. |
 | `<sp>_loan_hist_<loan id>` | Change history of one loan: `{ entries: [{ action, at, by, by_id, status, reason, note, changes: [{ section, field, label, kind, from, to }] }] }` — account numbers masked. |
 
+### Notice Management (`<sp>_nm_*`, 22 Dec 2026)
+
+Amounts in paise (whole numbers), dates `YYYY-MM-DD` (Asia/Kolkata). Live and demo spaces are separate stores; the demo's
+illustrative notices are created on its first use and never in live.
+
+| Store | Holds |
+|---|---|
+| `<sp>_nm_settings` | Masters (departments, categories, notice types, sections, authorities, statuses, priorities, risk levels, outcomes, reply types, appeal levels, consultants) — records carry `active` and are never deleted; approval, reminders (`channels`, per kind `schedule[{ days, to[] }]` and `after`), escalation, numbering (`pattern` with {CO} {DEPT} {FY} {SEQ}, `pad`), roles (`matrix`, `users`). |
+| `<sp>_nm_notices` | `{ notices: [notice], counters: { '<entity>\|<code>\|<FY>': last serial } }`. A notice holds its identity (`id`, `notice_no`, company, department, registration, reference, DIN, dates, authority, section, type), people (assigned, reviewer, approver, consultants), demand lines, and its proceedings: `replies[]`, `extensions[]`, `hearings[]`, `orders[]`, `appeals[]`, `payments[]`, `exposure[]`, `closure`, `closure_request` (pending → approved / rejected), `archived`, `rev`. A deleted notice is removed; its last copy is in the audit entry `nm_deleted`. |
+| `<sp>_nm_hist_<notice id>` | Activity history: `[{ at, date, by, by_id, action, changes: [{ field, label, kind, from, to }], note }]`. |
+| `<sp>_nm_talk_<notice id>` | `{ comments: [], drafts: { <reply id>: [{ v, text, by, at, note }] } }`. |
+| `<sp>_nm_tasks` | `{ tasks: [{ id, notice_id, title, assigned_to, due, status (open\|done\|cancelled), … }] }`. |
+| `<sp>_nm_docs` | `{ docs: [{ id, notice_id, category (d01–d14), name, versions[], links[], share_consultant, folder, onedrive, history[] }] }`; the files themselves are in `<sp>_files` (kind `nm_doc`). |
+| `<sp>_nm_rem` | `{ log: [reminder entries: delivered (in-app) or not_sent], reads: { <user id>: [notification ids] } }`. |
+
 ### Roles (User Settings ticks → rights)
 
 | Tick | Rights |
