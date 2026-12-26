@@ -31,6 +31,9 @@ const MODULES = {
       chart_payment_delay:     'Client Payment Delay',
       section_agreements:      'Agreement Expiry',
       section_forex:           'Foreign Exchange',
+      section_revenue_report:  'Revenue Report',
+      // Edit right: only when ticked (see server/revenue-report/index.js `rights`)
+      rr_edit:                 'Revenue Report – edit cells (labels are written back to Zoho invoices)',
     },
   },
   purchase: {

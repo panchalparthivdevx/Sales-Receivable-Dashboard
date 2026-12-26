@@ -39,6 +39,8 @@ server/fin-reporting/data/
 # Compliance Dashboard Vr.2.0: entities, tasks, audit trail and the encrypted evidence files (confidential, never in git)
 server/compliance2/data/
 server/compliance2/files/
+# Revenue Report: its copy of the three companies' invoices, credit notes, journals, dashboard edits and edit log
+server/revenue-report/data/
 
 # Company documents and data — stay on this PC, never in git (deployed data lives in Neon)
 Client Agreements/

@@ -22,6 +22,7 @@ import ForexReport from '../components/ForexReport';
 import TopCustomerRevenueReport from '../components/TopCustomerRevenueReport';
 import OperationalDataReport from '../components/OperationalDataReport';
 import EscrowCollectionReport from '../components/EscrowCollectionReport';
+import RevenueReport from '../components/RevenueReport';
 import { useAuth } from '../contexts/AuthContext';
 
 const COLORS = ['#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#ef4444', '#06b6d4', '#84cc16', '#f97316'];
@@ -330,6 +331,9 @@ export default function Dashboard() {
         </ChartCard>}
       </div>
       )}
+
+      {/* ── Revenue Report (user's format, 25 Dec 2026): DevX, Neddle, Saasjoy — one row per invoice line ── */}
+      {p('section_revenue_report') && <RevenueReport />}
 
       {/* ── Row 4: Branch Outstanding Table ────────────────────────────────── */}
       {p('chart_branch_outstanding') && (
