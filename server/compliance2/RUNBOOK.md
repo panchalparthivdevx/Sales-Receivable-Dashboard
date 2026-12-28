@@ -19,7 +19,9 @@ The PC runs the dashboard through the hidden startup supervisor (`SalesDashboard
 2. Push to `main`. Vercel builds with ESLint switched on, so check first locally with
    `DISABLE_ESLINT_PLUGIN=false node build2.js`.
 3. Data is stored in Neon (`kv_store`, keys `c2_*`); files in the private Blob store (`compliance2/<space>/…`).
-4. Uploads are limited to 4 MB online (Vercel's request limit). There is no malware scanner online, so uploads are stored
+4. Uploads are limited to 10 MB online (25 MB on the office PC; 4 MB before 28 Dec 2026). Vercel refuses requests and responses
+   over about 4.5 MB, so a larger file travels in pieces of 3 MB, upload and download (`lib/parts.js`); unfinished pieces are
+   deleted after a day (Blob `compliance2/tmp/…`). There is no malware scanner online, so uploads are stored
    and shown as **unscanned**. Set `C2_CLAMD_HOST` to a reachable ClamAV service to scan online.
 5. **Not yet verified against a real Neon database:** the safe-write functions added to `server/db.js`
    (`readJSONStamped`, `writeJSONManyIfUnchanged`) are tested with a stand-in only. Run the API tests against a real

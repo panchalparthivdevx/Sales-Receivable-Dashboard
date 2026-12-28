@@ -93,7 +93,9 @@ is honoured in the demo space only.
 | POST `/tasks/:id/documents/link` | prepare or file | `{ doc_id }`. Same entity only. |
 | GET `/documents?doc_type&flag&status&search&entity_ids` | view | Evidence vault. |
 | POST `/documents/:id/link-url` | view | `{ version? }`. Returns `{ url, expires_in }`; the link is signed, for this user only, and valid for 30–600 seconds. |
-| GET `/dl/:token` | (signed link) | The file, after checking the signature, the expiry and the user's current access. Every download is audited. |
+| GET `/dl/:token` | (signed link) | The file, after checking the signature, the expiry and the user's current access. Every download is audited. `?part=n` → piece n only (3 MB; headers `X-C2-Parts`, `X-C2-Size`, `X-C2-Type`), audited once (piece 0). The loan and notice `…/inline` previews take `?part=n` the same way. |
+| POST `/upload-parts` | view, not auditor | `{ name, size, type }` → `{ upload_id, part_size, parts }`: a file larger than one request sent in pieces (`lib/parts.js`). Size checked against the upload limit (10 MB online, 25 MB on the PC, or lower in Settings). |
+| POST `/upload-parts/:id/:n` | the same user | Piece n (0-based, field `part`, exactly `part_size` bytes except the last). Then call the real upload route with the field `upload_ref = <upload_id>` in place of `file`: the pieces are joined, checked and stored as an ordinary upload, and deleted. |
 | POST `/documents/:id/restore` | prepare or file | `{ version }`. Adds the old version as a new version. |
 | POST `/documents/:id/withdraw` | prepare or file | `{ reason }`. Not under legal hold, and not on a closed task. |
 | POST `/documents/:id/hold` | approve | `{ on, reason }`. |

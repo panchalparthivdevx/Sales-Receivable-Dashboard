@@ -29,7 +29,7 @@ export default function SettingsTab({ meta, org, users, onChanged }) {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>
             <Field label="Due soon (days)"><Input type="number" value={s.soon_days} onChange={e => setS({ ...s, soon_days: e.target.value })} /></Field>
             <Field label="Keep documents (years after FY end)" hint="Default 8 — verify the period each law requires"><Input type="number" value={s.retention_years} onChange={e => setS({ ...s, retention_years: e.target.value })} /></Field>
-            <Field label="Upload limit (MB)" hint={meta.storage.vercel ? 'Online the limit is 4 MB per file' : ''}><Input type="number" value={s.max_upload_mb} onChange={e => setS({ ...s, max_upload_mb: e.target.value })} /></Field>
+            <Field label="Upload limit (MB)" hint={meta.storage.vercel ? 'Online the limit is 10 MB per file' : ''}><Input type="number" value={s.max_upload_mb} onChange={e => setS({ ...s, max_upload_mb: e.target.value })} /></Field>
             <Field label="Download link lifetime (seconds)"><Input type="number" value={s.link_ttl_seconds} onChange={e => setS({ ...s, link_ttl_seconds: e.target.value })} /></Field>
           </div>
           <div style={{ marginTop: 10 }}><Btn kind="primary" onClick={() => api.saveSettings({ soon_days: s.soon_days, retention_years: s.retention_years, max_upload_mb: s.max_upload_mb, link_ttl_seconds: s.link_ttl_seconds }).then(x => { setS({ ...s, ...x }); setMsg('Settings saved'); onChanged(); }).catch(e => setErr(errMsg(e)))}>Save settings</Btn></div>

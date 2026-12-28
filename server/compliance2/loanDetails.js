@@ -34,6 +34,7 @@ const S = require('./lib/service');
 const DOC = require('./lib/documents');
 const AT = require('./lib/attachments');
 const BL = require('./lib/blobs');
+const PT = require('./lib/parts');
 const EXP = require('./lib/exporter');
 const LN = require('./lib/loans');
 const LS = require('./lib/loanSchedule');
@@ -1011,13 +1012,13 @@ function mount(router, h, L) {
     if (!['pdf', 'png', 'jpeg'].includes(type)) throw U.httpError(415, 'This file is shown as a table — use the table preview');
     const buf = await BL.read(sp, v.sha256);
     if (!buf) throw U.httpError(404, 'The stored file is missing — restore it from the backup');
-    await store.transaction(tx => audit(tx, req, { action: 'loan_document_viewed', object_type: 'loan_doc', object_id: d.id, entity_id: loan.entity_id, summary: `Loan ${loan.loan_no}: "${d.name}" ${LDOC.vLabel(v.v)} previewed` }));
+    if (PT.firstPart(req)) await store.transaction(tx => audit(tx, req, { action: 'loan_document_viewed', object_type: 'loan_doc', object_id: d.id, entity_id: loan.entity_id, summary: `Loan ${loan.loan_no}: "${d.name}" ${LDOC.vLabel(v.v)} previewed` }));
     res.setHeader('Content-Type', { pdf: 'application/pdf', png: 'image/png', jpeg: 'image/jpeg' }[type]);
     res.setHeader('Content-Disposition', `inline; filename="${EXP.safeName(v.original_name).replace(/"/g, '')}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'; sandbox");
-    res.end(buf);
+    PT.send(req, res, buf);
   }));
   router.get('/loans/:id/documents/:docId/v/:v/table', gate(), wrap(async (req, res) => {
     const { sp } = req.c2;

@@ -45,4 +45,16 @@ async function remove(pathname) {
   await sdk().del(pathname);
 }
 
-module.exports = { enabled, save, exists, send, read, remove };
+// The stored files under a folder: [{ pathname, uploadedAt }] (Compliance Vr.2.0 clears abandoned upload pieces)
+async function list(prefix) {
+  const out = [];
+  let cursor;
+  do {
+    const r = await sdk().list({ prefix, cursor, limit: 1000 });
+    for (const b of r.blobs || []) out.push({ pathname: b.pathname, uploadedAt: b.uploadedAt });
+    cursor = r.hasMore ? r.cursor : undefined;
+  } while (cursor);
+  return out;
+}
+
+module.exports = { enabled, save, exists, send, read, remove, list };

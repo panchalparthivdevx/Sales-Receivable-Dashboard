@@ -432,6 +432,9 @@ test('documents: folder per category, versions, the same file not stored twice, 
   assert.equal(inline.status, 200);
   assert.equal(inline.headers.get('content-type'), 'application/pdf');
   assert.ok(inline.raw.equals(pdf('original')));
+  const inp = await call('ini', 'GET', `/nm/notices/${id}/documents/${d.id}/v/1/inline?part=0`);   // in pieces (lib/parts.js)
+  assert.deepEqual([inp.status, inp.headers.get('x-c2-parts'), inp.headers.get('x-c2-type')], [200, '1', 'application/pdf']);
+  assert.ok(inp.raw.equals(pdf('original')));
   const zip = await call('ini', 'GET', `/nm/notices/${id}/documents.zip`);
   assert.equal(zip.status, 200);
   const entries = H.unzip(zip.raw);

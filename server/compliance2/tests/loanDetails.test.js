@@ -685,6 +685,10 @@ test('routes: details page, schedules, imports, versions, rate revision, fixed d
     assert.equal(inl.headers.get('content-type'), 'application/pdf');
     assert.match(inl.headers.get('content-security-policy'), /sandbox/);
     assert.ok(inl.raw.equals(pdf));
+    // the browser fetches the preview in pieces (lib/parts.js, 28 Dec 2026): one piece here, with the real type for the viewer
+    const inp = await call('c', 'GET', `/loans/${S.loan.id}/documents/${d1.document.id}/v/1/inline?part=0`);
+    assert.deepEqual([inp.status, inp.headers.get('x-c2-parts'), inp.headers.get('x-c2-type')], [200, '1', 'application/pdf']);
+    assert.ok(inp.raw.equals(pdf));
     const link = ok(await call('c', 'POST', `/loans/${S.loan.id}/documents/${d1.document.id}/link-url`, { v: 2 }));
     const got = await call(null, 'GET', link.url.replace('/api/compliance2', ''));
     assert.equal(got.status, 200);

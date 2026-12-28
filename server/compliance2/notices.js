@@ -27,6 +27,7 @@ const NDEMO = require('./lib/noticeDemo');
 const DOC = require('./lib/documents');
 const AT = require('./lib/attachments');
 const BL = require('./lib/blobs');
+const PT = require('./lib/parts');
 const EXP = require('./lib/exporter');
 const LN = require('./lib/loans');
 
@@ -1101,13 +1102,13 @@ function mount(router, h) {
     if (!['pdf', 'png', 'jpeg'].includes(type)) throw U.httpError(415, 'Only PDF and pictures can be previewed — download the file instead');
     const buf = await BL.read(c.sp, v.sha256);
     if (!buf) throw U.httpError(404, 'The stored file is missing — restore it from the backup');
-    await store.transaction(tx => audit(tx, req, { action: 'nm_document_viewed', object_type: 'nm_doc', object_id: d.id, entity_id: n.entity_id, summary: `Notice Management: ${n.notice_no} — "${d.name}" ${ND.vLabel(v.v)} previewed` }));
+    if (PT.firstPart(req)) await store.transaction(tx => audit(tx, req, { action: 'nm_document_viewed', object_type: 'nm_doc', object_id: d.id, entity_id: n.entity_id, summary: `Notice Management: ${n.notice_no} — "${d.name}" ${ND.vLabel(v.v)} previewed` }));
     res.setHeader('Content-Type', { pdf: 'application/pdf', png: 'image/png', jpeg: 'image/jpeg' }[type]);
     res.setHeader('Content-Disposition', `inline; filename="${EXP.safeName(v.original_name).replace(/"/g, '')}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'; sandbox");
-    res.end(buf);
+    PT.send(req, res, buf);
   }));
   /** Every current document of a notice as one ZIP, in its folders (streamed) */
   router.get('/nm/notices/:id/documents.zip', G, wrap(async (req, res) => {

@@ -54,6 +54,7 @@ const LDT = require('./loanDetails');
 const NMS = require('./lib/noticeMasters');
 const NTC = require('./lib/notices');
 const NDOC = require('./lib/noticeDocs');
+const PT = require('./lib/parts');
 const { background } = require('../background');
 
 const router = express.Router();
@@ -81,8 +82,12 @@ router.init = (deps = {}) => {
 
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const bad = (res, status, error, extra = {}) => res.status(status).json({ error, ...extra });
-const MAX_MB = () => (IS_VERCEL ? 4 : 25);
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 26 * 1024 * 1024, files: 1 } });
+// Upload limit per file: 25 MB on the office PC, 10 MB online (28 Dec 2026, was 4 MB). Online a file larger than one request may
+// carry (Vercel: ~4.5 MB) arrives in pieces and is joined before the route sees it (lib/parts.js) — every route stays as it was.
+const MAX_MB = () => (IS_VERCEL ? 10 : 25);
+const multerUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 26 * 1024 * 1024, files: 1 } });
+const upload = { single: field => [multerUpload.single(field), PT.joinParts(field)] };
+const partUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: PT.PART + 1024, files: 1 } });
 
 // ── Space set-up ──────────────────────────────────────────────────────────────
 const ready = new Map();
@@ -271,6 +276,17 @@ async function linkRegDocs(tx, req, recs) {
   }
   if (changed) S.set(tx, req.c2.sp, 'files', files);
 }
+
+// ── Large files in pieces (lib/parts.js) ─────────────────────────────────────────────────────────────────────────────
+// Read-only auditors upload nothing; whether this user may upload to a given place is decided by that upload route itself.
+router.post('/upload-parts', gate(), wrap(async (req, res) => {
+  if (!AC.canWrite(req.c2.actor)) throw U.httpError(403, 'Read-only (auditor) access');
+  res.json(await PT.start(req.c2.sp, req.c2.actor, req.body || {}, Math.min(MAX_MB(), req.c2.settings.max_upload_mb || 25)));
+}));
+router.post('/upload-parts/:id/:n', gate(), partUpload.single('part'), wrap(async (req, res) => {
+  if (!AC.canWrite(req.c2.actor)) throw U.httpError(403, 'Read-only (auditor) access');
+  res.json(await PT.savePart(req.c2.sp, req.c2.actor, req.params.id, req.params.n, req.file?.buffer));
+}));
 
 /** Certificate / letter for a registration (GST certificate, TAN / PF / ESIC / PRC / PEC letter) — stored like all evidence */
 router.post('/org/registration-file', gate(), upload.single('file'), wrap(async (req, res) => {
@@ -801,7 +817,7 @@ router.get('/dl/:token', wrap(async (req, res) => {
   const settings = await S.settings();
   const actor = AC.resolve(users, { id: p.u }, { settings, space: p.s });
   if (actor.error) return bad(res, 403, 'Your access has changed — open the document again from the dashboard.');
-  if (String(p.d).startsWith('F:')) return sendWorkspaceFile(res, p, actor);
+  if (String(p.d).startsWith('F:')) return sendWorkspaceFile(req, res, p, actor);
   const { docs } = await S.load(store, p.s, ['docs']);
   const d = docs.documents.find(x => x.id === p.d);
   if (!d || !AC.canSeeEntity(actor, d.entity_id)) return bad(res, 404, 'Document not found');
@@ -810,30 +826,30 @@ router.get('/dl/:token', wrap(async (req, res) => {
   if (v.scan?.status === 'infected') return bad(res, 403, 'This file failed the malware scan');
   const buf = await BL.read(p.s, v.sha256);
   if (!buf) return bad(res, 404, 'The stored file is missing — restore it from the backup');
-  await store.transaction(tx => AU.append(tx, p.s, { actor, action: 'document_downloaded', object_type: 'document', object_id: d.id, entity_id: d.entity_id, summary: `Version ${v.v} downloaded` }));
+  if (PT.firstPart(req)) await store.transaction(tx => AU.append(tx, p.s, { actor, action: 'document_downloaded', object_type: 'document', object_id: d.id, entity_id: d.entity_id, summary: `Version ${v.v} downloaded` }));
   res.setHeader('Content-Type', v.mime || 'application/octet-stream');
   res.setHeader('Content-Disposition', `attachment; filename="${EXP.safeName(v.original_name).replace(/"/g, '')}"`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-  res.end(buf);
+  PT.send(req, res, buf);
 }));
 
 /** Evidence file of a workspace record (TDS challan, payment, reconciliation, payroll import, tax-audit payment) */
-async function sendWorkspaceFile(res, p, actor) {
+async function sendWorkspaceFile(req, res, p, actor) {
   const { files } = await S.load(store, p.s, ['files']);
   const f = files.files.find(x => x.id === String(p.d).slice(2));
   if (!f || !AC.canSeeEntity(actor, f.entity_id)) return bad(res, 404, 'File not found');
   if (f.scan?.status === 'infected') return bad(res, 403, 'This file failed the malware scan');
   const buf = await BL.read(p.s, f.sha256);
   if (!buf) return bad(res, 404, 'The stored file is missing — restore it from the backup');
-  await store.transaction(tx => AU.append(tx, p.s, { actor, action: 'evidence_downloaded', object_type: 'file', object_id: f.id, entity_id: f.entity_id, summary: `"${f.original_name}" downloaded` }));
+  if (PT.firstPart(req)) await store.transaction(tx => AU.append(tx, p.s, { actor, action: 'evidence_downloaded', object_type: 'file', object_id: f.id, entity_id: f.entity_id, summary: `"${f.original_name}" downloaded` }));
   res.setHeader('Content-Type', f.mime || 'application/octet-stream');
   res.setHeader('Content-Disposition', `attachment; filename="${EXP.safeName(f.original_name).replace(/"/g, '')}"`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-  return res.end(buf);
+  return PT.send(req, res, buf);
 }
 
 function docAction(right, fn, action) {
@@ -1032,7 +1048,7 @@ router.get('/export/audit.zip', gate(), wrap(async (req, res) => {
   await logExport(req, 'audit.zip', manifest.length);
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', `attachment; filename="compliance_audit_pack_${req.c2.sp}_${U.todayIST()}.zip"`);
-  res.end(EXP.zip(files));
+  PT.send(req, res, EXP.zip(files));   // a large pack is written in slices (a streamed response: online responses over ~4.5 MB fail otherwise)
 }));
 
 // ── Import ────────────────────────────────────────────────────────────────────

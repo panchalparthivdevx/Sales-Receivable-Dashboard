@@ -13,8 +13,60 @@ const d = r => {
 export const clean = p => Object.fromEntries(Object.entries(p || {}).filter(([, v]) => v !== '' && v !== undefined && v !== null && !(Array.isArray(v) && !v.length)).map(([k, v]) => [k, Array.isArray(v) ? v.join(',') : v]));
 export const errMsg = e => e?.response?.data?.error || e?.message || 'Something went wrong';
 
+// ── Large files (server/compliance2/lib/parts.js; 28 Dec 2026) ────────────────
+// Online one request or answer carries about 4.5 MB at most (Vercel), so a file larger than PART goes up in pieces and the
+// upload route gets the joined file exactly as an ordinary upload; stored files come down in pieces too. The same on the office PC.
+const PART = 3 * 1024 * 1024;
+async function inParts(form, mkCfg, onUploadProgress) {
+  if (typeof FormData === 'undefined' || !(form instanceof FormData)) return form;
+  const big = [...form.entries()].filter(([, v]) => v instanceof Blob && v.size > PART);
+  if (big.length !== 1) return form;                                  // every upload of this module carries one file
+  const [key, file] = big[0];
+  const s = d(await axios.post(`${B}/upload-parts`, { name: file.name || 'file', size: file.size, type: file.type || '' }, mkCfg()));
+  for (let i = 0; i < s.parts; i++) {
+    const piece = new FormData();
+    piece.append('part', file.slice(i * s.part_size, (i + 1) * s.part_size), 'part');
+    const done = i * s.part_size;
+    await axios.post(`${B}/upload-parts/${s.upload_id}/${i}`, piece, mkCfg({ timeout: 300000,
+      onUploadProgress: onUploadProgress && (e => { const loaded = Math.min(file.size, done + Math.min(e.loaded || 0, s.part_size)); onUploadProgress({ loaded, total: file.size, progress: loaded / file.size }); }) }));
+  }
+  const out = new FormData();
+  for (const [k, v] of form.entries()) if (k !== key) out.append(k, v);
+  out.append('upload_ref', s.upload_id);
+  return out;
+}
+// the final request names the pieces — its own (tiny) progress would make the bar jump back
+const send = async (method, url, body, extra, mkCfg) => {
+  const b = await inParts(body, mkCfg, extra?.onUploadProgress);
+  return axios[method](url, b, mkCfg(b !== body ? { ...extra, onUploadProgress: undefined } : extra)).then(d);
+};
+const readError = async (e, fallback) => {
+  if (e?.response?.data instanceof Blob) { let msg; try { msg = JSON.parse(await e.response.data.text()).error; } catch (_) { /* not JSON */ } throw new Error(msg || fallback); }
+  throw e;
+};
+/** A stored file fetched in pieces (?part=n) and joined → { blob, name } */
+async function fetchFile(url, mkCfg, fallback) {
+  try {
+    const one = i => axios.get(url, mkCfg({ params: { part: i }, responseType: 'blob', timeout: 300000 }));
+    const first = await one(0);
+    const parts = Number(first.headers['x-c2-parts']) || 1;
+    const bits = [first.data];
+    for (let i = 1; i < parts; i++) bits.push((await one(i)).data);
+    const m = (first.headers['content-disposition'] || '').match(/filename="([^"]+)"/);
+    return { blob: new Blob(bits, { type: first.headers['x-c2-type'] || first.data.type || 'application/octet-stream' }), name: m ? m[1] : 'file' };
+  } catch (e) { return readError(e, fallback); }
+}
+/** Saves a stored file reached through a signed link (/dl/<token>) */
+async function saveFromLink(url) {
+  const { blob, name } = await fetchFile(url, cfg, 'The download failed');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name; a.rel = 'noopener';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+
 const get = (p, params) => axios.get(`${B}${p}`, cfg({ params: clean(params) })).then(d);
-const post = (p, body, extra) => axios.post(`${B}${p}`, body, cfg(extra)).then(d);
+const post = (p, body, extra) => send('post', `${B}${p}`, body, extra, cfg);
 const put = (p, body) => axios.put(`${B}${p}`, body, cfg()).then(d);
 
 export const api = {
@@ -131,9 +183,7 @@ export const api = {
 /** Opens a workspace evidence file through a short-lived signed link */
 export async function openFile(fileId) {
   const { url } = await api.fileUrl(fileId);
-  const a = document.createElement('a');
-  a.href = url; a.rel = 'noopener';
-  document.body.appendChild(a); a.click(); a.remove();
+  await saveFromLink(url);
 }
 
 /** Download from an authenticated route (the login token travels in the header) */
@@ -153,28 +203,19 @@ export async function download(path, params, fallbackName) {
 
 /** A loan document as a blob (PDF / picture) for the in-app preview — the login token travels in the header; the caller revokes the URL */
 export async function loanDocBlobUrl(loanId, docId, v) {
-  try {
-    const r = await axios.get(`${B}/loans/${loanId}/documents/${docId}/v/${v}/inline`, cfg({ responseType: 'blob', timeout: 120000 }));
-    return URL.createObjectURL(r.data);
-  } catch (e) {
-    if (e?.response?.data instanceof Blob) { let msg; try { msg = JSON.parse(await e.response.data.text()).error; } catch (_) { /* not JSON */ } throw new Error(msg || 'The preview could not be opened'); }
-    throw e;
-  }
+  const { blob } = await fetchFile(`${B}/loans/${loanId}/documents/${docId}/v/${v}/inline`, cfg, 'The preview could not be opened');
+  return URL.createObjectURL(blob);
 }
 /** Opens a loan document's file through a short-lived signed link (the original, as uploaded) */
 export async function openLoanDoc(loanId, docId, v) {
   const { url } = await api.loanDocLink(loanId, docId, v);
-  const a = document.createElement('a');
-  a.href = url; a.rel = 'noopener';
-  document.body.appendChild(a); a.click(); a.remove();
+  await saveFromLink(url);
 }
 
 /** Opens a document through a short-lived signed link (valid ~2 minutes, for this user only) */
 export async function openDocument(docId, version) {
   const { url } = await api.linkUrl(docId, version);
-  const a = document.createElement('a');
-  a.href = url; a.rel = 'noopener';
-  document.body.appendChild(a); a.click(); a.remove();
+  await saveFromLink(url);
 }
 
 // ── Notice Management (server/compliance2/notices.js, routes /nm/*) ───────────
@@ -184,7 +225,7 @@ export const setNmAs = v => { nmAs = v || ''; };
 export const getNmAs = () => nmAs;
 const nmCfg = (extra = {}) => { const c = cfg(extra); if (ctx.space === 'demo' && nmAs) c.headers['X-NM-As'] = nmAs; return c; };
 const nget = (p, params) => axios.get(`${B}/nm${p}`, nmCfg({ params: clean(params) })).then(d);
-const npost = (p, body, extra) => axios.post(`${B}/nm${p}`, body, nmCfg(extra)).then(d);
+const npost = (p, body, extra) => send('post', `${B}/nm${p}`, body, extra, nmCfg);
 const nput = (p, body) => axios.put(`${B}/nm${p}`, body, nmCfg()).then(d);
 const nid = id => encodeURIComponent(id);
 export const nm = {
@@ -206,20 +247,16 @@ export const nm = {
   saveMaster: (name, records) => nput(`/settings/master/${name}`, { records }), saveConfig: body => nput('/settings/config', body), saveRoles: body => nput('/settings/roles', body),
   ai: (what, body) => npost(`/ai/${what}`, body || {}),
 };
-const blobError = async (e, fallback) => {
-  if (e?.response?.data instanceof Blob) { let msg; try { msg = JSON.parse(await e.response.data.text()).error; } catch (_) { /* not JSON */ } throw new Error(msg || fallback); }
-  throw e;
-};
+const blobError = readError;
 /** A notice document as a blob (PDF / picture) for the in-app preview; the caller revokes the URL */
 export async function nmDocBlobUrl(id, docId, v) {
-  try { const r = await axios.get(`${B}/nm/notices/${nid(id)}/documents/${docId}/v/${v}/inline`, nmCfg({ responseType: 'blob', timeout: 120000 })); return URL.createObjectURL(r.data); } catch (e) { return blobError(e, 'The preview could not be opened'); }
+  const { blob } = await fetchFile(`${B}/nm/notices/${nid(id)}/documents/${docId}/v/${v}/inline`, nmCfg, 'The preview could not be opened');
+  return URL.createObjectURL(blob);
 }
 /** Opens a notice document (the original file) through a short-lived signed link */
 export async function nmOpenDoc(id, docId, v) {
   const { url } = await nm.linkUrl(id, docId, v);
-  const a = document.createElement('a');
-  a.href = url; a.rel = 'noopener';
-  document.body.appendChild(a); a.click(); a.remove();
+  await saveFromLink(url);
 }
 /** Every current document of a notice as one ZIP */
 export async function nmZip(id, fallbackName) {

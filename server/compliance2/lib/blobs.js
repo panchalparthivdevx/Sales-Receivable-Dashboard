@@ -100,6 +100,65 @@ async function remove(space, sha) {
   try { fs.unlinkSync(fileOf(space, sha)); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
 }
 
+// ── Temporary pieces of a large upload (lib/parts.js; 28 Dec 2026) ─────────────────────────────────────────────────
+// Encrypted like the evidence files, kept apart from them, and deleted once joined (or after a day when abandoned):
+//   office PC   <files>/tmp/<space>/<upload id>/<piece | manifest>.c2p
+//   Vercel      private Blob "compliance2/tmp/<space>/<upload id>/<piece | manifest>.c2p"
+// They are never part of a backup (backup.js copies only the files the documents name by their hash).
+const safeTmp = t => { if (!/^[a-f0-9]{32}\/(?:manifest|\d{1,2})$/.test(t)) throw new Error('Invalid upload piece'); return t; };
+const tmpPrefix = space => `compliance2/tmp/${safeSpace(space)}/`;
+const tmpName = (space, t) => `${tmpPrefix(space)}${safeTmp(t)}.c2p`;
+const tmpDir = space => path.join(opts.dir, 'tmp', safeSpace(space));
+const tmpFile = (space, t) => path.join(tmpDir(space), `${safeTmp(t)}.c2p`);
+
+async function tmpSave(space, t, plain) {
+  const packed = encrypt(space, plain);
+  const b = blob();
+  if (b) { await b.save(tmpName(space, t), packed, 'application/octet-stream'); return; }
+  const file = tmpFile(space, t);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, packed);
+}
+async function tmpRead(space, t) {
+  const b = blob();
+  let packed;
+  if (b) packed = await b.read(tmpName(space, t));
+  else { try { packed = fs.readFileSync(tmpFile(space, t)); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } }
+  return packed ? decrypt(space, packed) : null;
+}
+/** Deletes the pieces (and manifest) of one upload; a piece already gone is no error */
+async function tmpRemove(space, id, parts) {
+  const names = ['manifest', ...Array.from({ length: parts }, (_, i) => String(i))].map(p => `${id}/${p}`);
+  const b = blob();
+  if (b) { await Promise.all(names.map(t => b.remove(tmpName(space, t)).catch(() => null))); return; }
+  for (const t of names) { try { fs.unlinkSync(tmpFile(space, t)); } catch (e) { if (e.code !== 'ENOENT') throw e; } }
+  try { fs.rmdirSync(path.join(tmpDir(space), id)); } catch (_) { /* not empty or already gone */ }
+}
+/** Deletes pieces older than olderThanMs (uploads that were never finished) → how many were deleted */
+async function tmpSweep(space, olderThanMs, nowMs = Date.now()) {
+  let n = 0;
+  const b = blob();
+  if (b) {
+    if (typeof b.list !== 'function') return 0;
+    for (const x of await b.list(tmpPrefix(space))) {
+      if (nowMs - new Date(x.uploadedAt).getTime() > olderThanMs) { await b.remove(x.pathname).catch(() => null); n++; }
+    }
+    return n;
+  }
+  const root = tmpDir(space);
+  if (!fs.existsSync(root)) return 0;
+  for (const id of fs.readdirSync(root)) {
+    if (!/^[a-f0-9]{32}$/.test(id)) continue;
+    const dir = path.join(root, id);
+    for (const f of fs.readdirSync(dir)) {
+      const file = path.join(dir, f);
+      if (nowMs - fs.statSync(file).mtimeMs > olderThanMs) { fs.unlinkSync(file); n++; }
+    }
+    try { fs.rmdirSync(dir); } catch (_) { /* still has newer pieces */ }
+  }
+  return n;
+}
+
 const options = () => ({ ...opts });
 
-module.exports = { configure, options, save, read, exists, remove, status, encrypt, decrypt };
+module.exports = { configure, options, save, read, exists, remove, status, encrypt, decrypt, tmpSave, tmpRead, tmpRemove, tmpSweep };
