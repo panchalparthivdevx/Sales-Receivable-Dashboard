@@ -16,6 +16,87 @@ const MANUAL = [
 const SRC = { import: ['from the Excel import', 'blue'], manual: ['edited here', 'green'] };
 const full = { ...S.input, width: '100%' };
 
+// ─── The same client at other branches (asked 29 Dec 2026) ───
+// A client row is one Zoho customer at one branch. The same client at another branch is either the same Zoho customer invoiced from
+// that branch, or (as Zoho is often kept here) a separate Zoho customer whose name carries the branch: "MANUBHAI & SHAH LLP - Rajkot",
+// "Divyarajsinh Rana_CapitalOne". The name is compared without that branch part: what follows the first " - ", "– ", "_", or a bare
+// "-" right after a legal word ("ETERNAL LIMITED-Pune"); a "-" inside a name ("DATA-CORE", "E-COMMERCE") is kept.
+const LEGAL_END = /\b(LIMITED|LTD|LLP|PVT|PRIVATE|INC|LLC|CORPORATION|CORP|COMPANY|CO|UNIVERSITY|TRUST|FOUNDATION)\.?$/i;
+const SHORT = { LTD: 'LIMITED', PVT: 'PRIVATE' };
+/** A name without its branch part, as a comparable key ("MANUBHAI & SHAH LLP -Rajkot" → "MANUBHAIANDSHAHLLP"); null if too short to trust */
+export function nameKey(name) {
+  const s = String(name || '').replace(/\s+/g, ' ').trim();
+  const re = /\s[-–—]\s?|[-–—]\s|[–—]|_|-/g;
+  let m, cut = -1;
+  while ((m = re.exec(s))) {
+    if (m[0] === '-' && !LEGAL_END.test(s.slice(0, m.index).trim())) continue;
+    cut = m.index; break;
+  }
+  const words = (cut > 0 ? s.slice(0, cut) : s).toUpperCase().replace(/&/g, ' AND ').replace(/[^A-Z0-9 ]+/g, ' ').split(' ').filter(Boolean).map(w => SHORT[w] || w);
+  const key = words.join('');
+  return key.length >= 6 ? key : null;
+}
+const namesOf = c => [c.zoho_cname, c.client, ...(c.links || []).map(l => l.cname)];
+/** This client's rows at every branch (this one first, then by branch): [{ c, self, how }] — same company only */
+export function branchRows(c, all) {
+  const custs = new Set((c.links || []).map(l => l.cust).filter(Boolean));
+  const keys = new Set(namesOf(c).map(nameKey).filter(Boolean));
+  const out = [];
+  for (const x of all) {
+    if (x.company !== c.company) continue;
+    if (x.key === c.key) { out.push({ c: x, self: true }); continue; }
+    const cust = (x.links || []).some(l => custs.has(l.cust));
+    if (cust || namesOf(x).some(n => { const k = nameKey(n); return k && keys.has(k); })) out.push({ c: x, how: cust ? 'same Zoho customer' : 'same name in Zoho' });
+  }
+  return out.sort((a, b) => (b.self ? 1 : 0) - (a.self ? 1 : 0) || String(a.c.branch || '').localeCompare(String(b.c.branch || '')) || String(a.c.client).localeCompare(String(b.c.client)));
+}
+
+/** "Billed from N branches": the client's rows at every branch; a click on another branch opens that one (and shows it in the table) */
+function BranchesCard({ c, view, onGo }) {
+  const all = view.groups.flatMap(g => g.clients);
+  const list = branchRows(c, all);
+  if (list.length < 2) return null;
+  const cols = columnsOf(view);
+  const groupName = k => (GROUPS.find(g => g[0] === k) || [k, k])[1];
+  const sums = x => ({
+    billing: x.contracts.reduce((s, k) => s + (Number(k.now && k.now.monthly_amount) || 0), 0),
+    n: cols.reduce((s, m) => s + ((x.cells[m] && x.cells[m].n) || 0), 0),
+    out: cols.reduce((s, m) => s + ((x.cells[m] && x.cells[m].out) || 0), 0),
+  });
+  const rows = list.map(r => ({ ...r, ...sums(r.c) }));
+  const tot = rows.reduce((t, r) => ({ billing: t.billing + r.billing, n: t.n + r.n, out: t.out + r.out }), { billing: 0, n: 0, out: 0 });
+  const nb = new Set(list.map(r => r.c.branch || '')).size;
+  const td = { ...S.td, padding: '0.35rem 0.5rem' };
+  return (
+    <div style={S.card} data-branches-card="1"><div style={S.cardBody}>
+      <div style={{ fontWeight: 700, fontSize: '0.84rem', marginBottom: 6 }}>Billed from {nb} branch{nb === 1 ? '' : 'es'}{list.length !== nb ? <span style={{ ...S.small, fontWeight: 400 }}> · {list.length} client rows</span> : null}</div>
+      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <thead><tr>{['Branch', 'Name in Zoho', 'Monthly Billing', 'Invoices', 'Outstanding'].map(h => <th key={h} style={{ ...S.th, padding: '0.35rem 0.5rem', ...(h === 'Branch' || h === 'Name in Zoho' ? {} : C.num) }}>{h}</th>)}</tr></thead>
+        <tbody>
+          {rows.map(r => (
+            <tr key={r.c.key} data-branch-of={r.c.key} style={r.self ? { background: '#F3F7F5' } : undefined}>
+              <td style={td}>
+                {r.self ? <b>{r.c.branch || 'No branch'}</b> : onGo
+                  ? <button type="button" style={{ ...C.link, fontWeight: 600, textAlign: 'left' }} title={`Open ${r.c.client} at ${r.c.branch || 'no branch'} — its details here and its row in the table`} onClick={() => onGo(r.c)}>{r.c.branch || 'No branch'}</button>
+                  : (r.c.branch || 'No branch')}
+                {r.self ? <span style={S.small}> · shown now</span> : null}
+                {r.c.group !== c.group ? <div><Tag tone="blue">{groupName(r.c.group)}</Tag></div> : null}
+              </td>
+              <td style={{ ...td, fontSize: '0.74rem' }}>{r.c.zoho_cname || r.c.client}{r.how ? <div style={S.small}>{r.how}</div> : null}</td>
+              <td style={{ ...td, ...C.num }}>{r.billing ? inr(r.billing) : ''}</td>
+              <td style={{ ...td, ...C.num }}>{r.n || ''}</td>
+              <td style={{ ...td, ...C.num, fontWeight: 600 }}>{r.n ? inr(r.out) : ''}</td>
+            </tr>
+          ))}
+          <tr style={C.groupRow}><td style={{ ...td, fontWeight: 700 }} colSpan={2}>All {nb} branch{nb === 1 ? '' : 'es'}</td>
+            <td style={{ ...td, ...C.num, fontWeight: 700 }}>{inr(tot.billing)}</td><td style={{ ...td, ...C.num, fontWeight: 700 }}>{tot.n}</td><td style={{ ...td, ...C.num, fontWeight: 700 }}>{inr(tot.out)}</td></tr>
+        </tbody>
+      </table>
+      <div style={{ ...S.small, marginTop: 6 }}>The same client = the same Zoho customer, or the same name in Zoho without its branch part (e.g. "MANUBHAI & SHAH LLP - Rajkot"). Monthly Billing as in force today; Invoices and Outstanding in the months shown. {onGo ? 'Click a branch to open that one.' : ''}</div>
+    </div></div>
+  );
+}
+
 function ManualFields({ f, set, src = {} }) {
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 10 }}>
@@ -79,7 +160,7 @@ export function CustomerPicker({ company, value, onChange }) {
   );
 }
 
-export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged, onDrill, onEdit }) {
+export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged, onDrill, onEdit, onGo }) {
   const init = () => ({ group: c.group, client_label: c.client_label, branch_label: c.branch_label, notes: c.notes });
   const [f, setF] = useState(init);
   const [links, setLinks] = useState(c.links);
@@ -111,6 +192,7 @@ export function ClientDrawer({ client: c, view, meta, rights, onClose, onChanged
   return (
     <Drawer title={c.client} sub={`${c.branch || 'No branch'} · ${GROUPS.find(g => g[0] === c.group)[1]}${Object.keys(view.statuses || {}).length > 1 ? ` · ${c.company_name}` : ''}`} onClose={onClose}>
       {err && <div style={S.error}>{err}</div>}
+      <BranchesCard c={c} view={view} onGo={onGo ? x => { if ((changed.length || linksChanged) && !window.confirm('Your changes to this client are not saved. Open the other branch anyway?')) return; onGo(x); } : null} />
       <div style={S.card}><div style={S.cardBody}>
         <div style={{ fontWeight: 700, fontSize: '0.84rem', marginBottom: 6 }}>Zoho records <Link2 size={12} style={{ verticalAlign: '-1px' }} /></div>
         {!links.length && <div style={S.notice}>Not linked to a Zoho customer — no invoice figures can come in until a Zoho customer (and branch) is linked.</div>}

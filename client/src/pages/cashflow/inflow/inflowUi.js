@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { S, Tag, dtm } from '../../billbooking/ui';
-import { cf, errMsg, inr, inr2, dmy, monthLabel, longMonth, columnsOf } from '../cfApi';
+import { cf, errMsg, inr, inr2, dmy, monthLabel, longMonth, columnsOf, isPeriod } from '../cfApi';
 import { C, Modal } from '../cfUi';
 
 // Shared pieces of the Inflow tabs (Cashflow Summary, Bank Balances, Client Receivables, Other Inflows)
@@ -162,8 +162,9 @@ export function InflowDrill({ drill, view, onClose, onTab }) {
     const c = drill.client;
     const b = c.budget && c.budget[month];
     title = `${c.client}${c.branch ? ` — ${c.branch}` : ''}`;
+    // the combined months block (29 Dec 2026) has no Monthly Billing or Difference: only its invoices
     body = (<>
-      <div style={{ ...S.small, marginBottom: 6 }}>
+      {!isPeriod(month) && <div style={{ ...S.small, marginBottom: 6 }}>
         <div>Monthly Billing / Contract Amount / Budgeted Amount for {longMonth(month)}: <b>{b ? inr2(b.amount) : 'not entered'}</b></div>
         {(() => { const basic = (c.cells[month] && c.cells[month].basic) || 0, d = diffOf(b && b.amount, basic);
           return d === null ? null : <div data-diff="client">Difference: Monthly Billing {inr2(b ? b.amount : 0)} less Basic Amount {inr2(basic)} = <b style={d < -0.5 ? { color: '#B91C1C' } : {}}>{inr2(d)}</b></div>; })()}
@@ -180,7 +181,7 @@ export function InflowDrill({ drill, view, onClose, onTab }) {
             </div>
           );
         })}
-      </div>
+      </div>}
       <InvoiceTable keys={(c.cells[month] && c.cells[month].invoices) || []} view={view} showClient={false} />
     </>);
   } else if (kind === 'list') {
