@@ -7,7 +7,6 @@ const BASE = `/api`;
 // ── Permission module definitions (mirrors server/auth.js MODULES, in sidebar order) ───────────
 // The server's list is the master: anything it has that is missing here is still shown (see mergeModules).
 const MODULES = {
-  fpa:          { label: 'FP&A — Financial Model', note: 'with Baseline Closure, CFO Approval, Mgmt Closure, Mgmt Inputs', sections: {} },
   cashflow: {
     label: 'Management Cash Flow',
     sections: {

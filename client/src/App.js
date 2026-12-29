@@ -21,11 +21,6 @@ import BudgetVsActual from './pages/BudgetVsActual';
 import { MSMECompanies } from './pages/MSMECompliance';
 import GSTDashboard from './pages/GSTDashboard';
 import SyncMonitor from './pages/SyncMonitor';
-import FPADashboard from './pages/FPADashboard';
-import Step15DWorkspace from './pages/Step15DWorkspace';
-import Step15FWorkspace from './pages/Step15FWorkspace';
-import Step15GWorkspace from './pages/Step15GWorkspace';
-import Step15HWorkspace from './pages/Step15HWorkspace';
 import FinanceOverview from './pages/FinanceOverview';
 import ComplianceDashboard from './pages/ComplianceDashboard';
 import Compliance2 from './pages/Compliance2';
@@ -84,11 +79,6 @@ function AppInner() {
           onToggle={() => setSidebarOpen(o => !o)}
         />
         <div style={{ flex: 1, marginLeft: sidebarW, transition: 'margin-left 0.2s ease', minWidth: 0 }}>
-          {page === 'fpa'          && hasModule('fpa')           && <FPADashboard />}
-          {page === 'fpa-step15d'  && hasModule('fpa')           && <Step15DWorkspace />}
-          {page === 'fpa-step15f'  && hasModule('fpa')           && <Step15FWorkspace />}
-          {page === 'fpa-step15g'  && hasModule('fpa')           && <Step15GWorkspace />}
-          {page === 'fpa-step15h'  && hasModule('fpa')           && <Step15HWorkspace />}
           {page === 'finance-overview' && (hasModule('sales') || hasModule('purchase')) && <FinanceOverview />}
           {/* Granted explicitly (the server checks the same) */}
           {page === 'cashflow' && (user.role === 'admin' || user.permissions?.cashflow?.enabled === true) && <CashFlow />}

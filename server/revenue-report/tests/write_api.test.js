@@ -12,6 +12,9 @@ const H = require('./helpers');
 const ZW = require('../lib/zohoWrite');
 const C = require('../lib/config');
 
+// These tests read the whole year from Zoho, as every year but FY 2026-27 does; upload.test.js covers FY 2026-27's uploaded Excel part
+for (const k of Object.keys(C.UPLOADED_PERIODS)) delete C.UPLOADED_PERIODS[k];
+
 const TODAY = () => new Date('2026-12-25T06:30:00Z');
 
 /** Zoho stand-in for writes over the same world as the reader: GET / PUT, every call recorded */

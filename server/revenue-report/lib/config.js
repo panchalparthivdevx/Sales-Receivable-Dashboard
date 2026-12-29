@@ -106,6 +106,20 @@ const EXCLUDED_ACCOUNTS = {
 };
 const excludedOf = company => new Set(Object.keys(EXCLUDED_ACCOUNTS[company] || {}));
 
+/**
+ * The part of a financial year that comes from the user's own Excel instead of Zoho Books (29 Dec 2026: the user prepared April–September
+ * 2026, Q1 + Q2 of FY 2026-27, by hand; Zoho from 1 October 2026). Always from the year's first day; Zoho is read from the next day.
+ * A year not listed here comes wholly from Zoho.
+ */
+const UPLOADED_PERIODS = { 'FY 2026-27': { to: '2026-09-30', label: 'April–September 2026 (Q1 + Q2)' } };
+const nextDay = d => new Date(Date.parse(`${d}T00:00:00Z`) + 86400e3).toISOString().slice(0, 10);
+const uploadedPeriodOf = fy => {
+  const u = UPLOADED_PERIODS[fy.label];
+  return u && u.to >= fy.from && u.to < fy.to ? { from: fy.from, to: u.to, label: u.label, zoho_from: nextDay(u.to) } : null;
+};
+/** The dates read from Zoho: the year, less the uploaded part (fy_from = the year's own first day) */
+const zohoWindowOf = fy => { const u = uploadedPeriodOf(fy); return { ...fy, from: u ? u.zoho_from : fy.from, fy_from: fy.from }; };
+
 const DEFAULTS = {
   pace_ms: 1000,               // invoice / credit note details: ~60 calls a minute (Zoho allows 150 a minute per organisation)
   ledger_pace_ms: 4000,        // the account-transactions report has its own low limit (blocked 1 h at ~80/min; 15/min is safe)
@@ -114,4 +128,4 @@ const DEFAULTS = {
   journals_hours: 20,          // revenue journals (ledger report) about once a day
 };
 
-module.exports = { EXCLUDED_ACCOUNTS, excludedOf, COMPANIES, companyById, isGroupCustomer, todayIST, fyOf, COLUMNS, COLUMN, CF_LABELS, LINE_SEAT_LABELS, ITEM_MASTER_LABELS, LINE_MONTH_TAG, norm, STATE_CODES, DEFAULTS };
+module.exports = { UPLOADED_PERIODS, uploadedPeriodOf, zohoWindowOf, nextDay, EXCLUDED_ACCOUNTS, excludedOf, COMPANIES, companyById, isGroupCustomer, todayIST, fyOf, COLUMNS, COLUMN, CF_LABELS, LINE_SEAT_LABELS, ITEM_MASTER_LABELS, LINE_MONTH_TAG, norm, STATE_CODES, DEFAULTS };

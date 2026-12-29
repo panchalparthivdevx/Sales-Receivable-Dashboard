@@ -11,11 +11,14 @@
  * (Category, Final Number of Seat, Discount, TDS, and fields a company does not have) is kept in the dashboard. Every edit is logged.
  *
  * Reading Zoho: lib/sync.js (GET only). Writing Zoho: lib/zohoWrite.js. Rows: lib/rows.js.
+ * The user's own Excel for the first part of the year (29 Dec 2026: April–September 2026; Zoho from 1 October): lib/upload.js —
+ * POST /upload (dry_run = check only), DELETE /upload/:id; edit right. The uploaded rows are shown as they are, not edited here.
  */
 
 'use strict';
 
 const express = require('express');
+const multer = require('multer');
 const XLSX = require('xlsx');
 
 const { loadUsers } = require('../auth');
@@ -25,10 +28,14 @@ const C = require('./lib/config');
 const R = require('./lib/rows');
 const SY = require('./lib/sync');
 const ZW = require('./lib/zohoWrite');
+const UP = require('./lib/upload');
 const ZR = require('../gstr2b/lib/zohoRead');
 
 const router = express.Router();
 const IS_VERCEL = !!process.env.VERCEL;
+// online a request may carry 4.5 MB at most; the page sends only the sheet's values (a few hundred KB for half a year)
+const UPLOAD_MAX_MB = IS_VERCEL ? 4 : 25;
+const uploadParser = multer({ storage: multer.memoryStorage(), limits: { fileSize: UPLOAD_MAX_MB * 1024 * 1024, files: 1 } }).single('file');
 
 // ── Wiring ────────────────────────────────────────────────────────────────────
 let ctx = null;
@@ -77,14 +84,19 @@ function gate(right) {
 // ── Rows (kept in memory until the data or the edits change) ─────────────────
 let version = 0;
 const memo = new Map();
+const uploadedPeriod = () => C.uploadedPeriodOf(need().sync.fyNow());
 async function companyRows(company) {
   const st = (await store.read(`status_${company}`, null)) || {};
   const ov = (await store.read(`ov_${company}`, null)) || { v: 0, rows: {} };
-  const stamp = `${st.last_step_at || ''}|${st.progress_at || ''}|${ov.v || 0}|${version}`;
+  const period = uploadedPeriod();
+  const stamp = `${st.last_step_at || ''}|${st.progress_at || ''}|${ov.v || 0}|${await UP.stamp(company)}|${period ? period.to : ''}|${version}`;
   const m = memo.get(company);
   if (m && m.stamp === stamp) return m;
   const data = await need().sync.loadCompany(company);
-  const out = { stamp, data, rows: R.buildCompanyRows(company, data, ov.rows || {}), obs: R.observed(data) };
+  const upRows = await UP.loadRows(company, period);
+  // Zoho's rows (from the day after the uploaded period) and the Excel's; a Zoho credit note the Excel already counts is left out
+  const { rows, cn_in_file } = UP.combine(R.buildCompanyRows(company, data, ov.rows || {}), upRows);
+  const out = { stamp, data, rows, obs: R.observed(data), uploaded: upRows.length, cn_in_file };
   memo.set(company, out);
   return out;
 }
@@ -104,10 +116,11 @@ const clientRow = r => { const o = { ...r }; delete o._cn_links; return o; };
 // ── Routes ────────────────────────────────────────────────────────────────────
 router.get('/meta', gate(), wrap(async (req, res) => {
   const fy = need().sync.fyNow();
+  const period = uploadedPeriod();
   const companies = [];
   for (const co of C.COMPANIES) {
     const st = (await store.read(`status_${co.id}`, null)) || {};
-    const { data, obs } = await companyRows(co.id);
+    const { data, obs, uploaded, cn_in_file } = await companyRows(co.id);
     const meta = data.meta || {};
     const cf = {};
     for (const col of R.CF_COLS) { const f = (meta.cf_cols || {})[col]; cf[col] = f ? { type: f.type, options: f.options || [] } : null; }
@@ -119,9 +132,11 @@ router.get('/meta', gate(), wrap(async (req, res) => {
         creditnotes: st.creditnotes || 0, remaining: st.remaining || 0, last_step_at: st.last_step_at || null, last_complete_at: st.last_complete_at || null,
         journals: st.journals || null, errors: st.errors || [], meta_at: meta.at || null },
       options: { cf, accounts: (meta.accounts || []).filter(a => a.active).map(a => ({ id: a.id, name: a.name })), months, seat: !!obs.seat_cf.inv },
+      uploaded: { rows: uploaded, cn_in_file },
     });
   }
-  res.json({ fy, companies, columns: C.COLUMNS, can_edit: !!req.rr.edit, admin: !!req.rr.admin });
+  res.json({ fy, zoho_from: C.zohoWindowOf(fy).from, upload: period ? await UP.overview(period) : null, upload_max_mb: UPLOAD_MAX_MB,
+    companies, columns: C.COLUMNS, can_edit: !!req.rr.edit, admin: !!req.rr.admin });
 }));
 
 router.get('/rows', gate(), wrap(async (req, res) => {
@@ -229,6 +244,7 @@ router.post('/edit', gate('edit'), wrap(async (req, res) => {
   const { rows, data, obs } = await companyRows(co.id);
   const row = rows.find(r => r.key === key);
   if (!row) return bad(res, 404, 'That row is no longer in the report — refresh and try again');
+  if (row.kind === 'up') return bad(res, 400, 'This row comes from your uploaded Excel — correct the file and upload it again.');
   if (row._ro) return bad(res, 400, 'This row has no lines (void, or its details are still being read from Zoho)');
   const value = clear ? null : cleanValue(col, req.body.value);
   const from = row[col];
@@ -278,6 +294,57 @@ router.get('/audit', gate('edit'), wrap(async (req, res) => {
   if (req.query.company) list = list.filter(x => x.company === req.query.company);
   list.sort((a, b) => String(b.at).localeCompare(String(a.at)));
   res.json({ entries: list.slice(0, 500) });
+}));
+
+// ── The user's Excel for the first part of the year (lib/upload.js) ─────────────
+const MON = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const monLabel = m => `${MON[Number(m.slice(5, 7))]}-${m.slice(2, 4)}`;
+router.post('/upload', gate('edit'), (req, res, next) => uploadParser(req, res, e => {
+  if (!e) return next();
+  if (e.code === 'LIMIT_FILE_SIZE') return bad(res, 413, `The file is larger than ${UPLOAD_MAX_MB} MB.`);
+  return bad(res, 400, e.message);
+}), wrap(async (req, res) => {
+  const fy = need().sync.fyNow();
+  const period = uploadedPeriod();
+  if (!period) return bad(res, 400, `${fy.label} comes wholly from Zoho Books — there is no part of the year to upload.`);
+  if (!req.file || !req.file.buffer || !req.file.buffer.length) return bad(res, 400, 'Choose the Excel file');
+  if (!/\.(xlsx|xlsm|xlsb|xls)$/i.test(req.file.originalname || '')) return bad(res, 400, 'Upload an Excel file (.xlsx)');
+  const parsed = UP.parseWorkbook(req.file.buffer, period);
+  const summary = UP.summarise(parsed.rows);
+  const before = await UP.overview(period);
+  const replaces = [];
+  for (const [co, s] of Object.entries(summary)) {
+    for (const m of Object.keys(s.months).sort()) {
+      const held = before.companies[co].months[m];
+      if (held) replaces.push({ co, month: m, file: (before.files.find(f => f.id === held.file_id) || {}).name || '', rows: held.rows || 0 });
+    }
+  }
+  const name = String(req.file.originalname || 'upload.xlsx').slice(0, 200);
+  const preview = { file: { name, size: req.file.size }, period, sheet: parsed.sheet || '', header_row: parsed.header_row || null, rows: parsed.rows.length, summary,
+    skipped: parsed.skipped || {}, errors: parsed.errors, error_count: parsed.error_count, warnings: parsed.warnings, replaces, missing: parsed.missing || [] };
+  const dry = String((req.body && req.body.dry_run) || '') === '1';
+  if (dry) return res.json({ ...preview, saved: false });
+  if (parsed.error_count) return res.status(400).json({ ...preview, saved: false, error: `Nothing was saved: ${parsed.errors[0]}${parsed.error_count > 1 ? ` (and ${parsed.error_count - 1} more)` : ''}` });
+  const r = await UP.save(parsed, { name, size: req.file.size, by: byName(req) });
+  version++;
+  const cos = Object.keys(summary);
+  const months = [...new Set(Object.values(summary).flatMap(s => Object.keys(s.months)))].sort();
+  await audit({ by: byName(req), company: cos.length === 1 ? cos[0] : 'all', key: `upload:${r.file_id}`, number: name, col: 'upload', from: null,
+    to: `${parsed.rows.length} rows, ${monLabel(months[0])} to ${monLabel(months[months.length - 1])}`, saved_to: 'upload' });
+  res.json({ ...preview, saved: true, file_id: r.file_id });
+}));
+
+router.delete('/upload/:id', gate('edit'), wrap(async (req, res) => {
+  const id = String(req.params.id || '');
+  if (!/^f[a-z0-9]{4,40}$/.test(id)) return bad(res, 400, 'Unknown upload');
+  const period = uploadedPeriod();
+  const f = period ? (await UP.overview(period)).files.find(x => x.id === id) : null;
+  const r = await UP.remove(id);
+  if (!r.found) return bad(res, 404, 'That upload is no longer there — refresh the page');
+  version++;
+  await audit({ by: byName(req), company: f && Object.keys(f.companies).length === 1 ? Object.keys(f.companies)[0] : 'all', key: `upload:${id}`, number: (f && f.name) || id,
+    col: 'upload', from: `${r.removed} rows`, to: null, saved_to: 'upload_removed' });
+  res.json({ ok: true, removed: r.removed });
 }));
 
 // Read Zoho now (edit right): one step per company in the background

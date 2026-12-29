@@ -10,6 +10,9 @@ const SY = require('../lib/sync');
 const R = require('../lib/rows');
 const C = require('../lib/config');
 
+// These tests read the whole year from Zoho, as every year but FY 2026-27 does; upload.test.js covers FY 2026-27's uploaded Excel part
+for (const k of Object.keys(C.UPLOADED_PERIODS)) delete C.UPLOADED_PERIODS[k];
+
 const TODAY = () => new Date('2026-12-25T06:30:00Z');
 const FAST = { pace_ms: 0, ledger_pace_ms: 0 };
 

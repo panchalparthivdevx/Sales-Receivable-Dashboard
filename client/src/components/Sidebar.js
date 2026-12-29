@@ -3,18 +3,12 @@ import {
   TrendingUp, ShoppingCart, Receipt, Percent,
   Landmark, Users, ShieldCheck, BarChart3,
   ChevronLeft, ChevronRight, ChevronDown, GitMerge, ClipboardList,
-  Settings, LogOut, CreditCard, TrendingDown, Inbox, Activity, BookOpen, Target, BadgeCheck, RefreshCw, Layers, CheckSquare,
+  Settings, LogOut, CreditCard, TrendingDown, Inbox, Activity, BookOpen, Target, BadgeCheck, RefreshCw,
   ScanText, GitCompareArrows, FileCheck2, Building2, Repeat, Wallet,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 
 const NAV = [
-  { id: 'fpa',          label: 'FP&A — Financial Model', icon: Layers,        live: true,  module: 'fpa'         },
-  { id: 'fpa-step15d',  label: '⚙ Baseline Closure',     icon: Target,        live: true,  module: 'fpa',  sub: true },
-  { id: 'fpa-step15f',  label: '✓ CFO Approval',          icon: CheckSquare,   live: true,  module: 'fpa',  sub: true },
-  { id: 'fpa-step15g',  label: '⚡ Mgmt Closure',         icon: Activity,      live: true,  module: 'fpa',  sub: true },
-  { id: 'fpa-step15h',  label: '📋 Mgmt Inputs',          icon: ClipboardList, live: true,  module: 'fpa',  sub: true },
-  null,
   { id: 'finance-overview', label: 'Finance Overview',     icon: BarChart3,    live: true,  module: 'sales'       },
   // grantOnly: shown only to admins and to users ticked for it in User Settings
   { id: 'cashflow',     label: 'Management Cash Flow',  icon: Wallet,       live: true,  module: 'cashflow', grantOnly: true },

@@ -121,7 +121,6 @@ const MODULES = {
   budget:      { label: 'Budget vs. Actual', sections: {} },
   portal:      { label: 'Finance Portal', sections: {} },
   activity:    { label: 'Activity Tracker', sections: {} },
-  fpa:         { label: 'FP&A — Financial Model', sections: {} },
 };
 
 function allPerms() {

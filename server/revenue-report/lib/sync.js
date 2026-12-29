@@ -1,7 +1,10 @@
 /**
  * Revenue Report — reading Zoho Books (GET only, through the shared paced reader server/gstr2b/lib/zohoRead.js) for each company.
  *
- *   window          the current financial year (April–March, India time). A new year starts the copy afresh.
+ *   window          the current financial year (April–March, India time), less the part the user uploads as an Excel (config.js
+ *                   UPLOADED_PERIODS — FY 2026-27: Zoho from 1 October 2026). A new year starts the copy afresh; when the window starts
+ *                   later, what Zoho gave for the days before leaves the copy at once (no Zoho call); when it starts earlier, the whole year
+ *                   is listed again.
  *   lists           GET /invoices and /creditnotes (Status.All). The whole year is listed about once a day, newest created first
  *                   (created_time: paging by date loses documents that share a date); in between only documents changed since the
  *                   last reading (last_modified_time). Documents gone from a complete list are confirmed one by one before they leave.
@@ -41,6 +44,7 @@ const jrDef = () => ({ at: '', fy: '', cycle_at: '', todo: null, seen: {}, sig: 
 function create({ zr, log = console, now = () => new Date(), settings = {} } = {}) {
   const S = { ...C.DEFAULTS, ...settings };
   const fyNow = () => C.fyOf(C.todayIST(now()));
+  const windowNow = () => C.zohoWindowOf(fyNow());
   const errText = e => (zr.errText ? zr.errText(e) : e.message);
   const isGone = e => !!(zr.isGone && zr.isGone(e));
 
@@ -67,7 +71,34 @@ function create({ zr, log = console, now = () => new Date(), settings = {} } = {
     const jr = (await store.read(`jr_${company}`, null)) || jrDef();
     const meta = (await store.read(`meta_${company}`, null)) || {};
     const status = (await store.read(`status_${company}`, null)) || {};
-    return { idx, invoices, creditnotes, journals: jr.journals || {}, jr, meta, status };
+    // zoho_from: rows.js shows nothing Zoho dated earlier (the uploaded Excel has those days), even before the next step prunes the copy
+    return { idx, invoices, creditnotes, journals: jr.journals || {}, jr, meta, status, zoho_from: windowNow().from };
+  }
+
+  /**
+   * The Zoho window starts on another day than the copy was read for (idx.from). Later: what Zoho gave for the days before leaves the
+   * copy now (no Zoho call). Earlier: the lists are read in full again (the next step) and the details of what they add.
+   */
+  async function moveWindow(company, idx, win) {
+    const was = idx.from || win.fy_from;
+    if (win.from > was) {
+      const early = d => String(d || '') < win.from;
+      const fromMonth = win.from.slice(0, 7);
+      for (const m of [...(idx.months || [])]) {
+        if (m < fromMonth) { await store.remove(`inv_${company}_${m}`); idx.months = idx.months.filter(x => x !== m); }
+        else if (m === fromMonth) await store.update(`inv_${company}_${m}`, { invoices: {} }, x => { for (const [id, d] of Object.entries(x.invoices || {})) if (early(d.date)) delete x.invoices[id]; });
+      }
+      for (const [id, r] of Object.entries(idx.inv)) if (early(r.date)) { delete idx.inv[id]; delete idx.inv_sig[id]; delete idx.inv_month[id]; }
+      for (const [id, m] of Object.entries(idx.inv_month)) if (m < fromMonth) delete idx.inv_month[id];
+      await store.update(`cn_${company}`, { creditnotes: {} }, x => { for (const [id, d] of Object.entries(x.creditnotes || {})) if (early(d.date)) delete x.creditnotes[id]; });
+      for (const [id, r] of Object.entries(idx.cn)) if (early(r.date)) { delete idx.cn[id]; delete idx.cn_sig[id]; }
+      await store.update(`jr_${company}`, jrDef(), j => {
+        for (const [id, d] of Object.entries(j.journals || {})) if (early(d.date)) { delete j.journals[id]; if (j.sig) delete j.sig[id]; }
+      });
+    } else {
+      idx.inv_full_at = ''; idx.cn_full_at = '';
+    }
+    idx.from = win.from;
   }
 
   async function clearCompany(company, idx) {
@@ -123,11 +154,12 @@ function create({ zr, log = console, now = () => new Date(), settings = {} } = {
     let reachedEnd = false;
     let maxLmt = Number(idx[`${kind}_hwm`]) || 0;
     const inWin = r => r.date >= fy.from && r.date <= fy.to;
+    const yearFrom = fy.fy_from || fy.from;          // the listing goes on through the whole year (the Excel part too) before it stops
     if (full) {
       let quiet = 0;
       const r = await zr.list(co.org_id, D.path, D.key, { filter_by: 'Status.All', sort_column: 'created_time', sort_order: 'D' }, { paceMs, maxPages: 300, onPage: rows => {
         let any = false;
-        for (const x of rows) { maxLmt = Math.max(maxLmt, lmtMs(x.last_modified_time)); if (inWin(x)) { listed.set(String(x[D.id]), x); any = true; } else if (x.date >= fy.from) any = true; }
+        for (const x of rows) { maxLmt = Math.max(maxLmt, lmtMs(x.last_modified_time)); if (inWin(x)) { listed.set(String(x[D.id]), x); any = true; } else if (x.date >= yearFrom) any = true; }
         quiet = any ? 0 : quiet + 1;
         if (quiet >= 2) { reachedEnd = true; return false; }     // two pages created before the year began: the year is behind us
         return room(1);
@@ -160,7 +192,7 @@ function create({ zr, log = console, now = () => new Date(), settings = {} } = {
     if (jr.blocked_until && Date.parse(jr.blocked_until) > Date.now()) return { skipped: 'blocked' };
     // every income and other-income account, less those the user left out (compact.js revenueAccountIds, config.js EXCLUDED_ACCOUNTS)
     const accounts = [...K.revenueAccountIds(meta.accounts, C.excludedOf(co.id))].sort();
-    const accKey = `v3|${accounts.join(',')}`;
+    const accKey = `v3|${fy.from}|${accounts.join(',')}`;       // fy = the Zoho window: a new first day reads the ledgers again
     const due = force || !jr.at || ageMs(jr.at) > S.journals_hours * HOUR || jr.acc_key !== accKey;   // an account added or left out: read again now
     if (!jr.todo && !due) return { skipped: 'fresh' };
     if (!jr.todo) {
@@ -233,9 +265,10 @@ function create({ zr, log = console, now = () => new Date(), settings = {} } = {
     const room = (calls, pace = paceMs) => Date.now() < until - calls * pace - 1500;
     let fetched = 0, queued = 0, idx = null, lists = {}, jstat = null;
     try {
-      const fy = fyNow();
+      const fy = windowNow();                   // the financial year less the part the user uploads (fy.from = Zoho's first day)
       idx = await store.read(`idx_${company}`, idxDef());
       if (idx.fy !== fy.label) { await clearCompany(company, idx); idx = { ...idxDef(), fy: fy.label }; }
+      if ((idx.from || fy.fy_from) !== fy.from) await moveWindow(company, idx, fy);
       // what is kept from a document changed (compact.js COMPACT_V): read every document again
       if (idx.compact_v !== K.COMPACT_V) {
         idx.inv_sig = {}; idx.cn_sig = {}; idx.compact_v = K.COMPACT_V;
@@ -341,6 +374,7 @@ function create({ zr, log = console, now = () => new Date(), settings = {} } = {
         st.running_until = null;
         st.last_step_at = new Date().toISOString(); st.last_step_by = by;
         st.fy = idx ? idx.fy : st.fy;
+        st.zoho_from = idx ? idx.from || '' : st.zoho_from || '';
         st.fetched_last = fetched; st.remaining = remaining;
         st.invoices = idx ? Object.keys(idx.inv).length : st.invoices || 0;
         st.invoices_read = idx ? Object.keys(idx.inv_month).length : st.invoices_read || 0;
@@ -374,7 +408,7 @@ function create({ zr, log = console, now = () => new Date(), settings = {} } = {
     return doc;
   }
 
-  return { step, loadCompany, refreshDoc, fyNow };
+  return { step, loadCompany, refreshDoc, fyNow, windowNow };
 }
 
 module.exports = { create, lmtMs, idxDef };

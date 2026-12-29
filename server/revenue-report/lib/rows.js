@@ -15,6 +15,9 @@
  *
  * Edits kept in the dashboard (overrides, key → column → {value, by, at}): invoice custom fields at document level ("inv:<id>"),
  * everything else at line level ("inv:<id>:<line>", "cn:<id>:<line>", "jr:<id>:<line>").
+ *
+ * The part of the year the user uploads as an Excel (config.js UPLOADED_PERIODS; FY 2026-27: April–September) shows the file's rows
+ * (lib/upload.js, kind 'up', not editable) and nothing from Zoho.
  */
 
 'use strict';
@@ -99,7 +102,12 @@ function buildCompanyRows(company, data, overrides = {}) {
   const master = meta.item_master || {};
   const branches = meta.branches || {};
   const obs = observed(data);
-  const { links, orphans } = linkCreditNotes(invoices, data.creditnotes || {});
+  // Zoho from data.zoho_from only (the user's Excel has the days before — config.js UPLOADED_PERIODS). A credit note of these months against
+  // an invoice of the Excel's months stands alone, as one against last year's invoice does.
+  const zFrom = data.zoho_from || '';
+  const early = d => !!zFrom && String(d || '') < zFrom;
+  const inWin = docs => (zFrom ? Object.fromEntries(Object.entries(docs).filter(([, d]) => !early(d.date))) : docs);
+  const { links, orphans } = linkCreditNotes(inWin(invoices), inWin(data.creditnotes || {}));
   const rows = [];
 
   const zohoColsInv = (inv, l) => {
@@ -121,6 +129,7 @@ function buildCompanyRows(company, data, overrides = {}) {
   // invoices
   for (const [id, r] of Object.entries(idxInv)) {
     const inv = invoices[id];
+    if (early(r.date) || (inv && early(inv.date))) continue;
     if (!inv) {
       const kind = r.status === 'void' ? 'inv_void' : 'inv_pending';
       rows.push(base({ key: `inv:${id}`, kind, doc_id: id, line_id: '', status: pretty(r.status) + (kind === 'inv_pending' ? ' (reading details…)' : ''), status_code: r.status,
@@ -174,6 +183,7 @@ function buildCompanyRows(company, data, overrides = {}) {
   }
   // revenue journals
   for (const j of Object.values(data.journals || {})) {
+    if (early(j.date)) continue;
     for (const l of j.lines || []) {
       if (accountsIncome.size && !accountsIncome.has(l.account_id)) continue;
       const amt = K.r2(l.dc === 'credit' ? l.amount : -l.amount);
@@ -207,10 +217,14 @@ function buildCompanyRows(company, data, overrides = {}) {
 // ── Filtering, sorting, totals ───────────────────────────────────────────────
 const DEFAULT_HIDDEN_STATUS = new Set(['draft', 'void']);
 const statusGroup = code => String(code || '').replace(/^(cn|jr)_/, '');
+/** The status chip a row counts under: an invoice's status, 'cn', 'jr'; an uploaded row by its Invoice Status text (upload.js) */
+const groupOf = r => (r.kind === 'up' ? r.status_group : r.kind.startsWith('inv') ? statusGroup(r.status_code) : r.kind);
+const typeOf = r => (r.kind === 'up' ? (['cn', 'jr'].includes(r.status_group) ? r.status_group : 'inv') : r.kind.startsWith('inv') ? 'inv' : r.kind);
 
 /**
  * params: from, to (dates), status (codes, comma list; default: all but draft and void), types (inv,cn,jr), elim (YES/NO),
- * q (text in number / customer / item / branch / account / credit note), sort (column key), dir (asc/desc), page, size
+ * source (zoho / file: the uploaded Excel), q (text in number / customer / item / branch / account / credit note), sort (column key),
+ * dir (asc/desc), page, size
  */
 function query(rows, p = {}) {
   const from = p.from || '', to = p.to || '';
@@ -218,14 +232,15 @@ function query(rows, p = {}) {
   const types = p.types ? new Set(String(p.types).split(',').filter(Boolean)) : null;
   const q = String(p.q || '').trim().toLowerCase();
   const elim = p.elim === 'YES' || p.elim === 'NO' ? p.elim : '';
-  const typeOf = r => (r.kind.startsWith('inv') ? 'inv' : r.kind);
+  const source = p.source === 'zoho' || p.source === 'file' ? p.source : '';
   const inPeriod = rows.filter(r => (!from || r.date >= from) && (!to || r.date <= to));
   const statusCounts = {};
-  for (const r of inPeriod) { const s = r.kind.startsWith('inv') ? statusGroup(r.status_code) : r.kind; statusCounts[s] = (statusCounts[s] || 0) + 1; }
+  for (const r of inPeriod) { const s = groupOf(r); statusCounts[s] = (statusCounts[s] || 0) + 1; }
   const out = inPeriod.filter(r => {
-    const s = r.kind.startsWith('inv') ? statusGroup(r.status_code) : r.kind;
+    const s = groupOf(r);
     if (statuses ? !statuses.has(s) : DEFAULT_HIDDEN_STATUS.has(s)) return false;
     if (types && !types.has(typeOf(r))) return false;
+    if (source && (r.kind === 'up') !== (source === 'file')) return false;
     if (elim && r.elimination !== elim) return false;
     if (q && ![r.number, r.customer, r.item, r.branch, r.account, r.cn_numbers, r.invoice_category, r.company].some(v => String(v || '').toLowerCase().includes(q))) return false;
     return true;
@@ -243,14 +258,19 @@ function query(rows, p = {}) {
   });
   const totals = {};
   const docSeen = new Set();
-  for (const c of C.COLUMNS) if (c.type === 'amt' || c.type === 'num') totals[c.key] = 0;
+  const perDocSeen = {};                     // per-invoice columns: the first line that has a value (an Excel may fill only one line)
+  for (const c of C.COLUMNS) if (c.type === 'amt' || c.type === 'num') { totals[c.key] = 0; if (c.per === 'doc') perDocSeen[c.key] = new Set(); }
   for (const r of out) {
     const docKey = `${r.co}:${r.doc_id}`;
-    const firstOfDoc = !docSeen.has(docKey); docSeen.add(docKey);
+    docSeen.add(docKey);
     for (const c of C.COLUMNS) {
       if (!(c.key in totals)) continue;
-      if (c.per === 'doc' && !firstOfDoc) continue;
-      totals[c.key] += Number(r[c.key]) || 0;
+      const v = r[c.key];
+      if (c.per === 'doc') {
+        if (v === null || v === undefined || v === '' || perDocSeen[c.key].has(docKey)) continue;
+        perDocSeen[c.key].add(docKey);
+      }
+      totals[c.key] += Number(v) || 0;
     }
   }
   for (const k of Object.keys(totals)) totals[k] = K.r2(totals[k]);
@@ -260,4 +280,4 @@ function query(rows, p = {}) {
   return { total: out.length, documents: docSeen.size, page, pages, size, rows: out.slice((page - 1) * size, page * size), all: out, totals, status_counts: statusCounts };
 }
 
-module.exports = { buildCompanyRows, query, observed, linkCreditNotes, allocate, pretty, CF_COLS, EDIT_COLS, DEFAULT_CF_API };
+module.exports = { buildCompanyRows, query, observed, linkCreditNotes, allocate, pretty, groupOf, CF_COLS, EDIT_COLS, DEFAULT_CF_API, STATUS };
