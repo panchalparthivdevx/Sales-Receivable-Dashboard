@@ -20,6 +20,18 @@ const SUB = [
 ];
 const WIDTH = { monthly_amount: 118, item: 150, agreement_start: 92, agreement_end: 92, lockin_end: 92, escalation_date: 92, escalation_pct: 74, security_deposit: 104 };
 const FIXED = TERM_FIELDS.map(([k, l, kind]) => [k, l, WIDTH[k], kind]);
+// 29 Dec 2026: the six agreement fields and each month block can be compressed into one narrow column (and expanded again);
+// Monthly Billing and Item Name always show. The choice is kept in this browser and applies to every section of the tab.
+const LEAD = FIXED.filter(([k]) => k === 'monthly_amount' || k === 'item');
+const TERMS = FIXED.filter(([k]) => k !== 'monthly_amount' && k !== 'item');
+const TERMS_KEY = 'terms', TERMS_LABEL = 'Agreement details';
+const FOLD_W = 84;
+const TOTAL_FOLD = { borderTop: '2px solid #A7C4BC' };
+const FOLD_STORE = 'cf.receivables.folded';
+function loadFolded() {
+  try { const a = JSON.parse(window.localStorage.getItem(FOLD_STORE) || '[]'); return new Set(Array.isArray(a) ? a.filter(x => typeof x === 'string') : []); }
+  catch (_) { return new Set(); }
+}
 const W_BUDGET = 118;
 const amountText = v => inr(Number(String(v).replace(/[₹,\s]/g, '')));
 const base = c => ({ company: c.company, zoho_cname: c.zoho_cname, zoho_bname: c.zoho_bname });
@@ -113,6 +125,10 @@ export default function ReceivablesTab({ view, meta, rights, filters, onChanged,
   const [editing, setEditing] = useState(null);   // { client, contract, field }
   const [noting, setNoting] = useState(null);     // the Difference whose comment is open: { c, k, m, budget, basic, basicName, drill }
   const [err, setErr] = useState('');
+  const [folded, setFolded] = useState(loadFolded);   // compressed column groups: 'terms' and month keys
+  useEffect(() => { try { window.localStorage.setItem(FOLD_STORE, JSON.stringify([...folded])); } catch (_) { /* this browser's convenience only */ } }, [folded]);
+  const onFold = key => setFolded(s => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
+  const onFoldMany = keys => setFolded(s => (keys ? new Set([...s, ...keys]) : new Set()));   // compress these too / expand everything
   const M = columnsOf(view);       // the combined months before the opening month first (22 Dec 2026), then the months
   const allClients = useMemo(() => view.groups.flatMap(g => g.clients), [view]);
   const branches = useMemo(() => [...new Set(allClients.map(c => c.branch).filter(Boolean))].sort(), [allClients]);
@@ -144,7 +160,7 @@ export default function ReceivablesTab({ view, meta, rights, filters, onChanged,
           </span></label>
         <label><span style={S.label}>Branch</span>
           <select style={S.select} value={branch} onChange={e => setBranch(e.target.value)}><option value="">All branches</option>{branches.map(b => <option key={b} value={b}>{b}</option>)}</select></label>
-        <span style={{ ...S.small, flex: 1, minWidth: 220 }}>Receivables {asOfText(view)}. Each client has an item line per Zoho item it is billed for: Monthly Billing, Item Name, agreement dates, escalation and deposit, kept here by hand{rights.plan ? ' — click a value to change it (from a date you choose, or as a correction), or download the client list, fill it in and import it' : ''}. Each month's Monthly Billing is worked out from them (pro-rata by days, rising by Escalation % from the Escalation Date and every 12 months after) unless a month has its own amount{view.prior ? `; the first block, ${monthLabel(view.prior.key)} (Combined Months), adds those months up — every column is the months' figures together` : ''}; next to it, the Difference: Monthly Billing less Basic Amount (on an item's own row, less that item's invoice lines){rights.plan ? ' — click a Difference to add a comment explaining it; the comment shows below the amount for everyone' : ' — a comment explaining it shows below the amount (click to read it)'}. The other monthly columns come from Zoho. Click a client for its details, a month figure for its invoices.</span>
+        <span style={{ ...S.small, flex: 1, minWidth: 220 }}>Receivables {asOfText(view)}. Each client has an item line per Zoho item it is billed for: Monthly Billing, Item Name, agreement dates, escalation and deposit, kept here by hand{rights.plan ? ' — click a value to change it (from a date you choose, or as a correction), or download the client list, fill it in and import it' : ''}. Each month's Monthly Billing is worked out from them (pro-rata by days, rising by Escalation % from the Escalation Date and every 12 months after) unless a month has its own amount{view.prior ? `; the first block, ${monthLabel(view.prior.key)} (Combined Months), adds those months up — every column is the months' figures together` : ''}; next to it, the Difference: Monthly Billing less Basic Amount (on an item's own row, less that item's invoice lines){rights.plan ? ' — click a Difference to add a comment explaining it; the comment shows below the amount for everyone' : ' — a comment explaining it shows below the amount (click to read it)'}. The other monthly columns come from Zoho. Click a client for its details, a month figure for its invoices. Click a month's heading (or "{TERMS_LABEL}") to compress its columns into one narrow column, and again to expand them.</span>
         <button type="button" style={S.btn} disabled={downloading} onClick={downloadList} title="Every client and item as an Excel sheet with the hand-kept columns — fill it in and import it back"><Download size={12} /> {downloading ? 'Preparing…' : 'Download client list'}</button>
         {rights.plan && <button type="button" style={S.btn} onClick={() => setImporting(true)}><Upload size={12} /> Import from Excel</button>}
         {rights.plan && <button type="button" style={S.primary} onClick={() => setAdding(true)}><Plus size={13} /> Add New Client</button>}
@@ -154,7 +170,7 @@ export default function ReceivablesTab({ view, meta, rights, filters, onChanged,
       {err && <div style={S.error}>{err} <button type="button" style={{ float: 'right', background: 'none', border: 'none', cursor: 'pointer', color: 'inherit' }} onClick={() => setErr('')}>✕</button></div>}
       {view.groups.map(g => {
         const rows = g.clients.filter(match);
-        return <Section key={g.key} g={g} rows={rows} filtering={filtering} months={M} view={view} canEdit={rights.plan}
+        return <Section key={g.key} g={g} rows={rows} filtering={filtering} months={M} view={view} canEdit={rights.plan} folded={folded} onFold={onFold} onFoldMany={onFoldMany}
           onOpen={c => setOpen(c.key)} onDrill={setDrill} onEdit={setEditing} onNote={setNoting} onSaved={msg => { setErr(''); onChanged(msg); }} onError={setErr} />;
       })}
 
@@ -242,7 +258,7 @@ function DiffNoteModal({ note: n, canEdit, onClose, onSaved }) {
   );
 }
 
-function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, onEdit, onNote, onSaved, onError }) {
+function Section({ g, rows, filtering, months, view, canEdit, folded, onFold, onFoldMany, onOpen, onDrill, onEdit, onNote, onSaved, onError }) {
   const [collapsed, setCollapsed] = useState(false);
   // branches: a header row each, carrying the branch's own totals; clients show under an opened branch
   const branches = useMemo(() => {
@@ -264,6 +280,24 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
   const IT = { background: '#FCFDFD' };
   const fixedTd = (kind, w, extra = {}) => ({ ...S.td, minWidth: w, ...(kind === 'amount' || kind === 'pct' ? C.num : {}), ...extra });
   const addItem = c => (canEdit ? <button type="button" style={{ ...C.link, fontSize: '0.68rem', display: 'block', marginTop: 2 }} onClick={() => onEdit({ client: c, contract: null, field: 'item' })}>+ item</button> : null);
+  // compressed column groups: a compressed group is one narrow empty column whose heading expands it again
+  const termsFolded = folded.has(TERMS_KEY);
+  const anyFolded = termsFolded || months.some(m => folded.has(m));
+  const groupName = key => (key === TERMS_KEY ? TERMS_LABEL : columnLabel(key));
+  const foldBtn = key => {
+    const f = folded.has(key), name = groupName(key);
+    return <button type="button" data-fold={key} aria-expanded={!f} aria-label={`${f ? 'Expand' : 'Compress'} ${name}`}
+      title={f ? `Expand ${name}` : `Compress ${name} into one narrow column (click again to expand)`}
+      style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit', textAlign: 'left', textTransform: 'inherit', letterSpacing: 'inherit', fontSize: 'inherit' }}
+      onClick={() => onFold(key)}>{f ? '▸' : '▾'} {name}</button>;
+  };
+  const band = key => ({ ...th, textAlign: 'left', paddingLeft: 12, background: '#EEF5F1', color: '#1C4942', fontSize: '0.74rem', ...(key === TERMS_KEY ? {} : { borderLeft: '2px solid #DFE7E3' }) });
+  const foldTh = key => <th key={`fold-${key}`} rowSpan={2} data-col={key} data-folded-head={key} style={{ ...band(key), minWidth: FOLD_W, maxWidth: FOLD_W, paddingLeft: 8, whiteSpace: 'normal', verticalAlign: 'top', fontSize: '0.64rem' }}>{foldBtn(key)}</th>;
+  const foldTd = (key, extra = {}) => <td key={`fold-${key}`} data-folded={key} title={`${groupName(key)} is compressed — click its heading to expand it`}
+    style={{ ...S.td, minWidth: FOLD_W, maxWidth: FOLD_W, ...(key === TERMS_KEY ? {} : { borderLeft: '2px solid #DFE7E3' }), ...extra }} />;
+  const fixedRow = (fn, extra) => [...LEAD.map(c => fn(c)), ...(termsFolded ? [foldTd(TERMS_KEY, extra)] : TERMS.map(c => fn(c)))];
+  const monthRow = (m, fn, extra) => (folded.has(m) ? [foldTd(m, extra)] : fn());
+  const colCount = LEAD.length + (termsFolded ? 1 : TERMS.length) + months.reduce((s, m) => s + (folded.has(m) ? 1 : SUB.length), 0);
   return (
     <div style={S.card}>
       <div style={{ ...S.cardHead, padding: '0.6rem 1rem' }}>
@@ -271,6 +305,9 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
         <span style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
           <span style={S.small}>{branches.length} branch{branches.length === 1 ? '' : 'es'} · {rows.length} client{rows.length === 1 ? '' : 's'}{filtering ? ` shown of ${g.clients.length}` : ''}</span>
           {!collapsed && branches.length > 0 && <button type="button" style={{ ...S.ghost, padding: '0.2rem 0.55rem', fontSize: '0.72rem' }} onClick={() => setOpenB(allOpen ? new Set() : new Set(branches.map(([b]) => b)))}>{allOpen ? 'Collapse all branches' : 'Expand all branches'}</button>}
+          {!collapsed && <button type="button" data-fold-all={anyFolded ? 'expand' : 'compress'} style={{ ...S.ghost, padding: '0.2rem 0.55rem', fontSize: '0.72rem' }}
+            title={anyFolded ? 'Show every column again (in every section of this tab)' : 'Compress every month block into a narrow column — then expand only the ones you need (in every section of this tab)'}
+            onClick={() => onFoldMany(anyFolded ? null : months)}>{anyFolded ? 'Expand all columns' : 'Compress all months'}</button>}
         </span>
       </div>
       {!collapsed && (
@@ -280,17 +317,19 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
               <tr style={{ height: H1 }}>
                 <th rowSpan={2} style={{ ...th, ...stickHead(0), minWidth: W_BRANCH, maxWidth: W_BRANCH }}>Branch Name</th>
                 <th rowSpan={2} style={{ ...th, ...stickHead(W_BRANCH, { borderRight: '2px solid #DFE7E3' }), minWidth: W_CLIENT, maxWidth: W_CLIENT }}>Client Name</th>
-                {FIXED.map(([k, l, w, kind]) => <th key={k} rowSpan={2} style={{ ...th, minWidth: w, maxWidth: w, ...(kind === 'amount' ? C.num : {}), whiteSpace: 'normal', ...(k === 'monthly_amount' || k === 'item' ? { background: '#F3F7F5', fontSize: '0.62rem' } : {}) }}>{l}</th>)}
-                {months.map(m => <th key={m} colSpan={SUB.length} data-col={m} style={{ ...th, textAlign: 'left', paddingLeft: 12, borderLeft: '2px solid #DFE7E3', background: '#EEF5F1', color: '#1C4942', fontSize: '0.74rem' }}>{columnLabel(m)}</th>)}
+                {LEAD.map(([k, l, w, kind]) => <th key={k} rowSpan={2} style={{ ...th, minWidth: w, maxWidth: w, ...(kind === 'amount' ? C.num : {}), whiteSpace: 'normal', background: '#F3F7F5', fontSize: '0.62rem' }}>{l}</th>)}
+                {termsFolded ? foldTh(TERMS_KEY) : <th colSpan={TERMS.length} data-col={TERMS_KEY} style={band(TERMS_KEY)}>{foldBtn(TERMS_KEY)}</th>}
+                {months.map(m => (folded.has(m) ? foldTh(m) : <th key={m} colSpan={SUB.length} data-col={m} style={band(m)}>{foldBtn(m)}</th>))}
               </tr>
               <tr>
-                {months.flatMap(m => SUB.map(([k, l], i) => (
+                {!termsFolded && TERMS.map(([k, l, w, kind]) => <th key={k} style={{ ...th, top: H1, minWidth: w, maxWidth: w, ...(kind === 'amount' ? C.num : {}), whiteSpace: 'normal' }}>{l}</th>)}
+                {months.filter(m => !folded.has(m)).flatMap(m => SUB.map(([k, l], i) => (
                   <th key={`${m}-${k}`} style={{ ...th, top: H1, minWidth: k === 'budget' || k === 'diff' ? W_BUDGET : W_SUB, maxWidth: (k === 'budget' || k === 'diff' ? W_BUDGET : W_SUB) + 10, ...(k !== 'dates' ? C.num : {}), whiteSpace: 'normal', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3', background: '#F3F7F5' } : i === 1 ? { background: '#F3F7F5' } : {}), fontSize: '0.62rem' }}>{l}</th>
                 )))}
               </tr>
             </thead>
             <tbody>
-              {!rows.length && <tr><td style={{ ...S.td, ...stick(0), color: '#9BA8B0' }} colSpan={2}>No clients{filtering ? ' match the filter' : ' in this group yet'}.</td><td style={S.td} colSpan={FIXED.length + months.length * SUB.length} /></tr>}
+              {!rows.length && <tr><td style={{ ...S.td, ...stick(0), color: '#9BA8B0' }} colSpan={2}>No clients{filtering ? ' match the filter' : ' in this group yet'}.</td><td style={S.td} colSpan={colCount} /></tr>}
               {branches.map(([b, list]) => {
                 const isOpen = openB.has(b);
                 return (
@@ -302,8 +341,8 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                       <td style={{ ...S.td, ...stick(W_BRANCH, { ...BR, borderRight: '2px solid #DFE7E3' }), minWidth: W_CLIENT, maxWidth: W_CLIENT, fontWeight: 600, color: '#1C4942' }}>
                         Branch total <span style={{ ...S.small, fontWeight: 400 }}>· {list.length} client{list.length === 1 ? '' : 's'}</span>
                       </td>
-                      {FIXED.map(([k, , , kind]) => { const s = kind === 'amount' ? sumOf(list, k) : 0; return <td key={k} style={{ ...S.td, ...C.num, fontWeight: 600 }}>{s ? inr(s) : ''}</td>; })}
-                      {months.flatMap(m => {
+                      {fixedRow(([k, , , kind]) => { const s = kind === 'amount' ? sumOf(list, k) : 0; return <td key={k} style={{ ...S.td, ...C.num, fontWeight: 600 }}>{s ? inr(s) : ''}</td>; })}
+                      {months.flatMap(m => monthRow(m, () => {
                         const t = sumRows(list, m);
                         return SUB.map(([k], i) => {
                           const st = { ...S.td, ...(k !== 'dates' ? C.num : {}), fontWeight: 600, ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) };
@@ -316,7 +355,7 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                           return <td key={`${m}-${k}`} style={{ ...st, ...(v < -0.5 ? C.neg : {}) }}><button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} title={`${t.n} invoice(s) of ${b} — show them`}
                             onClick={showAll}>{inr(v)}</button></td>;
                         });
-                      })}
+                      }))}
                     </tr>
                     {isOpen && list.map(c => {
                       const n = c.contracts.length, one = n <= 1 ? (c.contracts[0] || null) : null;
@@ -333,13 +372,13 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                                 {c.links.length > 1 && <Tag tone="violet">{c.links.length} Zoho links</Tag>}
                               </div>
                             </td>
-                            {FIXED.map(([k, l, w, kind]) => {
+                            {fixedRow(([k, l, w, kind]) => {
                               if (n <= 1) return <td key={k} style={fixedTd(kind, w, k === 'monthly_amount' || k === 'item' ? { background: '#FBFDFC' } : {})}><TermCell c={c} k={one} field={k} label={l} kind={kind} canEdit={canEdit} onEdit={onEdit} />{k === 'item' && one ? addItem(c) : null}{k === 'item' && one && canEdit ? <RemoveLine c={c} k={one} onSaved={onSaved} onError={onError} /> : null}</td>;
                               if (k === 'item') return <td key={k} style={fixedTd(kind, w, { background: '#FBFDFC' })}><span style={{ fontWeight: 600 }}>{n} items</span><div style={S.small}>lines below</div>{addItem(c)}</td>;
                               const s = kind === 'amount' ? sumOf([c], k) : 0;
                               return <td key={k} style={fixedTd(kind, w, k === 'monthly_amount' ? { background: '#FBFDFC', fontWeight: 600 } : {})} title={kind === 'amount' ? 'All item lines, as in force today' : undefined}>{s ? inr(s) : ''}</td>;
                             })}
-                            {months.flatMap(m => {
+                            {months.flatMap(m => monthRow(m, () => {
                               const x = c.cells[m];
                               return SUB.map(([k], i) => {
                                 const st = { ...S.td, minWidth: W_SUB, ...(k !== 'dates' ? C.num : {}), ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}), ...(k === 'out' ? { fontWeight: 600 } : {}) };
@@ -361,7 +400,7 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                                 const v = x[k];
                                 return <td key={`${m}-${k}`} style={{ ...st, ...(v < -0.5 ? C.neg : {}) }}><button type="button" style={{ ...C.link, textDecoration: 'none', color: 'inherit', fontWeight: 'inherit' }} onClick={openIt} title={`${x.n} invoice(s) — show them`}>{inr(v)}</button>{k === 'out' && x.credits > 0.5 ? <div style={S.small}>after CN {inr(x.credits)}</div> : null}</td>;
                               });
-                            })}
+                            }))}
                           </tr>
                           {n > 1 && c.contracts.map(k => (
                             <tr key={`${c.key}-${k.id}`} data-item-row={`${c.key}|${k.item_name}`} style={IT}>
@@ -369,8 +408,8 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                               <td style={{ ...S.td, ...stick(W_BRANCH, { ...IT, borderRight: '2px solid #DFE7E3' }), minWidth: W_CLIENT, maxWidth: W_CLIENT, paddingLeft: '1.2rem', fontSize: '0.74rem', color: '#5D6C7B' }}>
                                 <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}><span>↳ {itemText(k)}</span>{canEdit && <RemoveLine c={c} k={k} onSaved={onSaved} onError={onError} />}</span>
                               </td>
-                              {FIXED.map(([f, l, w, kind]) => <td key={f} style={fixedTd(kind, w, f === 'monthly_amount' || f === 'item' ? { background: '#FBFDFC' } : {})}><TermCell c={c} k={k} field={f} label={l} kind={kind} canEdit={canEdit} onEdit={onEdit} /></td>)}
-                              {months.flatMap(m => SUB.map(([s], i) => {
+                              {fixedRow(([f, l, w, kind]) => <td key={f} style={fixedTd(kind, w, f === 'monthly_amount' || f === 'item' ? { background: '#FBFDFC' } : {})}><TermCell c={c} k={k} field={f} label={l} kind={kind} canEdit={canEdit} onEdit={onEdit} /></td>)}
+                              {months.flatMap(m => monthRow(m, () => SUB.map(([s], i) => {
                                 const st = { ...S.td, minWidth: W_SUB, ...(s !== 'dates' ? C.num : {}), ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) };
                                 if (s === 'budget') return <td key={`${m}-${s}`} style={{ ...st, minWidth: W_BUDGET, background: '#FBFDFC' }}><BudgetCell c={c} k={k} m={m} canEdit={canEdit} onSaved={onSaved} onError={onError} /></td>;
                                 if (s === 'diff') {
@@ -382,7 +421,7 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
                                     onClick={() => onNote({ c, k, m, budget: bb, basic: ba, basicName, drill: drillIt })} /></td>;
                                 }
                                 return <td key={`${m}-${s}`} style={st} />;
-                              }))}
+                              })))}
                             </tr>
                           ))}
                         </React.Fragment>
@@ -394,8 +433,8 @@ function Section({ g, rows, filtering, months, view, canEdit, onOpen, onDrill, o
               <tr data-total-row="1" style={C.groupRow}>
                 <td style={{ ...S.td, ...stick(0, { background: '#E6F0EB' }), fontWeight: 800, borderTop: '2px solid #A7C4BC' }} colSpan={1}>{filtering ? 'Filtered total' : 'Total — all branches'}</td>
                 <td style={{ ...S.td, ...stick(W_BRANCH, { background: '#E6F0EB', borderRight: '2px solid #DFE7E3' }), fontWeight: 800, borderTop: '2px solid #A7C4BC' }}>{g.label}</td>
-                {FIXED.map(([k, , , kind]) => <td key={k} style={{ ...S.td, ...C.num, fontWeight: 700, borderTop: '2px solid #A7C4BC' }}>{kind === 'amount' ? inr(sumOf(rows, k)) : ''}</td>)}
-                {months.flatMap(m => { const t = tot(m) || {}; return SUB.map(([k], i) => <td key={`${m}-${k}`} style={{ ...S.td, ...(k !== 'dates' ? C.num : {}), fontWeight: 700, borderTop: '2px solid #A7C4BC', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) }}>{k === 'dates' ? '' : k === 'diff' ? <span style={diffStyle(diffOf(t.budget, t.basic))} title={`Monthly Billing ${inr2(t.budget || 0)} less Basic Amount ${inr2(t.basic || 0)}`}>{inr(diffOf(t.budget, t.basic) || 0)}</span> : (k === 'out' && !filtering ? <button type="button" style={{ ...C.link, fontWeight: 700 }} onClick={() => onDrill({ kind: 'group', group: g.key, month: m })} title="The figure in the Cashflow Summary">{inr(t[k] || 0)}</button> : inr(t[k] || 0))}</td>); })}
+                {fixedRow(([k, , , kind]) => <td key={k} style={{ ...S.td, ...C.num, fontWeight: 700, borderTop: '2px solid #A7C4BC' }}>{kind === 'amount' ? inr(sumOf(rows, k)) : ''}</td>, TOTAL_FOLD)}
+                {months.flatMap(m => monthRow(m, () => { const t = tot(m) || {}; return SUB.map(([k], i) => <td key={`${m}-${k}`} style={{ ...S.td, ...(k !== 'dates' ? C.num : {}), fontWeight: 700, borderTop: '2px solid #A7C4BC', ...(i === 0 ? { borderLeft: '2px solid #DFE7E3' } : {}) }}>{k === 'dates' ? '' : k === 'diff' ? <span style={diffStyle(diffOf(t.budget, t.basic))} title={`Monthly Billing ${inr2(t.budget || 0)} less Basic Amount ${inr2(t.basic || 0)}`}>{inr(diffOf(t.budget, t.basic) || 0)}</span> : (k === 'out' && !filtering ? <button type="button" style={{ ...C.link, fontWeight: 700 }} onClick={() => onDrill({ kind: 'group', group: g.key, month: m })} title="The figure in the Cashflow Summary">{inr(t[k] || 0)}</button> : inr(t[k] || 0))}</td>); }, TOTAL_FOLD))}
               </tr>
             </tbody>
           </table>
