@@ -48,7 +48,7 @@ const importsKey = sp => `${sp}_loan_imports`;
 const importKey = (sp, id) => `${sp}_loan_import_${id}`;
 const ratesKey = sp => `${sp}_loan_rates`;
 /** Keys of the details page that are not per loan (index.js resetDemo clears them in the demo) */
-const FIXED_KEYS = sp => [importsKey(sp), ratesKey(sp), LF.KEY(sp), LDOC.KEYS(sp).types, LDOC.KEYS(sp).docs];
+const FIXED_KEYS = sp => [importsKey(sp), ratesKey(sp), LF.KEY(sp), LDOC.KEYS(sp).types, LDOC.KEYS(sp).docs, `${sp}_loan_emi_paid`];   // the last: Reports → EMI payments (lib/loanReports.js PAID_KEY)
 const EMPTY_SCHED = () => ({ rev: 0, active: null, versions: [], draft: null, old_drafts: [] });
 const MAX_VERSIONS = 300, MAX_IMPORTS = 5000;
 const SETTING_KEYS = ['disbursement_date', 'first_emi_date', 'emi_mode', 'emi_amount', 'frequency', 'repayment_type', 'moratorium_months', 'moratorium_treatment', 'interest_basis', 'day_count', 'rounding', 'balloon', 'instalments', 'broken_period'];
@@ -172,7 +172,7 @@ function mount(router, h, L) {
       next_date: k ? k.next_date || null : null, next_emi: k && k.next_emi !== null ? LN.rupees(k.next_emi) : null,
       end_date: loan.end_date || null, last_emi_date: k ? k.last_date : null,
       fd: fdEntry && fdEntry.applicable === 'No' ? 'not_applicable' : fdSum && fdSum.active_count ? fdSum.total_amount : null,
-      fd_note: fdEntry && fdEntry.applicable === 'No' ? 'No fixed deposit for this loan' : fdSum && fdSum.active_count ? `${fdSum.active_count} active FD${fdSum.active_count === 1 ? '' : 's'}${fdSum.coverage_pct !== null ? ` · ${fdSum.coverage_pct}% of the disbursed amount` : ''}` : 'No fixed deposit recorded',
+      fd_note: fdEntry && fdEntry.applicable === 'No' ? 'No fixed deposit for this loan' : fdSum && fdSum.active_count ? `${fdSum.active_count} active FD${fdSum.active_count === 1 ? '' : 's'}${fdSum.loan_pct !== null && !fdSum.loan_pct_missing ? ` · FD % on Loan ${fdSum.loan_pct}%` : ''}${fdSum.coverage_pct !== null ? ` · ${fdSum.coverage_pct}% of the disbursed amount` : ''}` : 'No fixed deposit recorded',
     };
     const legs = {
       interest: legNext(tm.dates.interest, k && k.next_interest_date, k && k.next_interest, k && k.remaining_interest),
@@ -691,7 +691,7 @@ function mount(router, h, L) {
       if (!existing && (e.fds || []).length >= LF.MAX_FDS) throw U.httpError(400, `At most ${LF.MAX_FDS} fixed deposits per loan`);
       const copied = body.bank && body.bank.copy_ref ? copiedOf(all, fdAll, loan.entity_id, body.bank.copy_ref) : null;
       if (body.bank && body.bank.copy_ref && !copied && !LN.cleanAccount(body.bank.account)) throw U.httpError(400, 'The bank account chosen to copy was not found — choose it again or type the details');
-      const c = LF.clean(body, { loan, otherNos: fdNosOf(all, fdAll, loan.entity_id, fdId), savedAccount: !!(existing && existing.bank && existing.bank.account), copied, today: t });
+      const c = LF.clean(body, { loan, otherNos: fdNosOf(all, fdAll, loan.entity_id, fdId), savedAccount: !!(existing && existing.bank && existing.bank.account), copied, today: t, savedLoanPct: existing ? existing.loan_pct ?? null : null });
       const wds = existing ? LF.validWd(existing) : [];
       if (wds.length) {
         const out = wds.reduce((a, w) => a + w.amount_paise, 0);

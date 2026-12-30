@@ -6,12 +6,15 @@ import { LoanStyle, useToasts, Confirm, Icon } from './loanUi';
 import LoanForm from './LoanForm';
 import LoanRegister from './LoanRegister';
 import LoanDetails from './LoanDetails';
+import LoanReports from './LoanReports';
 
 // Loans (19 Dec 2026) — the tab between Provident Fund & PT and Payroll imports. Sub-tabs: Dashboard and Reports (coming soon — the
 // user will give their requirements later) and Add New Loans: the loan register (landing view) with "+ Add New Loan", and the
 // five-section loan form. Server: server/compliance2/loans.js + lib/loans.js. Live and demo spaces never share loans.
 // 21 Dec 2026: clicking a Loan ID opens the loan's details page (LoanDetails.js — Loan Overview, Repayment Schedule, Fixed Deposit,
 // Documents; server/compliance2/loanDetails.js). Dashboard and Reports are not changed.
+// 30 Dec 2026: Reports built (LoanReports.js — Monthly EMI, Loan Details, EMI & TDS, from the user's "Loan Report Format.xlsx"); a Loan ID
+// there opens the loan's details page here, and a loan whose TDS Applicable is not filled opens in Edit Loan.
 
 const SUBS = [['dashboard', 'Dashboard'], ['reports', 'Reports'], ['add', 'Add New Loans']];
 const read = (k, d) => { try { return sessionStorage.getItem(k) || d; } catch (_) { return d; } };
@@ -67,6 +70,12 @@ export default function LoansTab({ demo, stamp, setLeaveGuard }) {
     else { setHighlight(loan.id); setMode({ kind: 'list' }); window.scrollTo?.(0, 0); }
   };
 
+  // from Reports: a Loan ID opens the loan's details page; "TDS Applicable not filled" opens Edit Loan
+  const fromReport = (id, how) => guarded(() => {
+    setSubRaw('add'); write('c2_loans_sub', 'add'); setHighlight(id);
+    if (how === 'edit') openEdit(id); else { setMode({ kind: 'details', id }); window.scrollTo?.(0, 0); }
+  });
+
   const formTitle = mode.kind === 'edit' ? `Edit loan ${mode.loan.loan_no}` : 'Register a new loan';
   return (
     <div>
@@ -77,7 +86,8 @@ export default function LoansTab({ demo, stamp, setLeaveGuard }) {
       <Pills items={SUBS} value={sub} onChange={setSub} label="Loans" />
       {err && <Note tone="error">{err} <button type="button" className="ln-link" onClick={loadMeta}>Try again</button></Note>}
       {sub === 'dashboard' && <ComingSoon what="Dashboard" onGo={() => setSub('add')} text="The overall loan portfolio and financial overview will be built here once you share its requirements. Every loan registered in Add New Loans will feed it." />}
-      {sub === 'reports' && <ComingSoon what="Reports" onGo={() => setSub('add')} text="Loan-related reports and analytical statements will be built here once you share their requirements. They will read the loans registered in Add New Loans." />}
+      {sub === 'reports' && !lm && !err && <Empty>Loading reports…</Empty>}
+      {sub === 'reports' && lm && <LoanReports lm={lm} toast={toast} stamp={stamp} onOpen={id => fromReport(id)} onEditLoan={id => fromReport(id, 'edit')} />}
       {sub === 'add' && !lm && !err && <Empty>Loading loans…</Empty>}
       {sub === 'add' && lm && mode.kind === 'list' && (
         <LoanRegister lm={lm} loans={loans} loading={loading} error={listErr} toast={toast} highlight={highlight} onReload={loadList}

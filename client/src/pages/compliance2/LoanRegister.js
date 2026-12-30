@@ -237,7 +237,7 @@ export function LoanHistory({ loan, onClose }) {
       {d && d.entries.map((h, i) => (
         <div key={i} style={{ border: `1px solid ${C.border}`, borderRadius: 11, padding: 12, marginBottom: 10 }}>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
-            <b style={{ fontSize: 13 }}>{{ created: 'Created', updated: 'Changed', status: 'Status changed', schedule_saved: 'Repayment schedule saved', schedule_draft: 'Repayment schedule draft', schedule_rate: 'Interest rate revised', schedule_import: 'Repayment schedule file read', fd: 'Fixed deposit', fd_withdrawal: 'FD withdrawal', document: 'Document' }[h.action] || h.action}</b>
+            <b style={{ fontSize: 13 }}>{{ created: 'Created', updated: 'Changed', status: 'Status changed', schedule_saved: 'Repayment schedule saved', schedule_draft: 'Repayment schedule draft', schedule_rate: 'Interest rate revised', schedule_import: 'Repayment schedule file read', fd: 'Fixed deposit', fd_withdrawal: 'FD withdrawal', document: 'Document', emi_paid: 'EMI payment (Reports)' }[h.action] || h.action}</b>
             <span style={{ fontSize: 12, color: C.muted }}>{dtmText(h.at)} IST · {h.by}</span>
             <LoanStatus status={h.status} />
             {h.note && <span style={{ fontSize: 11.5, color: C.faint }}>{h.note}</span>}

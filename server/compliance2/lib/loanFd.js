@@ -4,7 +4,7 @@
  * active FD.
  *
  * Store <sp>_loan_fds = { <loan id>: { applicable: 'Yes' | 'No' | '', rev, updated_at, updated_by, fds: [fd] } }
- *   fd = { id, fd_no, amount_paise, date, rate_pct, tenure_value, tenure_unit, maturity_date, maturity_paise, payout, lien, auto_renewal, remarks, status,
+ *   fd = { id, fd_no, amount_paise, loan_pct, date, rate_pct, tenure_value, tenure_unit, maturity_date, maturity_paise, payout, lien, auto_renewal, remarks, status,
  *          status_date, bank: { source, holder, bank, account (encrypted — lib/loans.js seal), account_last4, account_len, account_fp, ifsc, branch },
  *          created_*, modified_*, status_log: [...] }
  * Amounts in paise; the bank account number encrypted like the ESCROW account (shown masked; in full only to those who may change loans,
@@ -21,6 +21,11 @@
  *   A withdrawal is corrected or reversed with a reason — never removed. The FD's withdrawal status (Partially / Fully Withdrawn) is kept
  *   apart from its own status (Active, Matured …) and from the lien.
  * Figures "as on" a date count the withdrawals up to that date, and the FDs held then (status Active then).
+ *
+ * Fixed Deposit % on Loan (30 Dec 2026): fd.loan_pct — the share of the loan the FD stands for, as typed by the user (e.g. the lender's
+ * condition); optional (null = not entered), above 0 and up to 100, up to four decimals. Never worked out on its own: the form only offers
+ * FD amount ÷ Disbursed Amount as a suggestion. Withdrawals do not change it. A body without loan_pct (an older open screen) keeps the
+ * saved figure. Reports → Loan Details Report shows it (the active FDs' figures added up) in place of the worked-out FD %.
  */
 
 'use strict';
@@ -40,7 +45,7 @@ const WD_DOC_TYPES = ['FD Withdrawal Advice', 'Bank Credit Advice', 'Revised FD 
 const MAX_WD = 500;
 const UTR_RE = /^[A-Za-z0-9][A-Za-z0-9/\-_. ]{0,59}$/;
 const FIELD = {
-  amount: 'Fixed Deposit Amount', date: 'Fixed Deposit Date', rate: 'Fixed Deposit Rate', fd_no: 'Fixed Deposit Number', tenure_value: 'Fixed Deposit Tenure', tenure_unit: 'Tenure unit',
+  amount: 'Fixed Deposit Amount', loan_pct: 'Fixed Deposit % on Loan', date: 'Fixed Deposit Date', rate: 'Fixed Deposit Rate', fd_no: 'Fixed Deposit Number', tenure_value: 'Fixed Deposit Tenure', tenure_unit: 'Tenure unit',
   maturity_date: 'Fixed Deposit Maturity Date', maturity: 'Maturity Amount', payout: 'Interest Payout Frequency', lien: 'Lien Marked', auto_renewal: 'Auto Renewal', remarks: 'Remarks', status: 'Status',
   status_date: 'Status date', 'bank.holder': 'Bank Account Name', 'bank.bank': 'Bank Name', 'bank.account': 'Account No.', 'bank.ifsc': 'IFSC Code', 'bank.branch': 'Bank Branch',
 };
@@ -84,6 +89,14 @@ function clean(body, ctx) {
   const rate = String(B.rate ?? '').replace(/[%\s]/g, '');
   if (!/^\d{1,2}(\.\d{1,4})?$/.test(rate) || Number(rate) > 30) err('rate', 'Fixed Deposit Rate must be a percentage per annum from 0 to 30 (up to four decimals)');
   fd.rate_pct = Number(rate) || 0;
+  if (Object.prototype.hasOwnProperty.call(B, 'loan_pct')) {
+    const lp = String(B.loan_pct ?? '').replace(/[%\s,]/g, '');
+    fd.loan_pct = null;
+    if (lp !== '') {
+      if (!/^\d{1,3}(\.\d{1,4})?$/.test(lp) || !(Number(lp) > 0) || Number(lp) > 100) err('loan_pct', 'Fixed Deposit % on Loan must be a percentage above 0 and up to 100 (up to four decimals) — or leave it blank');
+      else fd.loan_pct = Number(lp);
+    }
+  } else fd.loan_pct = ctx.savedLoanPct ?? null;
   fd.fd_no = LN.tidy(B.fd_no).toUpperCase();
   if (!fd.fd_no) err('fd_no', 'Fixed Deposit Number is required');
   else if (!FD_NO_RE.test(fd.fd_no)) err('fd_no', 'Fixed Deposit Number may hold letters, numbers and / - _ . only (up to 40)');
@@ -143,7 +156,7 @@ function fdView(fd, loan, asOf) {
     maturity_reached: statusAt(fd, on) === 'Active' && fd.maturity_date <= on, effective_maturity: LN.rupees(effectiveMaturity(fd, on)),
     withdrawals_count: (fd.withdrawals || []).length, outstanding_now: LN.rupees(fd.amount_paise - now), can_withdraw: fd.amount_paise - now > 0 && fd.status === 'Active',
     withdrawals: (fd.withdrawals || []).map(wdView).sort((a, b) => a.date.localeCompare(b.date) || a.created_at.localeCompare(b.created_at)),
-    id: fd.id, fd_no: fd.fd_no, amount: LN.rupees(fd.amount_paise), date: fd.date, rate: fd.rate_pct, tenure_value: fd.tenure_value, tenure_unit: fd.tenure_unit, maturity_date: fd.maturity_date,
+    id: fd.id, fd_no: fd.fd_no, amount: LN.rupees(fd.amount_paise), loan_pct: fd.loan_pct ?? null, date: fd.date, rate: fd.rate_pct, tenure_value: fd.tenure_value, tenure_unit: fd.tenure_unit, maturity_date: fd.maturity_date,
     maturity: LN.rupees(fd.maturity_paise ?? null), payout: fd.payout, lien: fd.lien, auto_renewal: fd.auto_renewal, remarks: fd.remarks, status: fd.status, status_date: fd.status_date || '',
     bank: bankView(fd.bank), created_by: fd.created_by, created_at: fd.created_at, modified_by: fd.modified_by, modified_at: fd.modified_at, status_log: fd.status_log || [],
     matures_before_loan: !!(loan && loan.end_date && fd.status === 'Active' && fd.maturity_date < loan.end_date && fd.amount_paise - now > 0), rev: fd.rev || 1,
@@ -263,6 +276,7 @@ function summary(fds, loan, today, asOf) {
   const withMat = active.filter(f => effectiveMaturity(f, on));
   const wds = exists.flatMap(till);
   const original = sumBy(exists, f => f.amount_paise), withdrawn = sumBy(exists, wdOf);
+  const withPct = active.filter(f => f.loan_pct !== null && f.loan_pct !== undefined);
   const future = active.reduce((a, f) => a + (f.maturity_date > on ? outOf(f) * f.rate_pct / 100 * U.daysBetween(on, f.maturity_date) / 365 : 0), 0);
   const warnings = [];
   for (const f of active) if (loan.end_date && f.maturity_date < loan.end_date) warnings.push({ code: 'matures_before_loan', fd_no: f.fd_no, message: `FD No. ${f.fd_no} matures on ${LN.dmy(f.maturity_date)}, before the loan's End Date (${LN.dmy(loan.end_date)})${f.auto_renewal === 'Yes' ? ' (auto renewal: Yes)' : ''}` });
@@ -278,6 +292,8 @@ function summary(fds, loan, today, asOf) {
     upcoming_amount: upcoming ? r(effectiveMaturity(upcoming, on)) : null,
     total_maturity: withMat.length ? r(sumBy(withMat, f => effectiveMaturity(f, on))) : null, maturity_missing: active.length - withMat.length,
     coverage_pct: loan.disbursed_paise ? Math.round(total / loan.disbursed_paise * 10000) / 100 : null,
+    // Fixed Deposit % on Loan as typed on the active FDs, added up (null when none has it); loan_pct_missing = active FDs without it
+    loan_pct: withPct.length ? Math.round(withPct.reduce((a, f) => a + f.loan_pct, 0) * 10000) / 10000 : null, loan_pct_missing: active.length - withPct.length,
     future_interest: active.length ? r(Math.round(future)) : null, net_exposure: loan.disbursed_paise ? r(loan.disbursed_paise - total) : null,
     // withdrawals up to the date
     original_amount: r(original), withdrawn_amount: r(withdrawn), outstanding_amount: r(original - withdrawn),
@@ -288,20 +304,20 @@ function summary(fds, loan, today, asOf) {
 }
 
 /** A short line per FD for the change history */
-const fdLine = f => `${f.fd_no} · ${LN.inr(f.amount_paise)} · ${f.rate_pct}% · ${LN.dmy(f.date)} → ${LN.dmy(f.maturity_date)} · lien ${f.lien} · ${f.status}`;
-const SNAP = [['fd_no', 'FD No.'], ['amount', 'FD Amount'], ['date', 'FD Date'], ['rate', 'FD Rate'], ['tenure', 'Tenure'], ['maturity_date', 'Maturity Date'], ['maturity', 'Maturity Amount'],
+const fdLine = f => `${f.fd_no} · ${LN.inr(f.amount_paise)}${f.loan_pct !== null && f.loan_pct !== undefined ? ` (${f.loan_pct}% of the loan)` : ''} · ${f.rate_pct}% · ${LN.dmy(f.date)} → ${LN.dmy(f.maturity_date)} · lien ${f.lien} · ${f.status}`;
+const SNAP = [['fd_no', 'FD No.'], ['amount', 'FD Amount'], ['loan_pct', 'FD % on Loan'], ['date', 'FD Date'], ['rate', 'FD Rate'], ['tenure', 'Tenure'], ['maturity_date', 'Maturity Date'], ['maturity', 'Maturity Amount'],
   ['payout', 'Interest Payout'], ['lien', 'Lien Marked'], ['auto_renewal', 'Auto Renewal'], ['status', 'Status'], ['status_date', 'Status date'], ['remarks', 'Remarks'], ['bank', 'Bank Name'],
   ['holder', 'Bank Account Name'], ['account', 'Account No.'], ['ifsc', 'IFSC Code'], ['branch', 'Bank Branch']];
 function snap(f) {
   if (!f) return null;
   const b = f.bank || {};
-  return { fd_no: f.fd_no, amount: LN.inr(f.amount_paise), date: LN.dmy(f.date), rate: `${f.rate_pct}%`, tenure: `${f.tenure_value} ${f.tenure_unit}`, maturity_date: LN.dmy(f.maturity_date),
+  return { fd_no: f.fd_no, amount: LN.inr(f.amount_paise), loan_pct: f.loan_pct === null || f.loan_pct === undefined ? '' : `${f.loan_pct}%`, date: LN.dmy(f.date), rate: `${f.rate_pct}%`, tenure: `${f.tenure_value} ${f.tenure_unit}`, maturity_date: LN.dmy(f.maturity_date),
     maturity: f.maturity_paise ? LN.inr(f.maturity_paise) : '', payout: f.payout, lien: f.lien, auto_renewal: f.auto_renewal, status: f.status, status_date: f.status_date ? LN.dmy(f.status_date) : '', remarks: f.remarks,
     bank: b.bank || '', holder: b.holder || '', account: b.account_last4 ? `${LN.mask(b.account_last4, b.account_len)}${b.account_fp ? ` [${b.account_fp.slice(0, 4)}]` : ''}` : '', ifsc: b.ifsc || '', branch: b.branch || '' };
 }
 function diff(before, after) {
   const a = snap(before), b = snap(after);
-  const kindOf = k => (['amount', 'rate', 'maturity', 'date', 'maturity_date', 'tenure'].includes(k) ? 'financial' : ['bank', 'holder', 'account', 'ifsc', 'branch'].includes(k) ? 'banking' : 'general');
+  const kindOf = k => (['amount', 'loan_pct', 'rate', 'maturity', 'date', 'maturity_date', 'tenure'].includes(k) ? 'financial' : ['bank', 'holder', 'account', 'ifsc', 'branch'].includes(k) ? 'banking' : 'general');
   return SNAP.filter(([k]) => (a ? a[k] : '') !== b[k]).map(([k, label]) => ({ section: 'fd', field: `${after.id}.${k}`, label: `FD No. ${after.fd_no} · ${label}`, kind: kindOf(k), from: a ? (k === 'account' ? a[k].replace(/ \[.*\]$/, '') : a[k]) : '', to: k === 'account' ? b[k].replace(/ \[.*\]$/, '') + (a && a[k] && a[k] !== b[k] && a[k].replace(/ \[.*\]$/, '') === b[k].replace(/ \[.*\]$/, '') ? ' (a different number)' : '') : b[k] }));
 }
 

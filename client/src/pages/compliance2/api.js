@@ -177,6 +177,9 @@ export const api = {
   loanDocs: id => get(`/loans/${id}/documents`), loanDocUpload: (id, form, onUploadProgress) => post(`/loans/${id}/documents`, form, { timeout: 300000, onUploadProgress }),
   loanDocVersion: (id, docId, form, onUploadProgress) => post(`/loans/${id}/documents/${docId}/version`, form, { timeout: 300000, onUploadProgress }), loanDocLink: (id, docId, v) => post(`/loans/${id}/documents/${docId}/link-url`, { v }),
   loanDocTable: (id, docId, v) => get(`/loans/${id}/documents/${docId}/v/${v}/table`),
+  // Loans → Reports (server/compliance2/loanReports.js, 30 Dec 2026)
+  loanReportEmi: params => get('/loan-reports/emi-monthly', params), loanReportDetails: params => get('/loan-reports/details', params),
+  loanReportTds: params => get('/loan-reports/emi-tds', params), loanEmiPaid: body => put('/loan-reports/emi-paid', body),
   reportPayments: params => get('/reports/payments', params), reportTrends: params => get('/reports/trends', params), reportTasks: params => get('/reports/tasks', params), reportRecon: (page, params) => get(`/reports/recon/${page}`, params),
 };
 

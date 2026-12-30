@@ -10,6 +10,8 @@ import { Kpi, kpiGrid } from './loanSched';
 // Withdrawn or Released. Account numbers stay encrypted on the server and are shown masked; "Show" is recorded in the audit trail.
 // 22 Dec 2026: partial withdrawals (Record Withdrawal, history with opening / closing balances, correction / reversal with a reason, supporting
 // documents), the FD register with Original / Withdrawn / Outstanding and a Total row, the cards on the outstanding FD, and an As on Date.
+// 30 Dec 2026: Fixed Deposit % on Loan — typed by the user on each FD (optional; FD amount ÷ Disbursed Amount only offered as a suggestion);
+// shown in the pop-up, the register and a card, and used by Reports → Loan Details Report.
 // Server: server/compliance2/loanDetails.js + lib/loanFd.js.
 
 const card = { background: '#fff', border: `1px solid ${C.border}`, borderRadius: 14, padding: 18, marginBottom: 14 };
@@ -42,10 +44,10 @@ function suggestMaturity(amount, rate, date, maturity, payout) {
   return Math.round(v * 100) / 100;
 }
 
-const EMPTY_FORM = { fd_no: '', amount: '', date: '', rate: '', tenure_value: '', tenure_unit: 'Months', maturity_date: '', maturity: '', payout: 'On Maturity', lien: 'Yes', auto_renewal: 'No', remarks: '', status: 'Active', status_date: '',
+const EMPTY_FORM = { fd_no: '', amount: '', loan_pct: '', date: '', rate: '', tenure_value: '', tenure_unit: 'Months', maturity_date: '', maturity: '', payout: 'On Maturity', lien: 'Yes', auto_renewal: 'No', remarks: '', status: 'Active', status_date: '',
   bank: { source: 'manual', holder: '', bank: '', ifsc: '', branch: '', account: '', copy_ref: '', account_keep: false } };
 const formOf = f => ({
-  fd_no: f.fd_no, amount: f.amount === null ? '' : String(f.amount), date: f.date, rate: String(f.rate ?? ''), tenure_value: String(f.tenure_value ?? ''), tenure_unit: f.tenure_unit || 'Months', maturity_date: f.maturity_date,
+  fd_no: f.fd_no, amount: f.amount === null ? '' : String(f.amount), loan_pct: f.loan_pct === null || f.loan_pct === undefined ? '' : String(f.loan_pct), date: f.date, rate: String(f.rate ?? ''), tenure_value: String(f.tenure_value ?? ''), tenure_unit: f.tenure_unit || 'Months', maturity_date: f.maturity_date,
   maturity: f.maturity === null || f.maturity === undefined ? '' : String(f.maturity), payout: f.payout, lien: f.lien, auto_renewal: f.auto_renewal, remarks: f.remarks || '', status: f.status, status_date: f.status_date || '',
   bank: { source: f.bank ? f.bank.source : 'manual', holder: f.bank ? f.bank.holder : '', bank: f.bank ? f.bank.bank : '', ifsc: f.bank ? f.bank.ifsc : '', branch: f.bank ? f.bank.branch : '', account: '', copy_ref: '', account_keep: !!(f.bank && f.bank.has_account) },
 });
@@ -72,6 +74,9 @@ function FdForm({ loanId, data, fd, toast, onClose, onSaved }) {
   const expected = maturityOf(f.date, f.tenure_value, f.tenure_unit);
   const suggestion = suggestMaturity(f.amount, f.rate, f.date, isIso(f.maturity_date) ? f.maturity_date : expected, f.payout);
   const choices = data.bank_choices || [];
+  // a suggestion only (FD amount ÷ Disbursed Amount): what is saved is the % typed, as agreed with the lender
+  const disb = Number(data.loan && data.loan.disbursed), amtN = Number(String(f.amount).replace(/,/g, ''));
+  const pctHint = disb > 0 && amtN > 0 ? Math.round(amtN / disb * 10000) / 100 : null;
   const copyFrom = ref => {
     const c = choices.find(x => x.ref === ref);
     if (!c) { setCopied(null); setF(x => ({ ...x, bank: { ...x.bank, copy_ref: '', source: 'manual' } })); return; }
@@ -105,6 +110,10 @@ function FdForm({ loanId, data, fd, toast, onClose, onSaved }) {
       <div className="ln-grid">
         <Fld id="fd-no" label="Fixed Deposit Number" required error={E('fd_no')}><input id="fd-no" className="ln-input" maxLength={40} value={f.fd_no} onChange={e => set('fd_no')(e.target.value.toUpperCase())} aria-invalid={E('fd_no') ? 'true' : undefined} /></Fld>
         <Fld id="fd-amt" label="Fixed Deposit Amount" required error={E('amount')} hint={fd && fd.withdrawals && fd.withdrawals.some(w => w.status !== 'reversed') ? `The original amount — withdrawals (${rupee(Math.round((fd.amount - fd.outstanding_now) * 100) / 100)}) are recorded separately` : ''}><Money id="fd-amt" value={f.amount} onChange={set('amount')} invalid={!!E('amount')} label="Fixed Deposit Amount" /></Fld>
+        <Fld id="fd-lpct" label="Fixed Deposit % on Loan" error={E('loan_pct')} hint="Optional — as agreed with the lender">
+          <div className="ln-adorn"><input id="fd-lpct" className="ln-input" inputMode="decimal" placeholder="e.g. 10" value={f.loan_pct} onChange={e => /^\d{0,3}(\.\d{0,4})?$/.test(e.target.value) && set('loan_pct')(e.target.value)} aria-invalid={E('loan_pct') ? 'true' : undefined} style={{ paddingRight: 28 }} /><span className="ln-post">%</span></div>
+          {pctHint !== null && pctHint > 0 && pctHint <= 100 && String(pctHint) !== f.loan_pct && <button type="button" className="ln-link" style={{ fontSize: 11.5, marginTop: 4, textAlign: 'left' }} onClick={() => set('loan_pct')(String(pctHint))} title={`FD amount ÷ Disbursed Amount ${rupee(disb)}`}>Use {pctHint}% (FD ÷ Disbursed)</button>}
+        </Fld>
         <Fld id="fd-date" label="Fixed Deposit Date" required error={E('date')}><DateBox id="fd-date" value={f.date} onChange={set('date')} invalid={!!E('date')} label="Fixed Deposit Date" /></Fld>
         <Fld id="fd-rate" label="Fixed Deposit Rate (% p.a.)" required error={E('rate')}>
           <div className="ln-adorn"><input id="fd-rate" className="ln-input" inputMode="decimal" value={f.rate} onChange={e => /^\d{0,2}(\.\d{0,4})?$/.test(e.target.value) && set('rate')(e.target.value)} aria-invalid={E('rate') ? 'true' : undefined} style={{ paddingRight: 28 }} /><span className="ln-post">%</span></div>
@@ -172,7 +181,7 @@ function FdView({ loanId, fd, canReveal, onClose, onEdit, canEdit, toast, onWith
     <Modal title={`Fixed Deposit ${fd.fd_no}`} onClose={onClose} width={820}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' }}><FdStatus f={fd} />{fd.lien === 'Yes' && <Chip text="Lien marked" tone={['#B42318', '#FEF3F2']} />}{fd.matures_before_loan && <Chip text="Matures before the loan ends" tone={['#B54708', '#FFFAEB']} />}</div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 14 }}>
-        {row('FD Amount', rupee(fd.amount))}{row('FD Date', dmy(fd.date))}{row('Rate', pct(fd.rate))}{row('Tenure', `${fd.tenure_value} ${fd.tenure_unit}`)}
+        {row('FD Amount', rupee(fd.amount))}{row('FD % on Loan', fd.loan_pct === null ? 'Not entered' : pct(fd.loan_pct))}{row('FD Date', dmy(fd.date))}{row('Rate', pct(fd.rate))}{row('Tenure', `${fd.tenure_value} ${fd.tenure_unit}`)}
         {row('Maturity Date', dmy(fd.maturity_date))}{row('Maturity Amount', fd.maturity === null ? 'Not entered' : rupee(fd.maturity))}{row('Interest Payout', fd.payout)}{row('Auto Renewal', fd.auto_renewal)}
         {fd.status !== 'Active' && row(`Date ${fd.status.toLowerCase()}`, dmy(fd.status_date))}
         {row('Withdrawn', fd.withdrawn ? `${rupee(fd.withdrawn)} (${fd.withdrawals.filter(w => w.status !== 'reversed').length})` : '—')}{row('Outstanding FD', rupee(fd.outstanding))}
@@ -635,6 +644,7 @@ export default function LoanFd({ loanId, toast, onChanged }) {
           </div>
           <div style={{ fontSize: 11, fontWeight: 700, color: '#7C87A0', textTransform: 'uppercase', letterSpacing: 0.4, margin: '0 0 6px' }}>Exposure against the loan (on the outstanding FD)</div>
           <div style={kpiGrid}>
+            <Kpi label="FD % on Loan" value={!S.active_count ? '—' : S.loan_pct === null ? 'Not entered' : pct(S.loan_pct)} sub={!S.active_count ? 'no active FD' : S.loan_pct_missing ? `not entered for ${S.loan_pct_missing} active FD${S.loan_pct_missing === 1 ? '' : 's'} — Edit the FD` : 'as entered on the active FDs'} />
             <Kpi label="FD % of Disbursed" value={S.coverage_pct === null ? 'Not Available' : `${S.coverage_pct}%`} sub={d.loan.disbursed === null ? 'Disbursed Amount not recorded' : `outstanding FD of ${rupee(d.loan.disbursed)}`} />
             <Kpi label="Weighted Avg. Rate" value={S.weighted_rate === null ? '—' : pct(S.weighted_rate)} sub="on the outstanding FD" />
             <Kpi label="Estimated Future Interest" value={S.future_interest === null ? 'Not Available' : rupee(S.future_interest)} sub="simple interest to maturity, an estimate" />
@@ -646,14 +656,15 @@ export default function LoanFd({ loanId, toast, onChanged }) {
           <section style={{ ...card, padding: 0, overflow: 'hidden' }}>
             {shown.length === 0 ? <Empty>{d.fds.length ? `No fixed deposit was held on ${dmy(d.as_on)}.` : `No fixed deposit recorded yet${d.can_edit ? ' — use + Add Fixed Deposit' : ''}.`}</Empty> : (
               <div className="c2-scroll" style={{ overflowX: 'auto' }}>
-                <table className="ln-table" style={{ minWidth: 1080 }}>
-                  <thead><tr><th>FD No.</th><th>Bank</th><th className="num">Original FD</th><th className="num">Withdrawn</th><th className="num">Outstanding FD</th><th className="num">ROI</th><th>Maturity Date</th><th>Status</th><th className="ln-stick-r">Action</th></tr></thead>
+                <table className="ln-table" style={{ minWidth: 1160 }}>
+                  <thead><tr><th>FD No.</th><th>Bank</th><th className="num">Original FD</th><th className="num">FD % on Loan</th><th className="num">Withdrawn</th><th className="num">Outstanding FD</th><th className="num">ROI</th><th>Maturity Date</th><th>Status</th><th className="ln-stick-r">Action</th></tr></thead>
                   <tbody>
                     {shown.map(f => (
                       <tr key={f.id}>
                         <td style={{ fontWeight: 700 }}><button type="button" className="ln-link" onClick={() => setView(f)}>{f.fd_no}</button><div style={{ fontSize: 11, color: C.faint, fontWeight: 500 }}>dated {dmy(f.date)}</div></td>
                         <td>{f.bank ? f.bank.bank : '—'}{f.bank && f.bank.has_account && <div style={{ fontSize: 11, color: C.faint }}>{f.bank.account_masked}</div>}</td>
                         <td className="num">{rupee(f.amount)}</td>
+                        <td className="num">{f.loan_pct === null ? <span style={{ color: C.faint }} title="Not entered — Edit the FD to add it">—</span> : pct(f.loan_pct)}</td>
                         <td className="num">{f.withdrawn ? rupee(f.withdrawn) : '—'}{f.withdrawals.filter(w => w.status !== 'reversed').length > 0 && <div style={{ fontSize: 11, color: C.faint }}>{f.withdrawals.filter(w => w.status !== 'reversed' && w.date <= d.as_on).length} withdrawal(s)</div>}</td>
                         <td className="num" style={{ fontWeight: 700 }}>{rupee(f.outstanding)}</td>
                         <td className="num">{pct(f.rate)}</td>
@@ -665,7 +676,7 @@ export default function LoanFd({ loanId, toast, onChanged }) {
                       </tr>
                     ))}
                   </tbody>
-                  <tfoot><tr style={{ fontWeight: 750, background: '#F8F9FD' }}><td>Total</td><td style={{ fontSize: 11, fontWeight: 500, color: C.faint }}>{shown.length} FD{shown.length === 1 ? '' : 's'}</td><td className="num">{rupee(T('amount'))}</td><td className="num">{rupee(T('withdrawn'))}</td><td className="num">{rupee(T('outstanding'))}</td><td className="num">{S.weighted_rate === null ? '' : pct(S.weighted_rate)}</td><td colSpan={2} style={{ fontSize: 11, fontWeight: 500, color: C.faint }}>rate: weighted on the outstanding of active FDs</td><td className="ln-stick-r" /></tr></tfoot>
+                  <tfoot><tr style={{ fontWeight: 750, background: '#F8F9FD' }}><td>Total</td><td style={{ fontSize: 11, fontWeight: 500, color: C.faint }}>{shown.length} FD{shown.length === 1 ? '' : 's'}</td><td className="num">{rupee(T('amount'))}</td><td className="num" title="Active FDs">{S.loan_pct !== null && !S.loan_pct_missing ? pct(S.loan_pct) : ''}</td><td className="num">{rupee(T('withdrawn'))}</td><td className="num">{rupee(T('outstanding'))}</td><td className="num">{S.weighted_rate === null ? '' : pct(S.weighted_rate)}</td><td colSpan={2} style={{ fontSize: 11, fontWeight: 500, color: C.faint }}>rate: weighted on the outstanding of active FDs · FD % on Loan: active FDs added up</td><td className="ln-stick-r" /></tr></tfoot>
                 </table>
               </div>
             )}

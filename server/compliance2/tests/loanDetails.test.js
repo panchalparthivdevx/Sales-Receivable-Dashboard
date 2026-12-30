@@ -395,6 +395,43 @@ test('fixed deposits: maturity from the tenure, warnings, cards; lien apart from
   assert.deepEqual(s.warnings.map(w => `${w.code}:${w.fd_no}`), ['matures_before_loan:A']);
 });
 
+test('Fixed Deposit % on Loan (30 Dec 2026): optional, above 0 and up to 100; kept when a body leaves it out; added up on the active FDs', () => {
+  const base = { amount: '1,50,00,000', date: '01/04/2026', rate: '6.45', fd_no: 'fd9', tenure_value: '12', tenure_unit: 'Months', maturity_date: '01/04/2027', maturity: '', payout: 'On Maturity', lien: 'Yes', auto_renewal: 'No', bank: { bank: 'HDFC Bank' } };
+  const cl = (b, extra) => LF.clean(b, { loan: {}, otherNos: [], ...extra });
+  assert.deepEqual(cl({ ...base, loan_pct: '16.67' }).errors, {});
+  assert.equal(cl({ ...base, loan_pct: '16.67' }).fd.loan_pct, 16.67);
+  assert.equal(cl({ ...base, loan_pct: '10 %' }).fd.loan_pct, 10);
+  assert.equal(cl({ ...base, loan_pct: '100' }).fd.loan_pct, 100);
+  assert.equal(cl({ ...base, loan_pct: '33.3333' }).fd.loan_pct, 33.3333);
+  assert.equal(cl({ ...base, loan_pct: '' }).fd.loan_pct, null);                       // optional
+  for (const bad of ['0', '0.00', '100.01', '150', 'ten', '-5', '12.34567', '1e1']) {
+    const c = cl({ ...base, loan_pct: bad });
+    assert.ok(c.errors.loan_pct, `refused: ${bad}`);
+    assert.equal(c.fd.loan_pct, null, bad);
+  }
+  // a body without the field (an older open screen) keeps the saved figure; sent blank, it is cleared
+  assert.equal(cl(base, { savedLoanPct: 12.5 }).fd.loan_pct, 12.5);
+  assert.equal(cl(base).fd.loan_pct, null);
+  assert.equal(cl({ ...base, loan_pct: '' }, { savedLoanPct: 12.5 }).fd.loan_pct, null);
+  // the cards: the active FDs' figures added up; a released FD is not counted; an active FD without it is counted as missing
+  const loan = { end_date: '2026-12-31', disbursed_paise: 100000000 };
+  const fd = (fd_no, amount_paise, loan_pct, status = 'Active') => ({ fd_no, amount_paise, loan_pct, rate_pct: 7, status, status_date: status === 'Active' ? '' : '2026-10-01', lien: 'Yes', maturity_date: '2027-03-31', date: '2026-04-01' });
+  const s1 = LF.summary([fd('A', 25000000, 10), fd('B', 15000000, 5.5), fd('C', 50000000, 50, 'Released')], loan, '2026-11-14');
+  assert.deepEqual([s1.loan_pct, s1.loan_pct_missing, s1.coverage_pct], [15.5, 0, 40]);   // the typed % is kept apart from FDs ÷ disbursed (40%)
+  const s2 = LF.summary([fd('A', 25000000, 10), fd('B', 15000000, null)], loan, '2026-11-14');
+  assert.deepEqual([s2.loan_pct, s2.loan_pct_missing], [10, 1]);
+  const s3 = LF.summary([fd('A', 25000000, undefined)], loan, '2026-11-14');            // an FD saved before the field existed
+  assert.deepEqual([s3.loan_pct, s3.loan_pct_missing], [null, 1]);
+  // shown on the FD, kept in the change history (financial), and in the audit line
+  assert.equal(LF.fdView(fd('A', 25000000, 10), loan).loan_pct, 10);
+  assert.equal(LF.fdView(fd('A', 25000000, undefined), loan).loan_pct, null);
+  const ch = LF.diff({ ...fd('A', 25000000, undefined), id: 'x', bank: {} }, { ...fd('A', 25000000, 12.5), id: 'x', bank: {} });
+  assert.deepEqual(ch.map(c => [c.label, c.kind, c.from, c.to]), [['FD No. A · FD % on Loan', 'financial', '', '12.5%']]);
+  assert.deepEqual(LF.diff({ ...fd('A', 25000000, undefined), id: 'x', bank: {} }, { ...fd('A', 25000000, null), id: 'x', bank: {} }), []);   // not entered either way: no change
+  assert.match(LF.fdLine(fd('A', 25000000, 10)), /^A · ₹2,50,000 \(10% of the loan\) · 7%/);
+  assert.doesNotMatch(LF.fdLine(fd('A', 25000000, null)), /of the loan/);
+});
+
 test('document types: Sanction Letter and Repayment Schedule built in; added types never duplicated', () => {
   const doc = { types: [] };
   assert.deepEqual(LDOC.typesOf(doc).map(t => t.name), ['Sanction Letter', 'Repayment Schedule']);

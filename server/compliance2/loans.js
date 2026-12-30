@@ -1,6 +1,7 @@
 /**
  * Loans routes (/loans/*) — the Loans tab, between Provident Fund & PT and Payroll imports. Mounted on the Compliance v2 router by
- * index.js. Logic and the stores: lib/loans.js. Sub-tabs Dashboard and Reports are "coming soon"; Add New Loans is built (19 Dec 2026).
+ * index.js. Logic and the stores: lib/loans.js. Sub-tab Dashboard is "coming soon"; Add New Loans is built (19 Dec 2026); Reports (30 Dec 2026)
+ * are served by loanReports.js.
  *
  * Rights (the module's existing ones):
  *   everyone with the module         sees the loans of the companies in their scope; bank account numbers only masked
@@ -339,6 +340,8 @@ function mount(router, h) {
 
   // ── A loan's details page: repayment schedule, fixed deposits, documents (21 Dec 2026 — loanDetails.js) ──
   require('./loanDetails').mount(router, h, { loadAll, findLoan, viewOf, addHistory, canEdit, mustWrite, namesOf, WRITERS });
+  // ── Reports: Monthly EMI, Loan Details, EMI & TDS (30 Dec 2026 — loanReports.js) ──
+  require('./loanReports').mount(router, h, { loadAll, findLoan, addHistory, canEdit, mustWrite, namesOf, WRITERS });
 }
 
 module.exports = { mount, WRITERS };
