@@ -173,7 +173,7 @@ function mount(router, h) {
       categories: LN.categoriesOf(all.categories),
       constants: {
         loan_types: LN.LOAN_TYPES, rate_types: LN.RATE_TYPES, methods: Object.entries(LN.METHODS).map(([value, description]) => ({ value, description })), units: LN.UNITS,
-        statuses: LN.STATUSES, instalment_days: LN.INSTALMENT_DAYS, max_contacts: LN.MAX_CONTACTS, max_clients: LN.MAX_CLIENTS,
+        statuses: LN.STATUSES, instalment_days: LN.INSTALMENT_DAYS, tds_modes: LN.TDS_MODES, max_contacts: LN.MAX_CONTACTS, max_clients: LN.MAX_CLIENTS,
         terms: { freqs: LT.FREQS.map(v => ({ value: v, label: LT.FREQ_LABEL[v], interest: v === 'bullet' ? LT.BULLET_LABEL.interest : LT.FREQ_LABEL[v], principal: v === 'bullet' ? LT.BULLET_LABEL.principal : LT.FREQ_LABEL[v], due_label: LT.DUE_LABEL[v] })),
           cycles: LT.CYCLES, months: LT.MONTH_NAMES, max_dates: LT.MAX_DATES },
         banks: [...new Set([...LN.BANKS, ...usedBanks])].sort((a, b) => a.localeCompare(b)),

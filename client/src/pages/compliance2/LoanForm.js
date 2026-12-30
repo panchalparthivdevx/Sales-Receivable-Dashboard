@@ -12,7 +12,7 @@ import { RepaymentTermsFields, emptyTerms, termsForm, termsBody, checkTerms, ter
 const tmp = p => `${p}${Math.random().toString(36).slice(2, 10)}`;
 const blankContact = primary => ({ id: tmp('new'), name: '', email: '', mobile: '', primary: !!primary, editing: true });
 export const emptyForm = () => ({
-  loan: { entity_id: '', lender_id: '', category_id: '', loan_type: '', sanction: '', disbursed: '', rate: '', rate_type: '', interest_method: '', tenure_value: '', tenure_unit: 'Months', start_date: '', end_date: '', instalment_day: '', escrow: '', repayment: emptyTerms() },
+  loan: { entity_id: '', lender_id: '', category_id: '', loan_type: '', sanction: '', disbursed: '', rate: '', rate_type: '', interest_method: '', tenure_value: '', tenure_unit: 'Months', start_date: '', end_date: '', instalment_day: '', escrow: '', tds_applicable: '', tds_mode: '', repayment: emptyTerms() },
   escrow: { holder: '', bank: '', account: '', ifsc: '', branch: '' },
   clients: [],
   contacts: [blankContact(true)],
@@ -22,7 +22,7 @@ export function fromLoan(L) {
   return {
     loan: { entity_id: L.entity_id, lender_id: L.lender_id || '', category_id: L.category_id || '', loan_type: L.loan_type || '', sanction: str(L.sanction), disbursed: str(L.disbursed), rate: str(L.rate),
       rate_type: L.rate_type || '', interest_method: L.interest_method || '', tenure_value: str(L.tenure_value), tenure_unit: L.tenure_unit || 'Months', start_date: L.start_date || '', end_date: L.end_date || '',
-      instalment_day: str(L.instalment_day), escrow: L.escrow || '', repayment: termsForm(L.repayment_terms) },
+      instalment_day: str(L.instalment_day), escrow: L.escrow || '', tds_applicable: L.tds_applicable || '', tds_mode: L.tds_applicable === 'Yes' ? L.tds_mode || '' : '', repayment: termsForm(L.repayment_terms) },
     escrow: L.escrow_details ? { holder: L.escrow_details.holder || '', bank: L.escrow_details.bank || '', account: '', ifsc: L.escrow_details.ifsc || '', branch: L.escrow_details.branch || '' } : emptyForm().escrow,
     clients: (L.clients || []).map(c => ({ id: c.id, branch: c.branch, client: c.client, source: c.source, ref: c.ref || '', monthly_revenue: str(c.monthly_revenue), lockin_end: c.lockin_end || '', agreement_end: c.agreement_end || '', fetched: c.fetched || null })),
     contacts: (L.contacts || []).length ? L.contacts.map(c => ({ id: c.id, name: c.name, email: c.email || '', mobile: c.mobile_text || c.mobile || '', primary: !!c.primary, editing: false })) : [blankContact(true)],
@@ -71,6 +71,8 @@ function check(f, mode, { savedAccount }) {
   if (isIso(L.start_date) && isIso(L.end_date) && L.end_date <= L.start_date) e.end_date = 'End Date must be after the Start Date';
   Object.assign(e, checkTerms(L.repayment, final, { start_date: L.start_date, end_date: L.end_date }));
   req('escrow', !L.escrow, 'ESCROW Mechanism');
+  req('tds_applicable', !L.tds_applicable, 'TDS Applicable');
+  if (L.tds_applicable === 'Yes') req('tds_mode', !L.tds_mode, 'TDS Mode');
   if (L.escrow === 'Yes') {
     const E = f.escrow;
     if (E.ifsc && !IFSC_RE.test(E.ifsc)) e['escrow.ifsc'] = 'IFSC: 4 letters, 0, then 6 letters or numbers (e.g. HDFC0001234)';
@@ -270,14 +272,14 @@ export default function LoanForm({ lm, setLm, loan, onSaved, onCancel, onDirty, 
 
   // ── Save ────────────────────────────────────────────────────────────────────
   const body = (mode, confirm) => ({
-    mode, rev: loan ? loan.rev : undefined, confirm_over: !!confirm, loan: { ...L, repayment: termsBody(L.repayment) },
+    mode, rev: loan ? loan.rev : undefined, confirm_over: !!confirm, loan: { ...L, tds_mode: L.tds_applicable === 'Yes' ? L.tds_mode : '', repayment: termsBody(L.repayment) },
     escrow: L.escrow === 'Yes' ? { ...f.escrow, account: f.escrow.account.replace(/[\s-]/g, ''), account_keep: !f.escrow.account && savedAccount } : undefined,
     clients: f.clients.map(({ id, branch, client, source, ref, monthly_revenue, lockin_end, agreement_end, fetched }) => ({ id, branch, client, source, ref, monthly_revenue, lockin_end, agreement_end, fetched })),
     contacts: f.contacts.map(({ id, name, email, mobile, primary }) => ({ id, name, email, mobile, primary })),
   });
   function focusFirst(e) {
     const legKeys = p => ['freq', 'day', 'final', 'dates', 'first', 'cycle', 'months', 'month', 'last'].map(k => `repayment.${p}.${k}`);
-    const order = ['entity_id', 'lender_id', 'category_id', 'loan_type', 'sanction', 'disbursed', 'rate', 'rate_type', 'interest_method', 'tenure_value', 'start_date', 'end_date', 'repayment.same', ...legKeys('common'), ...legKeys('interest'), ...legKeys('principal'), 'instalment_day', 'escrow',
+    const order = ['entity_id', 'lender_id', 'category_id', 'loan_type', 'sanction', 'disbursed', 'rate', 'rate_type', 'interest_method', 'tenure_value', 'start_date', 'end_date', 'tds_applicable', 'tds_mode', 'repayment.same', ...legKeys('common'), ...legKeys('interest'), ...legKeys('principal'), 'instalment_day', 'escrow',
       'escrow.holder', 'escrow.bank', 'escrow.account', 'escrow.ifsc', 'escrow.branch'];
     const first = order.find(k => e[k]) || Object.keys(e)[0];
     if (!first) return;
@@ -316,7 +318,9 @@ export default function LoanForm({ lm, setLm, loan, onSaved, onCancel, onDirty, 
 
   // ── Section status ──────────────────────────────────────────────────────────
   const s1 = [L.entity_id, L.lender_id, L.category_id, L.loan_type].filter(Boolean).length;
-  const s2 = [L.sanction !== '', L.disbursed !== '', L.rate !== '', L.rate_type, L.interest_method, Number.isInteger(months), isIso(L.start_date), isIso(L.end_date), termsFilled(L.repayment), L.escrow].filter(Boolean).length;
+  const s2 = [L.sanction !== '', L.disbursed !== '', L.rate !== '', L.rate_type, L.interest_method, Number.isInteger(months), isIso(L.start_date), isIso(L.end_date), termsFilled(L.repayment), L.escrow,
+    L.tds_applicable, ...(L.tds_applicable === 'Yes' ? [L.tds_mode] : [])].filter(Boolean).length;
+  const s2Total = L.tds_applicable === 'Yes' ? 12 : 11;                // TDS Mode counts only when TDS Applicable = Yes
   const s3 = [f.escrow.holder.trim(), f.escrow.bank.trim(), f.escrow.account || savedAccount, IFSC_RE.test(f.escrow.ifsc), f.escrow.branch.trim()].filter(Boolean).length;
   const totals = useMemo(() => {
     const monthly = f.clients.reduce((a, r) => a + (amountOk(r.monthly_revenue) && r.monthly_revenue !== '' ? Math.round(Number(r.monthly_revenue) * 100) : 0), 0) / 100;
@@ -358,7 +362,7 @@ export default function LoanForm({ lm, setLm, loan, onSaved, onCancel, onDirty, 
       </FormSection>
 
       {/* 02 */}
-      <FormSection id="ln-s2" no="02" icon="coins" title="Loan & Financial Details" sub="Amounts in ₹ · interest per annum · dates DD/MM/YYYY" open={open.s2} onToggle={() => setOpen(o => ({ ...o, s2: !o.s2 }))} status={<Done filled={s2} total={10} />}>
+      <FormSection id="ln-s2" no="02" icon="coins" title="Loan & Financial Details" sub="Amounts in ₹ · interest per annum · dates DD/MM/YYYY" open={open.s2} onToggle={() => setOpen(o => ({ ...o, s2: !o.s2 }))} status={<Done filled={s2} total={s2Total} />}>
         <div className="ln-grid">
           <Fld id="ln-sanction" label="Sanction Amount" required error={errOf('sanction')} hint={words(L.sanction) || 'e.g. 5,00,00,000'}>
             <Money id="ln-sanction" value={L.sanction} onChange={v => setLoan('sanction', v)} onBlur={touch('sanction')} invalid={!!errOf('sanction')} describedBy="ln-sanction-msg" />
@@ -389,7 +393,7 @@ export default function LoanForm({ lm, setLm, loan, onSaved, onCancel, onDirty, 
             <div style={{ display: 'flex', gap: 6 }}>
               <input id="ln-tenure_value" className="ln-input" inputMode="decimal" placeholder="e.g. 60" value={L.tenure_value} aria-invalid={errOf('tenure_value') ? 'true' : undefined} aria-describedby="ln-tenure_value-msg"
                 onChange={e => { const t = e.target.value.trim(); if (/^\d{0,3}(\.\d{0,2})?$/.test(t)) setLoan('tenure_value', t); }} onBlur={touch('tenure_value')} style={{ flex: 1, minWidth: 0 }} />
-              <select id="ln-tenure_unit" aria-label="Tenure unit" className="ln-input" value={L.tenure_unit} onChange={e => setLoan('tenure_unit', e.target.value)} style={{ width: 100, flex: 'none' }}>
+              <select id="ln-tenure_unit" aria-label="Tenure unit" className="ln-input" value={L.tenure_unit} onChange={e => setLoan('tenure_unit', e.target.value)} style={{ width: 112, flex: 'none' }}>
                 {K.units.map(u => <option key={u} value={u}>{u}</option>)}
               </select>
             </div>
@@ -408,6 +412,17 @@ export default function LoanForm({ lm, setLm, loan, onSaved, onCancel, onDirty, 
             <DateBox id="ln-end_date" value={L.end_date} onChange={v => { setEndAuto(false); setLoan('end_date', v); }} onBlur={touch('end_date')} invalid={!!errOf('end_date')} describedBy="ln-end_date-msg" label="End Date" min={L.start_date || undefined} />
             {suggested && !endAuto && L.end_date !== suggested && <button type="button" className="ln-link" style={{ fontSize: 11.5, marginTop: 4 }} onClick={() => { setEndAuto(true); setLoan('end_date', suggested); }}>Use {dmy(suggested)}</button>}
           </Fld>
+          <Fld id="ln-tds_applicable" label="TDS Applicable" required error={errOf('tds_applicable')}
+            hint={L.tds_applicable === 'Yes' ? 'Choose the TDS Mode alongside' : L.tds_applicable === 'No' ? 'No TDS on this loan' : 'Yes asks for Direct Debit or Reimbursement'}>
+            {sel('tds_applicable', ['Yes', 'No'], 'Select', {
+              onChange: e => { const v = e.target.value; setF(x => ({ ...x, loan: { ...x.loan, tds_applicable: v, tds_mode: v === 'Yes' ? x.loan.tds_mode : '' } })); touch('tds_applicable')(); },
+            })}
+          </Fld>
+          {L.tds_applicable === 'Yes' && (
+            <Fld id="ln-tds_mode" label="TDS Mode" required error={errOf('tds_mode')} hint="Direct Debit or Reimbursement">
+              {sel('tds_mode', K.tds_modes || ['Direct Debit', 'Reimbursement'], 'Select')}
+            </Fld>
+          )}
         </div>
         <RepaymentTermsFields value={L.repayment} onChange={v => setLoan('repayment', v)} errOf={errOf} touch={touch} K={K.terms} loan={{ start_date: L.start_date, end_date: L.end_date, tenure_months: Number.isInteger(months) ? months : null }}
           carried={loan && loan.repayment_terms && loan.repayment_terms.migrated ? { first: loan.repayment_terms.interest && loan.repayment_terms.interest.first_eff, fromSchedule: !(loan.repayment_terms.interest && loan.repayment_terms.interest.first_assumed) } : null} />

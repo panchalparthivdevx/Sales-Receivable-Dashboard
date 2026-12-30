@@ -170,6 +170,8 @@ export function LoanView({ id, focus, onClose, onEdit, onHistory, onChanged, toa
                   <Row k="Tenure" v={loan.tenure_text} /><Row k="Start Date" v={loan.start_date ? dmy(loan.start_date) : ''} />
                   <Row k="End Date" v={<>{loan.end_date ? dmy(loan.end_date) : '—'}{loan.tenure_mismatch && <div style={{ fontSize: 11.5, color: '#B54708' }}>⚠ Tenure gives {dmy(loan.suggested_end)}</div>}</>} />
                   <Row k="Interest Repayment" v={(loan.repayment_terms && loan.repayment_terms.interest_text) || '—'} /><Row k="Principal Repayment" v={(loan.repayment_terms && loan.repayment_terms.principal_text) || '—'} /><Row k="ESCROW Mechanism" v={loan.escrow} />
+                  <Row k="TDS Applicable" v={loan.tds_applicable || <span style={{ color: C.faint, fontStyle: 'italic' }}>Not filled — Edit Loan to add it</span>} />
+                  {loan.tds_applicable === 'Yes' && <Row k="TDS Mode" v={loan.tds_mode} />}
                   {loan.closed_on && <Row k={`${loan.status} on`} v={dmy(loan.closed_on)} />}
                 </div>
               </Block>

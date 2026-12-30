@@ -63,6 +63,8 @@ function Overview({ d, toast, goSchedule }) {
           <Row k="Tenure" v={L.tenure_text} /><Row k="Start Date" v={L.start_date ? dmy(L.start_date) : ''} />
           <Row k="End Date" v={<>{L.end_date ? dmy(L.end_date) : NA}{L.tenure_mismatch && <div style={{ fontSize: 11.5, color: '#B54708' }}>⚠ Tenure gives {dmy(L.suggested_end)}</div>}</>} />
           <Row k="ESCROW Mechanism" v={L.escrow} />
+          <Row k="TDS Applicable" v={L.tds_applicable || <span style={{ color: C.faint, fontStyle: 'italic' }}>Not filled — Edit Loan to add it</span>} />
+          {L.tds_applicable === 'Yes' && <Row k="TDS Mode" v={L.tds_mode} />}
           {L.closed_on && <Row k={`${L.status} on`} v={dmy(L.closed_on)} />}
         </div>
       </Block>

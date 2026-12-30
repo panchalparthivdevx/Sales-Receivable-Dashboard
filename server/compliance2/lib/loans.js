@@ -38,6 +38,7 @@ const UNITS = ['Months', 'Years'];
 const STATUSES = ['Draft', 'Active', 'Closed', 'Foreclosed', 'Cancelled'];
 const ENDED = ['Closed', 'Foreclosed', 'Cancelled'];
 const YES_NO = ['Yes', 'No'];
+const TDS_MODES = ['Direct Debit', 'Reimbursement'];               // asked when TDS Applicable = Yes (30 Dec 2026)
 const MAX_CONTACTS = 5, MAX_CLIENTS = 200, MAX_LENDERS = 2000, MAX_CATEGORIES = 100;
 const MAX_PAISE = 1e14;                                      // ₹1,00,000 crore
 const ordinal = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th')}`;
@@ -177,7 +178,7 @@ function open(box, env = process.env) {
 const FIELD = {
   entity_id: 'Company Name', lender_id: 'Lender Name', category_id: 'Type of Category', loan_type: 'Type of Loan', sanction: 'Sanction Amount', disbursed: 'Disbursed Amount',
   rate: 'Rate of Interest', rate_type: 'Type of Rate', interest_method: 'Method of Calculating Interest', tenure_value: 'Tenure', tenure_unit: 'Tenure unit', start_date: 'Start Date',
-  end_date: 'End Date', instalment_day: 'Monthly Instalment Date', escrow: 'ESCROW Mechanism',
+  end_date: 'End Date', instalment_day: 'Monthly Instalment Date', escrow: 'ESCROW Mechanism', tds_applicable: 'TDS Applicable', tds_mode: 'TDS Mode',
   'escrow.holder': 'Bank Account Holder Name', 'escrow.bank': 'Bank Name', 'escrow.account': 'Bank Account No.', 'escrow.ifsc': 'IFSC Code', 'escrow.branch': 'Bank Branch Name',
 };
 const str = (v, max) => tidy(v).slice(0, max);
@@ -274,6 +275,22 @@ function clean(body, { mode, entityIds, lenders, categories, savedAccount = fals
     need('instalment_day', !loan.instalment_day);
   }
   loan.escrow = pick('escrow', YES_NO); need('escrow', !loan.escrow);
+
+  // TDS Applicable (30 Dec 2026): Yes asks how the TDS is handled — Direct Debit or Reimbursement; with No (or not chosen) no mode is
+  // kept. A body without the field (an older screen still open, a script, the demo seed) leaves the loan's saved answer as it is:
+  // nothing is required or cleared then, so a loan saved from an old screen never loses its TDS answer.
+  if (L.tds_applicable !== undefined) {
+    const tds = tidy(L.tds_applicable), how = tidy(L.tds_mode);
+    if (tds && !YES_NO.includes(tds)) err('tds_applicable', 'TDS Applicable must be Yes or No');
+    loan.tds_applicable = YES_NO.includes(tds) ? tds : '';
+    need('tds_applicable', !loan.tds_applicable);
+    loan.tds_mode = '';
+    if (loan.tds_applicable === 'Yes') {
+      if (how && !TDS_MODES.includes(how)) err('tds_mode', 'Choose Direct Debit or Reimbursement');
+      loan.tds_mode = TDS_MODES.includes(how) ? how : '';
+      need('tds_mode', !loan.tds_mode);
+    }
+  }
 
   // ESCROW details only with ESCROW Mechanism = Yes; with No (or not chosen) nothing is kept as active bank account details
   let escrow = null;
@@ -425,7 +442,7 @@ function rowOf(loan, { names, escrow, clients, contacts, review, firstGuess, fir
     interest_method: loan.interest_method, tenure_value: loan.tenure_value, tenure_unit: loan.tenure_unit, tenure_months: loan.tenure_months, tenure_text: c.tenure_text,
     start_date: loan.start_date, end_date: loan.end_date, suggested_end: c.suggested_end, tenure_mismatch: c.tenure_mismatch, instalment_day: loan.instalment_day === '' ? '' : String(loan.instalment_day), instalment_text: c.instalment_text,
     repayment: { same: rv.same, migrated: rv.migrated, interest_text: rv.interest_text, principal_text: rv.principal_text, review: rv.review },
-    escrow: loan.escrow, escrow_active: !!(escrow && escrow.active), clients_count: cl.length, client_risks: cl.filter(r => risksOf(r, loan.end_date).length).length,
+    escrow: loan.escrow, escrow_active: !!(escrow && escrow.active), tds_applicable: loan.tds_applicable || '', tds_mode: loan.tds_applicable === 'Yes' ? loan.tds_mode || '' : '', clients_count: cl.length, client_risks: cl.filter(r => risksOf(r, loan.end_date).length).length,
     contacts_count: (contacts || []).length, primary_contact: ((contacts || []).find(x => x.primary) || {}).name || '',
     closed_on: loan.closed_on || '', created_by: loan.created_by, created_at: loan.created_at, modified_by: loan.modified_by, modified_at: loan.modified_at, rev: loan.rev,
   };
@@ -449,6 +466,7 @@ const SNAP_FIELDS = [
   ['escrow_bank', 'ESCROW · Bank Name', 'banking'], ['escrow_account', 'ESCROW · Bank Account No.', 'banking'], ['escrow_ifsc', 'ESCROW · IFSC Code', 'banking'],
   ['escrow_branch', 'ESCROW · Bank Branch Name', 'banking'], ['status', 'Status', 'general'],
   ['repayment_same', 'Principal and Interest EMI Dates the Same?', 'financial'], ['interest_terms', 'Interest Repayment', 'financial'], ['principal_terms', 'Principal Repayment', 'financial'],
+  ['tds_applicable', 'TDS Applicable', 'financial'], ['tds_mode', 'TDS Mode', 'financial'],
 ];
 function snapshot(loan, { names, escrow, clients, contacts }) {
   const e = escrow && escrow.active ? escrow : null;
@@ -460,6 +478,7 @@ function snapshot(loan, { names, escrow, clients, contacts }) {
       rate: loan.rate_pct === null ? '' : `${loan.rate_pct}% p.a.`, rate_type: loan.rate_type || '', interest_method: loan.interest_method || '',
       tenure: loan.tenure_months ? tenureText(loan.tenure_value, loan.tenure_unit, loan.tenure_months) : '', start_date: loan.start_date ? dmy(loan.start_date) : '', end_date: loan.end_date ? dmy(loan.end_date) : '',
       instalment: loan.instalment_day ? instalmentLabel(loan.instalment_day) : '', escrow: loan.escrow || '',
+      tds_applicable: loan.tds_applicable || '', tds_mode: loan.tds_applicable === 'Yes' ? loan.tds_mode || '' : '',
       escrow_holder: e ? e.holder : '', escrow_bank: e ? e.bank : '', escrow_account: e && e.account_last4 ? mask(e.account_last4, e.account_len) : '', escrow_ifsc: e ? e.ifsc : '', escrow_branch: e ? e.branch : '',
       status: loan.status,
       ...(t => ({ repayment_same: t.same, interest_terms: t.interest, principal_terms: t.principal }))(LT.snapText(LT.repaymentOf(loan))),
@@ -490,7 +509,7 @@ function diff(before, after) {
 }
 
 module.exports = {
-  KEYS, histKey, EMPTY, BUILTIN_CATEGORIES, LOAN_TYPES, RATE_TYPES, METHODS, UNITS, STATUSES, ENDED, YES_NO, INSTALMENT_DAYS, MAX_CONTACTS, MAX_CLIENTS, BANKS, FIELD,
+  KEYS, histKey, EMPTY, BUILTIN_CATEGORIES, LOAN_TYPES, RATE_TYPES, METHODS, UNITS, STATUSES, ENDED, YES_NO, TDS_MODES, INSTALMENT_DAYS, MAX_CONTACTS, MAX_CLIENTS, BANKS, FIELD,
   tidy, nameKey, checkName, categoriesOf, addCategory, addLender, toPaise, rupees, inr, toDate, dmy, ordinal, instalmentLabel, instalmentOn, suggestEnd, tenureText, toMobile, mobileText,
   IFSC_RE, cleanAccount, mask, seal, open, fingerprint, clean, nextLoanNo, movesOf, changeStatus, risksOf, clientTotals, computed, escrowView, rowOf, fullOf, snapshot, diff,
 };

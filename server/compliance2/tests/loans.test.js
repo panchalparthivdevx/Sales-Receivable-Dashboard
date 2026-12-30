@@ -49,6 +49,18 @@ test('amounts, rates, tenure, dates: the user\'s examples', () => {
   assert.ok(!LN.IFSC_RE.test('HDFC1001234'));
 });
 
+test('TDS Applicable: a draft needs no answer, Save Loan does; a body without the field changes nothing', () => {
+  const ctx = mode => ({ mode, entityIds: ['E1'], lenders: [], categories: [] });
+  const d = LN.clean({ loan: { entity_id: 'E1', tds_applicable: '' } }, ctx('draft'));
+  assert.ok(!d.errors.tds_applicable);
+  assert.deepEqual([d.loan.tds_applicable, d.loan.tds_mode], ['', '']);
+  assert.ok(LN.clean({ loan: { entity_id: 'E1', tds_applicable: '' } }, ctx('final')).errors.tds_applicable);
+  const y = LN.clean({ loan: { entity_id: 'E1', tds_applicable: ' Yes ', tds_mode: 'Direct Debit' } }, ctx('final'));
+  assert.deepEqual([y.loan.tds_applicable, y.loan.tds_mode, y.errors.tds_applicable, y.errors.tds_mode], ['Yes', 'Direct Debit', undefined, undefined]);
+  const old = LN.clean({ loan: { entity_id: 'E1' } }, ctx('final'));
+  assert.ok(!('tds_applicable' in old.loan) && !('tds_mode' in old.loan) && !old.errors.tds_applicable);
+});
+
 test('client totals and risk indicators (the user\'s table: ₹33,00,000 a month → ₹3,96,00,000 a year)', () => {
   const rows = [
     { branch: 'Ahmedabad', client: 'Client A', monthly_revenue_paise: 100000000, lockin_end: '2028-03-31', agreement_end: '2030-03-31' },
@@ -301,6 +313,41 @@ test('routes: masters, client list, draft, Save Loan, validation, ESCROW, histor
     assert.equal((await call('m', 'POST', `/loans/${S.loan.id}/reveal`, {})).status, 404);
     assert.ok(!storeText().includes('should not be kept'));
     S.loan = r.loan;
+  });
+
+  await t.test('TDS Applicable (30 Dec 2026): required with Save Loan, Yes needs Direct Debit or Reimbursement, an older screen keeps the saved answer', async () => {
+    assert.deepEqual(ok(await call('m', 'GET', '/loans/meta')).constants.tds_modes, ['Direct Debit', 'Reimbursement']);
+    const count = ok(await call('m', 'GET', '/loans')).loans.length;
+    const none = await call('m', 'POST', '/loans', fullBody({ loan: { tds_applicable: '' } }));
+    assert.equal(none.status, 400);
+    assert.match(none.body.errors.tds_applicable, /TDS Applicable is required/);
+    const noMode = await call('m', 'POST', '/loans', fullBody({ loan: { tds_applicable: 'Yes', tds_mode: '' } }));
+    assert.equal(noMode.status, 400);
+    assert.ok(noMode.body.errors.tds_mode && !noMode.body.errors.tds_applicable);
+    assert.ok((await call('m', 'POST', '/loans', fullBody({ loan: { tds_applicable: 'Yes', tds_mode: 'Cash' } }))).body.errors.tds_mode);
+    assert.ok((await call('m', 'POST', '/loans', fullBody({ loan: { tds_applicable: 'Maybe' } }))).body.errors.tds_applicable);
+    assert.ok((await call('m', 'POST', '/loans', { mode: 'draft', loan: { entity_id: S.E.id, tds_applicable: 'Maybe' } })).body.errors.tds_applicable);   // drafts check the format too
+    assert.equal(ok(await call('m', 'GET', '/loans')).loans.length, count);                 // nothing saved by the refused saves
+
+    // an existing loan saved before the field existed: shown blank, then answered with Edit Loan
+    assert.deepEqual([S.general.tds_applicable, S.general.tds_mode], ['', '']);
+    const base = fullBody({ loan: { escrow: 'No' }, clients: [] });
+    const yes = ok(await call('m', 'PUT', `/loans/${S.general.id}`, { ...base, rev: S.general.rev, loan: { ...base.loan, tds_applicable: 'Yes', tds_mode: 'Reimbursement' } }));
+    assert.deepEqual([yes.loan.tds_applicable, yes.loan.tds_mode], ['Yes', 'Reimbursement']);
+    const h = ok(await call('c', 'GET', `/loans/${S.general.id}/history`)).entries[0].changes;
+    assert.deepEqual(['tds_applicable', 'tds_mode'].map(f => { const c = h.find(x => x.field === f); return c && [c.label, c.from, c.to, c.kind]; }),
+      [['TDS Applicable', '', 'Yes', 'financial'], ['TDS Mode', '', 'Reimbursement', 'financial']]);
+    // a save from a screen opened before this change (no TDS field sent) keeps the answer and is not refused
+    const older = ok(await call('m', 'PUT', `/loans/${S.general.id}`, { ...base, rev: yes.loan.rev }));
+    assert.deepEqual([older.loan.tds_applicable, older.loan.tds_mode], ['Yes', 'Reimbursement']);
+    // No: no mode is kept, even when one is sent
+    const no = ok(await call('m', 'PUT', `/loans/${S.general.id}`, { ...base, rev: older.loan.rev, loan: { ...base.loan, tds_applicable: 'No', tds_mode: 'Direct Debit' } }));
+    assert.deepEqual([no.loan.tds_applicable, no.loan.tds_mode], ['No', '']);
+    const kept = JSON.parse(fs.readFileSync(path.join(H.dataDir, 'live_loans.json'), 'utf8')).loans.find(l => l.id === S.general.id);
+    assert.deepEqual([kept.tds_applicable, kept.tds_mode], ['No', ''], 'the stored record keeps no mode either');
+    const listed = ok(await call('c', 'GET', '/loans')).loans.find(l => l.id === S.general.id);
+    assert.deepEqual([listed.tds_applicable, listed.tds_mode], ['No', '']);
+    S.general = no.loan;
   });
 
   await t.test('status: Active → Closed → re-opened; Cancelled loans cannot be changed; drafts never come back from Active', async () => {
