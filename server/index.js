@@ -100,7 +100,8 @@ app.use(companyCtx.companyRouter);
 // Report exports post the full report back (GST 180-day, MSME Form-1 and Interest: 100–300 KB+),
 // so they skip the default 100 KB parser here and use their own larger limit on the route.
 const _jsonParser = express.json();
-const _largeJsonRoutes = new Set(['/api/gst/export', '/api/msme-form1/export', '/api/msme-interest/export']);
+// The Interest freeze posts the whole quarter (both report types) to store as the snapshot.
+const _largeJsonRoutes = new Set(['/api/gst/export', '/api/msme-form1/export', '/api/msme-interest/export', '/api/msme-interest/freeze']);
 app.use((req, res, next) => (_largeJsonRoutes.has(req.path) ? next() : _jsonParser(req, res, next)));
 
 // Requests wait for start-up (DB tables, sync + POCM modules). Locally the server only
@@ -4329,6 +4330,8 @@ app.get('/api/purchase/msme-report', async (req, res) => {
 
 // ─── MSME Interest Report ─────────────────────────────────────────────────────
 const MSME_IR_DATA_FILE = path.join(__dirname, 'msme_interest_data.json');
+// Interest Report Type (All Delayed Bills / Outstanding Overdue Bills Only) — reporting layer
+const msmeIRV = require('./msme-interest-views');
 
 async function readMsmeIR() {
   const def = {
@@ -4717,6 +4720,80 @@ app.put('/api/msme-interest/vendor-master/:vid', authMiddleware, adminOnly, asyn
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// ── Interest Report Type: paid-bill history (read-only) ───────────────────────
+// The two report types (msme-interest-views.js) need each bill's settlement history. It is
+// taken from what the sync already keeps for MSME Form-1 (central caches + the MSME Form-1
+// Settlements store); nothing new is fetched from Zoho. Parallel quarter requests share one read.
+const _msmeIRInputsInflight = new Map();
+function msmeIRSharedInputs() {
+  const key = companyCtx.current() || 'devx';
+  if (!_msmeIRInputsInflight.has(key)) {
+    const p = msmeF1Inputs().finally(() => setTimeout(() => _msmeIRInputsInflight.delete(key), 5000));
+    _msmeIRInputsInflight.set(key, p);
+  }
+  return _msmeIRInputsInflight.get(key);
+}
+
+// Bills the quarter is built from, each with its settlement history (null = none: current balance).
+// History is used only when the settlements store is complete and covers the whole quarter;
+// otherwise the report falls back to today's open/overdue bills, as it always worked.
+async function msmeIRCandidates(qDates, rd, openOverdueBills) {
+  const inp = await msmeIRSharedInputs();
+  const { central, store, cmMeta, vmSet } = inp;
+  const from = store?.coverage_from || null;
+  let reason = null;
+  if (central.missing.length) reason = `Central sync data missing (${central.missing.join(', ')}).`;
+  else if (!store?.complete_at) reason = 'The payment history (Sync Monitor → MSME Form-1 Settlements) has not been built yet.';
+  else if (!from || qDates.start < from) reason = `The synced payment history starts on ${from || '—'}; bills paid before that date cannot be listed.`;
+  if (reason) {
+    return {
+      candidates: openOverdueBills.map(b => ({ bill: b, settlements: null })),
+      history: { available: false, from, notice: `${reason} Both report types show outstanding overdue bills only (current Zoho balances).` },
+      register: store?.vendors || {},
+    };
+  }
+  const cm = msmeF1VendorView(store, cmMeta?.data);
+  const ds = msmeF1Dataset({ central, store, cm, vmSet });
+  const candidates = [];
+  let pendingVendors = 0;
+  for (const v of Object.values(ds.V)) {
+    const r = msmeF1VendorSettle(v, rd, ds.coverage_from);
+    if (r.warn.has('allocation_pending')) pendingVendors++;
+    for (const b of r.inScope) if (b.source !== 'journal') candidates.push({ bill: b, settlements: r.sets.get(b.bill_id) || [] });
+  }
+  // Vendors outside the settlements store (e.g. not yet in its vendor register): current balance
+  for (const b of openOverdueBills) if (!ds.V[b.vendor_id]) candidates.push({ bill: b, settlements: null });
+  return {
+    candidates,
+    history: {
+      available: true, from,
+      allocation_pending_vendors: pendingVendors,
+      ...(pendingVendors ? { notice: `${pendingVendors} vendor(s) have payments whose bill allocation has not been read from Zoho yet — their figures may change after the next sync.` } : {}),
+    },
+    register: store.vendors || {},
+  };
+}
+
+// Interest-report vendor map for bills of vendors with no open bill today (paid-only vendors):
+// the Form-1 vendor register holds the same Zoho fields. Vendors already in the report's own map keep it.
+function msmeIRVendorMapWithRegister(msmeMap, register) {
+  const out = { ...msmeMap };
+  for (const [vid, e] of Object.entries(register || {})) {
+    if (out[vid] || !(e?.msme_type || '').trim()) continue;
+    const raw = e.msme_sector_raw == null ? '' : String(e.msme_sector_raw).trim();
+    out[vid] = {
+      msme_type: e.msme_type.trim(), vendor_name: e.vendor_name || '',
+      major_activity_zoho: e.major_activity_zoho || null, msme_sector_raw: raw || null,
+      msme_sector_unrecognized: !!raw && !MSME_SECTOR_ALIASES[raw.toLowerCase()],
+      udyam_reg_no: e.udyam_reg_no || '', from_register: true,
+    };
+  }
+  return out;
+}
+
+// Bump when the quarter result changes shape or rules (old persistent results are recomputed)
+const MSME_IR_RESULT_V = `ir-views-${msmeIRV.VIEW_VERSION}`;
+
 app.get('/api/msme-interest/quarter', authMiddleware, async (req, res) => {
   const { fy = '2026-27', q = 'Q1' } = req.query;
   try {
@@ -4731,6 +4808,8 @@ app.get('/api/msme-interest/quarter', authMiddleware, async (req, res) => {
 
     const qDates = msmeIRQuarterDates(fy, q);
     if (!qDates) return res.status(400).json({ error: 'Invalid FY or quarter' });
+    // Outstanding bills: interest up to the quarter end, or today if earlier
+    const rd = msmeIRV.reportDate(qDates.end, msmeIRV.istToday());
 
     const [openResult2, overdueResult2] = await Promise.all([
       syncEngine.getSyncedOrFetch('bills_open',    () => zohoGetAll('/bills', 'bills', { filter_by: 'Status.Open' },    {})),
@@ -4741,10 +4820,11 @@ app.get('/api/msme-interest/quarter', authMiddleware, async (req, res) => {
     const allBills = Object.values(billMap);
 
     // ── Layer 1: Persistent quarter result cache ───────────────────────────────
-    // Keyed to bills sync timestamps AND the vendor contact map timestamp, so a
-    // re-sync of either bills or Vendor Master (e.g. MSME Sector changed) recomputes.
+    // Keyed to bills sync timestamps, the payment-history store, the report date AND the vendor
+    // contact map timestamp, so a re-sync of bills, payments or Vendor Master recomputes.
     const cmMeta = await readMsmeCMMeta();
-    const billsHashBase = `${openResult2.synced_at || 'live'}|${overdueResult2.synced_at || 'live'}`;
+    const f1Store = await readMsmeF1Settle();
+    const billsHashBase = `${MSME_IR_RESULT_V}|${rd}|${openResult2.synced_at || 'live'}|${overdueResult2.synced_at || 'live'}|f1:${f1Store?.updated_at || 'none'}`;
     if (cmMeta) {
       const cachedQR = await readMsmeQR(fy, q, `${billsHashBase}|cm:${cmMeta.fetched_at}`);
       if (cachedQR) {
@@ -4768,16 +4848,35 @@ app.get('/api/msme-interest/quarter', authMiddleware, async (req, res) => {
       if (vr.zohoContactId && vr.data) regByZohoId[vr.zohoContactId] = vr.data;
     }
 
-    const bills   = computeQuarterBills(allBills, msmeMap, d.vendor_master || {}, regByZohoId, qDates.end, d.settings);
-    const summary = buildMsmeIRSummary(bills);
+    // Both Interest Report Types. Every amount's interest is the existing formula: computeQuarterBills
+    // on that one amount, up to its date (payment date, or the report date for the balance due).
+    let views, history;
+    if (rd < qDates.start) {
+      views = msmeIRV.buildViews([], { qStart: qDates.start, rd, portion: () => null, summarize: buildMsmeIRSummary });
+      history = { available: false, from: null, notice: 'This quarter has not started yet.' };
+    } else {
+      const got = await msmeIRCandidates(qDates, rd, allBills);
+      history = got.history;
+      const vmap = msmeIRVendorMapWithRegister(msmeMap, got.register);
+      const vm = d.vendor_master || {};
+      const portion = (b, amount, upTo) => computeQuarterBills([{
+        bill_id: b.bill_id, bill_number: b.bill_number, date: b.date, vendor_id: b.vendor_id, vendor_name: b.vendor_name,
+        status: b.status, total: b.total, balance: amount,
+      }], vmap, vm, regByZohoId, upTo, d.settings)[0] || null;
+      views = msmeIRV.buildViews(got.candidates, { qStart: qDates.start, rd, portion, summarize: buildMsmeIRSummary });
+    }
+    const viewStats = views.stats;
+    delete views.stats;
     const s = d.settings;
     const simpleRate   = s.bank_rate * s.multiplier;
     const effectiveRate = Math.pow(1 + simpleRate / 12, 12) - 1;
 
     const result = {
       fy, quarter: q, status: 'live',
-      quarter_close_date: qDates.end, quarter_start_date: qDates.start,
-      bills, summary,
+      quarter_close_date: qDates.end, quarter_start_date: qDates.start, report_date: rd,
+      view_version: msmeIRV.VIEW_VERSION, default_view: msmeIRV.DEFAULT_VIEW, views,
+      summary: views[msmeIRV.DEFAULT_VIEW].summary,
+      paid_history: { ...history, ...viewStats },
       rate_settings: { bank_rate: s.bank_rate, multiplier: s.multiplier, simple_rate: simpleRate, effective_rate: effectiveRate, credit_days: s.credit_period_agreement || 45 },
       last_synced: new Date().toISOString(),
       _data_source: openResult2.source,
@@ -4901,7 +5000,7 @@ app.get('/api/msme-interest/major-activity-diagnostics', authMiddleware, adminOn
     const cm = (await readMsmeCM()) || {};
     let dashBills;
     if (frozen) {
-      dashBills = frozen.bills || [];
+      dashBills = frozen.bills || frozen.views?.[msmeIRV.DEFAULT_VIEW]?.bills || [];
     } else {
       const qDates = msmeIRQuarterDates(fy, q);
       if (!qDates) return res.status(400).json({ error: 'Invalid FY or quarter' });
@@ -4973,8 +5072,8 @@ app.get('/api/msme-interest/major-activity-diagnostics', authMiddleware, adminOn
   }
 });
 
-app.post('/api/msme-interest/freeze', authMiddleware, adminOnly, async (req, res) => {
-  const { fy, quarter, frozen_by, quarter_data } = req.body;
+app.post('/api/msme-interest/freeze', authMiddleware, adminOnly, express.json({ limit: '10mb' }), async (req, res) => {
+  const { fy, quarter, frozen_by, quarter_data } = req.body || {};
   if (!fy || !quarter || !quarter_data) return res.status(400).json({ error: 'fy, quarter, and quarter_data required' });
   try {
     const d = await readMsmeIR();
@@ -4983,7 +5082,10 @@ app.post('/api/msme-interest/freeze', authMiddleware, adminOnly, async (req, res
     const now  = new Date().toISOString();
     d.frozen_quarters = d.frozen_quarters || {};
     d.frozen_quarters[frozenKey] = { ...quarter_data, status: 'frozen', frozen_at: now, frozen_by: user };
-    d.audit_trail = (d.audit_trail || []).concat({ action: 'freeze_quarter', fy, quarter, user, timestamp: now, summary: quarter_data.summary });
+    // Both report types are frozen together; the audit trail keeps each one's totals
+    const summaries = quarter_data.views
+      ? Object.fromEntries(Object.entries(quarter_data.views).map(([k, v]) => [k, v?.summary || null])) : undefined;
+    d.audit_trail = (d.audit_trail || []).concat({ action: 'freeze_quarter', fy, quarter, user, timestamp: now, summary: quarter_data.summary, ...(summaries ? { summaries } : {}) });
     await writeMsmeIR(d);
     cache.del(`msme-ir-${fy}-${quarter}`);
     res.json({ ok: true, frozen_at: now, frozen_by: user });
@@ -5014,7 +5116,10 @@ app.get('/api/msme-interest/audit', authMiddleware, adminOnly, async (req, res) 
 });
 
 app.post('/api/msme-interest/export', authMiddleware, express.json({ limit: '10mb' }), async (req, res) => {
-  const { fy, quarter, bills = [], summary = {}, quarter_close_date, status } = req.body;
+  const { fy, quarter, bills = [], summary = {}, quarter_close_date, status, report_type, report_date } = req.body;
+  const typeLabel = msmeIRV.VIEWS[report_type] || '';
+  const payStatus = b => b.delay_status === 'paid_late' ? 'Paid after credit period'
+    : b.delay_status === 'outstanding_overdue' ? (b.partially_paid ? 'Partly paid — balance overdue' : 'Outstanding — overdue') : '';
   try {
     const rows = bills.map((b, i) => ({
       '#': i + 1,
@@ -5036,13 +5141,22 @@ app.post('/api/msme-interest/export', authMiddleware, express.json({ limit: '10m
       'Amount Disallowed in ITR (₹)': parseFloat(b.itr_disallowed.toFixed(2)),
       'MSME Applicable':         b.msme_applicable === true ? 'Yes' : b.msme_applicable === false ? 'No' : 'Unknown',
       'Exceptions':              (b.exceptions || []).join(', '),
+      ...(typeLabel ? {
+        'Payment Status':                   payStatus(b),
+        'Last Payment Date (in quarter)':   b.payment_date || '',
+        'Interest Calculated Up To':        b.interest_upto || '',
+        'Interest on Amounts Paid Late (₹)': parseFloat((b.interest_on_paid || 0).toFixed(2)),
+        'Interest on Balance Due (₹)':      parseFloat((b.interest_on_balance || 0).toFixed(2)),
+      } : {}),
     }));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), `${quarter} ${fy}`);
     if (summary) {
       const sumRows = [
         [`MSME Interest Report — ${quarter} ${fy}`],
-        ['Quarter Close Date:', quarter_close_date], ['Status:', status], [],
+        ['Quarter Close Date:', quarter_close_date],
+        ...(typeLabel ? [['Interest Report Type:', typeLabel], ['Outstanding Interest Up To:', report_date || quarter_close_date]] : []),
+        ['Status:', status], [],
         ['Metric', 'Value'],
         ['Total MSME Bills',        summary.total_msme_bills],
         ['Total Bill Amount (₹)',    (summary.total_bill_amount  || 0).toFixed(2)],
@@ -5056,6 +5170,25 @@ app.post('/api/msme-interest/export', authMiddleware, express.json({ limit: '10m
       ];
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sumRows), 'Summary');
     }
+    // Interest breakup: every amount of every bill, with the date its interest runs to
+    const parts = [];
+    for (const b of bills) {
+      for (const p of b.breakup || []) {
+        parts.push({
+          'Vendor Name': b.vendor_name, 'Bill #': b.bill_number, 'Bill Date': b.date,
+          'Amount Type': p.part === 'balance' ? 'Balance due' : p.kind === 'earlier' ? 'Settled before payment data' : 'Paid',
+          'Reference': p.ref || '',
+          'Amount (₹)': p.amount,
+          'Paid On / Up To': p.date,
+          'Ageing Days': p.ageing_days, 'Days for Interest Cal.': p.interest_days, 'Max Due Days': p.max_days,
+          'Applicable Rate (%)': parseFloat(((p.rate || 0) * 100).toFixed(4)),
+          'Interest (₹)': parseFloat((p.interest || 0).toFixed(2)),
+          'Counted in this report': p.counted ? 'Yes' : p.kind === 'earlier' ? 'No — settled before the payment data starts'
+            : !p.late ? 'No — within credit period' : p.reported_in ? `No — counted in ${p.reported_in}` : 'No — not in this report type',
+        });
+      }
+    }
+    if (parts.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(parts), 'Interest Breakup');
     const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="MSME_Interest_${fy}_${quarter}.xlsx"`);

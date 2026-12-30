@@ -26,6 +26,12 @@ function getQuarterConfig(fy) {
   ];
 }
 
+// Interest Report Type — each quarter has its own selection; the first is the default (audit)
+const REPORT_TYPES = [
+  { id: 'all_delayed',         label: 'All Delayed Bills (Paid + Outstanding)' },
+  { id: 'outstanding_overdue', label: 'Outstanding Overdue Bills Only' },
+];
+
 // ─── Utility helpers ──────────────────────────────────────────────────────────
 
 function fmtINR2(v) {
@@ -111,16 +117,24 @@ function AppBadge({ applicable }) {
 
 function CalcDetailModal({ bill, quarterCloseDate, onClose }) {
   if (!bill) return null;
+  // Rows built per amount (report types): one line per amount paid and for the balance due
+  const parts = bill.breakup || null;
+  const counted = parts ? parts.filter(p => p.counted) : [];
+  // One amount → the formula as before; several → their sum (listed in the breakup)
+  const one = !parts ? { amount: bill.balance_due, rate: bill.applicable_rate, max_days: bill.max_days } : counted.length === 1 ? counted[0] : null;
+  const showBreakup = parts && !(parts.length === 1 && parts[0].part === 'balance');
+  const upTo = bill.interest_upto || quarterCloseDate;
   const items = [
     ['Bill Date', formatDate(bill.date)],
     ['Transaction Posting Date', formatDate(bill.posting_date)],
     ['Quarter Closing Date', formatDate(quarterCloseDate)],
+    ...(parts ? [['Interest Calculated Up To', `${formatDate(upTo)}${bill.delay_status === 'paid_late' ? ' (payment date)' : ''}`]] : []),
     ['Bill Amount', fmtINR2(bill.bill_amount)],
     ['Amount Paid', fmtINR2(bill.amount_paid)],
     ['Balance Due (Outstanding)', fmtINR2(bill.balance_due)],
     null,
     ['Credit Period Used', `${bill.credit_days_used} days`],
-    ['Ageing Days (Quarter Close − Bill Date)', `${bill.ageing_days} days`],
+    [parts ? `Ageing Days (${bill.delay_status === 'paid_late' ? 'Payment Date' : 'Up-to Date'} − Bill Date)` : 'Ageing Days (Quarter Close − Bill Date)', `${bill.ageing_days} days`],
     ['Days for Interest Calculation (Ageing − Credit)', `${bill.interest_days} days`],
     ['Maximum Days (cap at 365)', `${bill.max_days} days`],
     null,
@@ -129,7 +143,9 @@ function CalcDetailModal({ bill, quarterCloseDate, onClose }) {
     ['MSME Interest Applicable', bill.msme_applicable === true ? 'Yes' : bill.msme_applicable === false ? 'No (Trading or Medium)' : 'Unknown — missing data'],
     null,
     ['Applicable Rate', fmtPct(bill.applicable_rate) + (bill.interest_days > 365 ? ' (Effective compound rate)' : ' (Simple rate = Bank Rate × 3)')],
-    ['Formula', `₹${bill.balance_due.toFixed(2)} × ${fmtPct(bill.applicable_rate)} × ${bill.max_days} / 365`],
+    ['Formula', one
+      ? `₹${Number(one.amount).toFixed(2)} × ${fmtPct(one.rate)} × ${one.max_days} / 365`
+      : 'Sum of the amounts in the breakup below (each: Amount × Rate × MIN(Days, 365) / 365)'],
     ['Interest Amount', fmtINR2(bill.interest_amount)],
     ['Amount Disallowed in ITR', fmtINR2(bill.itr_disallowed)],
   ];
@@ -153,6 +169,30 @@ function CalcDetailModal({ bill, quarterCloseDate, onClose }) {
               </div>
             )
           )}
+          {showBreakup && (
+            <div style={{ marginTop: '0.75rem', border: '1px solid #DFE7E3', borderRadius: 6, overflow: 'hidden' }}>
+              <div style={{ fontSize: '0.75rem', color: '#1C4942', fontWeight: 700, padding: '0.4rem 0.6rem', background: '#F9F9F9', borderBottom: '1px solid #DFE7E3' }}>Interest breakup</div>
+              {parts.map((p, i) => (
+                <div key={i} style={{ padding: '0.4rem 0.6rem', borderBottom: i < parts.length - 1 ? '1px solid #DFE7E3' : 'none', opacity: p.counted ? 1 : 0.6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: '0.76rem' }}>
+                    <span style={{ color: '#18191B' }}>
+                      {p.part === 'balance' ? `Balance due, up to ${formatDate(p.date)}` : p.kind === 'earlier' ? 'Settled before the payment data starts' : `Paid ${formatDate(p.date)}`}
+                      {p.ref && p.part !== 'balance' && p.kind !== 'earlier' ? <span style={{ color: '#9BA8B0' }}> · {p.ref}</span> : null}
+                    </span>
+                    <span style={{ fontFamily: 'monospace', color: p.counted && p.interest > 0 ? '#DC2626' : '#5D6C7B' }}>{fmtINR2(p.interest)}</span>
+                  </div>
+                  <div style={{ fontSize: '0.7rem', color: '#5D6C7B', fontFamily: 'monospace', marginTop: 2 }}>
+                    ₹{Number(p.amount).toFixed(2)} × {fmtPct(p.rate)} × {p.max_days} / 365 · {p.ageing_days}d age / {p.interest_days}d interest
+                  </div>
+                  {!p.counted && (
+                    <div style={{ fontSize: '0.68rem', color: '#9BA8B0', marginTop: 1 }}>
+                      {p.kind === 'earlier' ? 'Paid before the synced payment data starts, or by an earlier advance — taken as paid on the bill date' : !p.late ? 'Within the credit period — no interest' : p.reported_in ? `Counted in ${p.reported_in}` : 'Not counted in this report type'}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           {bill.exceptions?.length > 0 && (
             <div style={{ marginTop: '0.75rem', padding: '0.5rem 0.75rem', background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.25)', borderRadius: 6 }}>
               <div style={{ fontSize: '0.75rem', color: '#f59e0b', fontWeight: 600, marginBottom: 3 }}>⚠ Data Exceptions</div>
@@ -174,7 +214,7 @@ function CalcDetailModal({ bill, quarterCloseDate, onClose }) {
 
 // ─── FreezeDialog ─────────────────────────────────────────────────────────────
 
-function FreezeDialog({ fy, quarter, summary, onConfirm, onCancel, loading }) {
+function FreezeDialog({ fy, quarter, summary, typeLabel, bothTypes, onConfirm, onCancel, loading }) {
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,18,20,0.5)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
       <div style={{ background: '#FFFFFF', border: '1px solid rgba(28,73,66,0.4)', borderRadius: 12, width: '100%', maxWidth: 480 }}>
@@ -186,7 +226,9 @@ function FreezeDialog({ fy, quarter, summary, onConfirm, onCancel, loading }) {
         </div>
         <div style={{ padding: '1rem 1.25rem' }}>
           <div style={{ background: '#EAF4EF', border: '1px solid #DFE7E3', borderRadius: 8, padding: '0.75rem', marginBottom: '1rem' }}>
-            <div style={{ fontSize: '0.78rem', color: '#5D6C7B', marginBottom: 6 }}>Snapshot to be frozen:</div>
+            <div style={{ fontSize: '0.78rem', color: '#5D6C7B', marginBottom: 6 }}>
+              Snapshot to be frozen{typeLabel ? <> — figures shown: <b style={{ color: '#18191B' }}>{typeLabel}</b></> : ''}:
+            </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
               {[
                 ['MSME Bills', summary?.total_msme_bills],
@@ -200,6 +242,9 @@ function FreezeDialog({ fy, quarter, summary, onConfirm, onCancel, loading }) {
                 </div>
               ))}
             </div>
+            {bothTypes && (
+              <div style={{ fontSize: '0.72rem', color: '#5D6C7B', marginTop: 6 }}>Both Interest Report Types are frozen together.</div>
+            )}
           </div>
           <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
             <button onClick={onCancel} style={{ ...S.btn, background: '#F9F9F9', borderColor: '#DFE7E3', color: '#5D6C7B' }}>
@@ -302,6 +347,9 @@ function VendorGroupRow({ vendor, quarterCloseDate, isAdmin, onCalcDetail, onSet
           </td>
           <td style={S.td}>
             <span style={{ fontSize: '0.75rem', color: '#5D6C7B', fontFamily: 'monospace' }}>{bill.status}</span>
+            {bill.delay_status === 'paid_late' && bill.payment_date && (
+              <span style={{ fontSize: '0.7rem', color: '#9BA8B0', marginLeft: 6, whiteSpace: 'nowrap' }}>on {formatDate(bill.payment_date)}</span>
+            )}
           </td>
           <td style={S.td}>
             <span style={{ fontSize: '0.75rem', color: '#5D6C7B' }}>
@@ -453,6 +501,7 @@ function QuarterPanel({ fy, qConfig, user, isAdmin, onFreezeRequest, onUnfreezeR
   const [loading, setLoading] = useState(false);
   const [error,   setError]   = useState('');
   const [filter,  setFilter]  = useState({ search: '', entType: '', majAct: '', overdueOnly: false, appOnly: false });
+  const [reportType, setReportType] = useState(REPORT_TYPES[0].id);
   const [calcBill, setCalcBill] = useState(null);
   const [setActVendor, setSetActVendor] = useState(null);
   const [setActSaving, setSetActSaving] = useState(false);
@@ -486,24 +535,36 @@ function QuarterPanel({ fy, qConfig, user, isAdmin, onFreezeRequest, onUnfreezeR
     } finally { setSetActSaving(false); }
   };
 
-  const handleExport = async () => {
-    if (!qData) return;
-    try {
-      const r = await api.msmeIRExport({ fy, quarter: q, bills: qData.bills, summary: qData.summary, quarter_close_date: qData.quarter_close_date, status: qData.status });
-      const url = window.URL.createObjectURL(new Blob([r.data]));
-      const a   = document.createElement('a');
-      a.href = url; a.download = `MSME_Interest_${fy}_${q}.xlsx`; a.click();
-      window.URL.revokeObjectURL(url);
-    } catch (e) { alert('Export failed: ' + e.message); }
-  };
+  // Selected Interest Report Type → its bills and KPI totals. A quarter frozen before the report
+  // types existed has one bill list only: it is shown exactly as it was frozen.
+  const view        = qData?.views?.[reportType] || null;
+  const legacy      = !!qData && !qData.views;
+  const typeLabel   = REPORT_TYPES.find(t => t.id === reportType)?.label;
+  const notice      = qData?.paid_history?.notice || '';
 
   // Filtered and grouped bills
-  const allBills    = qData?.bills || [];
+  const allBills    = view ? view.bills : (qData?.bills || []);
   const filtered    = filterBills(allBills, filter);
   const grouped     = groupBillsByVendor(filtered);
   const isFrozen    = qData?.status === 'frozen';
-  const summary     = qData?.summary || {};
+  const summary     = view ? view.summary : (qData?.summary || {});
   const rateS       = qData?.rate_settings || {};
+
+  // Export = the selected report type (bills, totals and its name in the file)
+  const handleExport = async () => {
+    if (!qData) return;
+    try {
+      const r = await api.msmeIRExport({
+        fy, quarter: q, bills: allBills, summary, quarter_close_date: qData.quarter_close_date, status: qData.status,
+        ...(view ? { report_type: reportType, report_date: qData.report_date } : {}),
+      });
+      const suffix = view ? (reportType === 'all_delayed' ? '_All_Delayed' : '_Outstanding_Overdue') : '';
+      const url = window.URL.createObjectURL(new Blob([r.data]));
+      const a   = document.createElement('a');
+      a.href = url; a.download = `MSME_Interest_${fy}_${q}${suffix}.xlsx`; a.click();
+      window.URL.revokeObjectURL(url);
+    } catch (e) { alert('Export failed: ' + e.message); }
+  };
 
   const KPI_CARDS = qData ? [
     { label: 'MSME Bills', val: summary.total_msme_bills, color: '#6366f1' },
@@ -556,7 +617,7 @@ function QuarterPanel({ fy, qConfig, user, isAdmin, onFreezeRequest, onUnfreezeR
             </button>
           )}
           {qData && isAdmin && !isFrozen && (
-            <button onClick={() => onFreezeRequest(fy, q, qData)} style={{ ...S.btn, padding: '4px 10px', fontSize: '0.75rem' }}>
+            <button onClick={() => onFreezeRequest(fy, q, qData, view ? { summary, typeLabel } : null)} style={{ ...S.btn, padding: '4px 10px', fontSize: '0.75rem' }}>
               <Lock size={12} /> Freeze {q}
             </button>
           )}
@@ -623,6 +684,14 @@ function QuarterPanel({ fy, qConfig, user, isAdmin, onFreezeRequest, onUnfreezeR
 
               {/* Filter bar */}
               <div style={{ display: 'flex', gap: 8, padding: '0.65rem 1.25rem', borderBottom: '1px solid #DFE7E3', flexWrap: 'wrap', alignItems: 'center', background: '#F9F9F9' }}>
+                <label style={{ fontSize: '0.75rem', color: '#5D6C7B', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  Interest Report Type
+                  <select value={reportType} onChange={e => setReportType(e.target.value)} disabled={legacy}
+                    title={legacy ? (isFrozen ? 'This quarter was frozen before the report types were added — shown as frozen' : 'Available after the dashboard server restart') : undefined}
+                    style={{ ...S.filterSelect, fontWeight: 600, color: '#1C4942', opacity: legacy ? 0.6 : 1 }}>
+                    {REPORT_TYPES.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
+                  </select>
+                </label>
                 <input value={filter.search} onChange={e => setFilter(f => ({ ...f, search: e.target.value }))}
                   placeholder="Search vendor / bill #…"
                   style={{ ...S.filterInput, width: 200 }} />
@@ -651,11 +720,25 @@ function QuarterPanel({ fy, qConfig, user, isAdmin, onFreezeRequest, onUnfreezeR
                 </span>
               </div>
 
+              {/* Report type notes: payment history not available / frozen before the report types */}
+              {(notice || legacy) && (
+                <div style={{ margin: '0.5rem 1.25rem 0', padding: '0.45rem 0.75rem', background: 'rgba(245,158,11,0.06)', border: '1px solid rgba(245,158,11,0.2)', borderRadius: 6, fontSize: '0.75rem', color: '#B45309' }}>
+                  <Info size={12} style={{ display: 'inline', marginRight: 5 }} />
+                  {legacy
+                    ? (isFrozen
+                      ? 'This quarter was frozen before the Interest Report Type was added. It is shown exactly as frozen (bills outstanding at that time). Unfreeze and freeze it again to store both report types.'
+                      : 'The dashboard server has not been restarted with the Interest Report Type yet — the previous report is shown until it is.')
+                    : notice}
+                </div>
+              )}
+
               {/* Table */}
               {grouped.length === 0 ? (
                 <div style={{ textAlign: 'center', padding: '2rem', color: '#9BA8B0', fontSize: '0.83rem' }}>
                   {allBills.length === 0
-                    ? 'No MSME vendor bills found for this quarter. Ensure vendors have MSME Type set in Zoho Books.'
+                    ? (view
+                      ? `No MSME bills past the credit period for this quarter (${typeLabel}). Ensure vendors have MSME Type set in Zoho Books.`
+                      : 'No MSME vendor bills found for this quarter. Ensure vendors have MSME Type set in Zoho Books.')
                     : 'No bills match the current filters.'}
                 </div>
               ) : (
@@ -791,7 +874,7 @@ export default function MSMEInterestReport() {
             <p style={{ color: '#5D6C7B', fontSize: '0.78rem', margin: '3px 0 0' }}>
               Quarterly MSME interest liability & ITR disallowance under the MSMED Act — 3× Bank Rate ({settings ? ((settings.bank_rate * settings.multiplier * 100).toFixed(1) + '%') : '16.5%'})
             </p>
-            <DataFreshness entities={['bills_open', 'bills_overdue', 'vendor_msme_master']} load={api.syncFreshness} />
+            <DataFreshness entities={['bills_open', 'bills_overdue', 'vendor_msme_master', 'msme_form1_settlements']} load={api.syncFreshness} />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.8rem', color: '#5D6C7B' }}>
@@ -813,6 +896,7 @@ export default function MSMEInterestReport() {
         <div style={{ padding: '0 1.5rem 0.85rem', fontSize: '0.73rem', color: '#9BA8B0' }}>
           <Info size={11} style={{ display: 'inline', marginRight: 4 }} />
           Interest = Balance Due × Rate × MIN(Days, 365) / 365. Rate: {settings ? (settings.simple_rate * 100).toFixed(2) : '16.5'}% (≤365 interest days) / {settings ? (settings.effective_rate * 100).toFixed(4) : '17.8068'}% (>365 days, compound). Applicable: Manufacturing &amp; Services (Micro + Small only). Not applicable: Trading or Medium enterprise. Credit period: {settings?.credit_period_agreement || 45} days (written agreement) / {settings?.credit_period_no_agreement || 15} days (none).
+          {' '}Balance due: interest up to the quarter end (or today, for the current quarter). Amount paid after the credit period: the same formula up to its payment date, counted in the quarter it was paid.
         </div>
       </div>
 
@@ -829,7 +913,7 @@ export default function MSMEInterestReport() {
           qConfig={qConfig}
           user={user}
           isAdmin={isAdmin}
-          onFreezeRequest={(fy, q, data) => setFreezeReq({ fy, q, data })}
+          onFreezeRequest={(fy, q, data, shown) => setFreezeReq({ fy, q, data, shown })}
           onUnfreezeRequest={(fy, q) => setUnfreezeReq({ fy, q })}
         />
       ))}
@@ -838,7 +922,9 @@ export default function MSMEInterestReport() {
       {freezeReq && (
         <FreezeDialog
           fy={freezeReq.fy} quarter={freezeReq.q}
-          summary={freezeReq.data?.summary}
+          summary={freezeReq.shown?.summary || freezeReq.data?.summary}
+          typeLabel={freezeReq.shown?.typeLabel}
+          bothTypes={!!freezeReq.data?.views}
           onConfirm={doFreeze} onCancel={() => setFreezeReq(null)}
           loading={freezeLoading}
         />
