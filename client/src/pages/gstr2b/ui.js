@@ -28,7 +28,7 @@ export function Tag({ children, tone = 'grey', title }) {
 }
 const FLAG_TONE = {
   invalid_gstin: 'red', wrong_supplier_gstin: 'red', wrong_recipient_gstin: 'red', duplicate_suspected: 'red', tax_type_mismatch: 'red', incomplete_data: 'red', unsupported_section: 'grey',
-  duplicate_possible: 'amber', ambiguous: 'amber', normalization_collision: 'amber', cross_period: 'amber', late_reporting: 'amber', early_reporting: 'amber', cross_fy: 'amber', date_assumed: 'amber', zoho_changed_not_refreshed: 'amber', data_quality_note: 'amber', portal_duplicate: 'amber', number_differs: 'amber', invoice_value_differs: 'amber',
+  duplicate_possible: 'amber', ambiguous: 'amber', normalization_collision: 'amber', cross_period: 'amber', late_reporting: 'amber', early_reporting: 'amber', cross_fy: 'amber', date_assumed: 'amber', zoho_changed_not_refreshed: 'amber', data_quality_note: 'amber', portal_duplicate: 'amber', number_differs: 'amber', invoice_value_differs: 'amber', taxable_differs: 'amber',
   credit_note: 'blue', debit_note: 'blue', reverse_charge: 'blue', amendment: 'violet', grouped: 'violet', itc_not_available_per_portal: 'grey', zero_tax: 'grey',
 };
 export function FlagTags({ flags, text, max = 99 }) {

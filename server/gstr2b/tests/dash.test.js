@@ -163,3 +163,17 @@ test('settings are bounded so a typo cannot disable the safeguards', () => {
   assert.equal(CFG.validateSettings({ tol_p: { cgst: 300 } }, cur).settings.tol_p.cgst, 300);
   assert.equal(M.settingsOf(CFG.validateSettings({ date_window_days: 3 }, cur).settings).date_window_days, 3);
 });
+
+test('±₹3 tax tolerance: new set-ups get it, settings saved with the old ₹1 are raised once, later choices are kept', () => {
+  const CFG = require('../lib/config');
+  const fresh = CFG.merge({}).settings;
+  assert.deepEqual(fresh.tol_p, { taxable: 100, igst: 300, cgst: 300, sgst: 300, cess: 300 }); assert.equal(fresh.tol_rev, 2);
+  // saved by the earlier version (no tol_rev): every tax ₹1 → ₹3, taxable untouched, a larger chosen value kept, other settings kept
+  const old = CFG.merge({ settings: { tol_p: { taxable: 100, igst: 100, cgst: 100, sgst: 500, cess: 100 }, date_window_days: 5 } }).settings;
+  assert.deepEqual(old.tol_p, { taxable: 100, igst: 300, cgst: 300, sgst: 500, cess: 300 });
+  assert.equal(old.date_window_days, 5); assert.equal(old.tol_rev, 2);
+  // saved after the change (tol_rev 2): a smaller tax tolerance someone enters is respected
+  const saved = CFG.validateSettings({ tol_p: { cgst: 200 } }, old).settings;
+  assert.equal(saved.tol_rev, 2);
+  assert.equal(CFG.merge({ settings: saved }).settings.tol_p.cgst, 200);
+});

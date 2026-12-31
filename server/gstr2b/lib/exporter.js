@@ -19,7 +19,7 @@ const FLAG_TEXT = {
   duplicate_suspected: 'Duplicate suspected', duplicate_possible: 'Possible duplicate (same date and amounts)', invalid_gstin: 'Invalid GSTIN', wrong_supplier_gstin: 'Wrong supplier GSTIN?', wrong_recipient_gstin: 'Wrong recipient GSTIN?',
   cross_period: 'Cross-period', late_reporting: 'Late reporting', early_reporting: 'Early reporting', cross_fy: 'Across financial years', amendment: 'Amendment', credit_note: 'Credit note', debit_note: 'Debit note', reverse_charge: 'Reverse charge',
   incomplete_data: 'Incomplete data', unsupported_section: 'Unsupported section', itc_not_available_per_portal: 'ITC not available per portal', date_assumed: 'Invoice date assumed (posting date)', tax_type_mismatch: 'IGST vs CGST/SGST mismatch',
-  ambiguous: 'Ambiguous (several candidates)', normalization_collision: 'Number normalisation collision', invoice_value_differs: 'Invoice value differs', zero_tax: 'No GST on document', grouped: 'Grouped (split / consolidated)',
+  ambiguous: 'Ambiguous (several candidates)', normalization_collision: 'Number normalisation collision', invoice_value_differs: 'Invoice value differs', taxable_differs: 'Taxable value differs', zero_tax: 'No GST on document', grouped: 'Grouped (split / consolidated)',
   zoho_changed_not_refreshed: 'Changed in Zoho — not refreshed', data_quality_note: 'Data-quality note', portal_duplicate: 'Reported twice on GSTR-2B', number_differs: 'Different document numbers',
 };
 const flagText = r => r.flags.map(f => FLAG_TEXT[f] || f).join('; ');

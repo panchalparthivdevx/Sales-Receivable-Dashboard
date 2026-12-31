@@ -176,6 +176,7 @@ function Matching({ meta, reloadMeta }) {
       <div style={S.cardBody}>
         <Msg error={error} ok={ok} onClose={() => { setError(''); setOk(''); }} />
         <div style={S.label}>Rounding tolerance per component (₹) — each component is checked on its own; a difference in one is never offset against another</div>
+        <div style={{ ...S.small, marginBottom: 8 }}>"Matched within approved tolerance" is decided by the tax amounts (IGST, CGST, SGST / UTGST, Cess): every one must be within its tolerance (standard ±₹3.00). A taxable value outside its own tolerance does not change the status — the row is flagged "Taxable value differs". Suggested matches (different number, date or supplier GSTIN) still need a reviewer's approval.</div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
           {[['taxable', 'Taxable value'], ['igst', 'IGST'], ['cgst', 'CGST'], ['sgst', 'SGST / UTGST'], ['cess', 'Cess']].map(([k, n]) => <Field key={k} label={n}><input type="number" step="0.01" min="0" max="100" style={{ ...S.input, width: 100 }} disabled={!canEdit} value={f.tol[k]} onChange={e => setF({ ...f, tol: { ...f.tol, [k]: e.target.value } })} /></Field>)}
         </div>

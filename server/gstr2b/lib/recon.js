@@ -90,7 +90,7 @@ function excludedRow(side, doc, code, text, S) {
   return base;
 }
 
-const matchSettingsHash = S => hashOf({ t: S.tol_p, d: S.date_window_days, f: S.fuzzy_edit_distance, g: [S.group_enabled, S.group_max, S.group_date_window_days], n: S.normal_gap_months, v: 3 });
+const matchSettingsHash = S => hashOf({ t: S.tol_p, d: S.date_window_days, f: S.fuzzy_edit_distance, g: [S.group_enabled, S.group_max, S.group_date_window_days], n: S.normal_gap_months, v: 4 });   // v4: tax-only tolerance status + taxable_differs flag
 
 function create({ cfgNow, audit = { log: async () => {} }, log = console } = {}) {
 

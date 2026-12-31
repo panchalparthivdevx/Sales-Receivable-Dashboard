@@ -44,14 +44,14 @@ test('R3: differences inside the per-component tolerance → Matched within appr
 });
 
 test('a difference beyond tolerance in ANY component → Mismatched (paired, never silently matched)', () => {
-  const rr = only(run([books({ no: 'A2', cgst: 90 })], [portal({ no: 'A2', cgst: 92.5 })]).rows);
+  const rr = only(run([books({ no: 'A2', cgst: 90 })], [portal({ no: 'A2', cgst: 93.5 })]).rows);   // ₹3.50, beyond the ₹3 tax tolerance
   assert.equal(rr.status, 'mismatched');
   assert.equal(rr.within.cgst, false);
   assert.ok(rr.explain.join(' ').includes('OUTSIDE'));
 });
 
-test('no offsetting: IGST +₹1.50 against CGST −₹1.50 is two failures, not zero', () => {
-  const b = books({ no: 'A3', igst: 100, cgst: 0, sgst: 0 }), p = portal({ no: 'A3', igst: 101.5, cgst: -1.5, sgst: 0 });
+test('no offsetting: IGST +₹3.50 against CGST −₹3.50 is two failures, not zero', () => {
+  const b = books({ no: 'A3', igst: 100, cgst: 0, sgst: 0 }), p = portal({ no: 'A3', igst: 103.5, cgst: -3.5, sgst: 0 });
   const rr = only(run([b], [p]).rows);
   assert.equal(rr.status, 'mismatched');
 });
@@ -64,9 +64,59 @@ test('identical total tax but different tax components (IGST vs CGST+SGST) → M
 });
 
 test('tolerance is configurable per component', () => {
-  const b = books({ no: 'A5', cgst: 90 }), p = portal({ no: 'A5', cgst: 92 });
+  const b = books({ no: 'A5', cgst: 90 }), p = portal({ no: 'A5', cgst: 94 });
   assert.equal(only(run([b], [p]).rows).status, 'mismatched');
-  assert.equal(only(run([b], [p], { tol_p: { cgst: 300 } }).rows).status, 'tolerance');
+  assert.equal(only(run([b], [p], { tol_p: { cgst: 500 } }).rows).status, 'tolerance');
+  assert.equal(only(run([books({ no: 'A6', cgst: 90 })], [portal({ no: 'A6', cgst: 91.5 })], { tol_p: { cgst: 100 } }).rows).status, 'mismatched');
+});
+
+// ── ±₹3 tax tolerance (user's rule, 31 Dec 2026): taxes decide, the taxable value is only flagged ──
+test('±₹3.00 on each tax component (inclusive) → Matched within approved tolerance; ₹3.01 → Mismatched', () => {
+  const r = only(run([books({ no: 'T1', cgst: 90, sgst: 90 })], [portal({ no: 'T1', cgst: 93, sgst: 87 })]).rows);
+  assert.equal(r.status, 'tolerance'); assert.equal(r.rule, 'R3');
+  assert.equal(r.diffs.cgst, 300); assert.equal(r.diffs.sgst, -300);
+  const i = only(run([books({ no: 'T2', igst: 180, cgst: 0, sgst: 0 })], [portal({ no: 'T2', igst: 177, cgst: 0, sgst: 0 })]).rows);
+  assert.equal(i.status, 'tolerance');
+  const x = only(run([books({ no: 'T3', cgst: 90, sgst: 90 })], [portal({ no: 'T3', cgst: 93.01, sgst: 90 })]).rows);
+  assert.equal(x.status, 'mismatched'); assert.equal(x.within.cgst, false);
+  const c = only(run([books({ no: 'T4', cess: 10 })], [portal({ no: 'T4', cess: 13.5 })]).rows);
+  assert.equal(c.status, 'mismatched');                                               // cess is a tax: same ±₹3
+});
+
+test('taxable value differs but every tax within ±₹3 → Matched within approved tolerance + "taxable_differs" flag', () => {
+  // APPLE STATIONERS-like: taxable +28.00, CGST/SGST +2.52
+  const b = books({ no: '1761', taxable: 22961, cgst: 2058.69, sgst: 2058.69 }), p = portal({ no: '1761', taxable: 22989, cgst: 2061.21, sgst: 2061.21 });
+  const r = only(run([b], [p]).rows);
+  assert.equal(r.status, 'tolerance'); assert.equal(r.rule, 'R3');
+  assert.equal(r.diffs.taxable, 2800); assert.equal(r.within.taxable, false);
+  assert.ok(r.flags.includes('taxable_differs'));
+  assert.match(r.explain.join(' '), /Taxable value differs by 28\.00.*flagged.*decided by the tax amounts/);
+  // Aamir-like: taxable +3.00, every tax equal → tolerance (not exact), flagged
+  const a = only(run([books({ no: 'AME/260', taxable: 16632, cgst: 0, sgst: 0 })], [portal({ no: 'AME/260', taxable: 16635, cgst: 0, sgst: 0 })]).rows);
+  assert.equal(a.status, 'tolerance'); assert.ok(a.flags.includes('taxable_differs'));
+  // taxable inside its own ₹1 → no flag
+  const n = only(run([books({ no: 'T5', taxable: 1000 })], [portal({ no: 'T5', taxable: 1000.5 })]).rows);
+  assert.equal(n.status, 'tolerance'); assert.ok(!n.flags.includes('taxable_differs'));
+  // a tax beyond ±₹3 stays Mismatched whatever the taxable value, and carries no taxable flag
+  const m = only(run([books({ no: 'GE/19', taxable: 185475, cgst: 16692.75, sgst: 16692.75 })], [portal({ no: 'GE/19', taxable: 185325, cgst: 16679.25, sgst: 16679.25 })]).rows);
+  assert.equal(m.status, 'mismatched'); assert.ok(!m.flags.includes('taxable_differs'));
+});
+
+test('different tax type (IGST vs CGST+SGST) is never a tolerance match, even inside ±₹3', () => {
+  const r = only(run([books({ no: 'T6', igst: 2, cgst: 0, sgst: 0 })], [portal({ no: 'T6', igst: 0, cgst: 1, sgst: 1 })]).rows);
+  assert.equal(r.status, 'mismatched'); assert.ok(r.flags.includes('tax_type_mismatch'));
+  assert.match(r.explain.join(' '), /never a tolerance match/);
+});
+
+test('suggested matches stay "review required" even when every tax is within ±₹3', () => {
+  const lead = only(run([books({ no: 'INV/0012', cgst: 90 })], [portal({ no: 'INV/12', cgst: 92 })]).rows);   // leading zero → R4
+  assert.equal(lead.status, 'suggested'); assert.equal(lead.rule, 'R4');
+  const x1 = only(run([books({ no: 'D/1', cgst: 90, sup: SUP2 })], [portal({ no: 'D/1', cgst: 90.49 })]).rows); // other GSTIN of the same PAN → X1
+  assert.equal(x1.status, 'suggested'); assert.equal(x1.rule, 'X1');
+  // once a reviewer approves (manual link) the same pair shows the tolerance status
+  const lk = { books_ids: [lead.books_ids[0]], portal_ids: [lead.portal_ids[0]], by: 'Asha' };
+  const b = books({ no: 'INV/0012', cgst: 90 }), p = portal({ no: 'INV/12', cgst: 92 });
+  assert.equal(only(run([b], [p], {}, { links: [{ ...lk, books_ids: [b.id], portal_ids: [p.id] }] }).rows).status, 'tolerance');
 });
 
 test('repeated invoice numbers across years are different documents (date is part of the identity)', () => {

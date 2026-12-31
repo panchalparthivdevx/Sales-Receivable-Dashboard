@@ -97,7 +97,7 @@ Online (Vercel) the dashboard is called by **Vercel's own scheduler** (`vercel.j
 
 ## How to read a row
 
-**Status (one per row):** *Exact matched* · *Matched within approved tolerance* (each tax component within its own rounding tolerance, default ₹1) · *Suggested match — review required* · *Mismatched* (same document, an amount differs beyond tolerance) · *Books only* · *GSTR-2B only* · *Excluded* (kept out of matching, always with the reason).
+**Status (one per row):** *Exact matched* · *Matched within approved tolerance* (same number and date, and each tax component — IGST, CGST, SGST/UTGST, cess — within ±₹3.00; a taxable-value difference beyond ₹1 only adds the flag *Taxable value differs*) · *Suggested match — review required* · *Mismatched* (same document, an amount differs beyond tolerance) · *Books only* · *GSTR-2B only* · *Excluded* (kept out of matching, always with the reason).
 
 **Flags (extra notes on a row, never added up):** duplicate suspected · invalid GSTIN · wrong supplier / recipient GSTIN · cross-period / late reporting / across financial years · amendment · credit / debit note · reverse charge · incomplete or unsupported data · ITC not available per the portal · invoice date assumed · ambiguous · number-normalisation collision.
 

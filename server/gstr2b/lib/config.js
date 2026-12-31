@@ -12,7 +12,8 @@ const { DEFAULTS: MATCH_DEFAULTS } = require('./match');
 const DEFAULT_CONFIG = {
   version: 1,
   companies: [],
-  settings: { ...MATCH_DEFAULTS, tol_p: { ...MATCH_DEFAULTS.tol_p }, period_basis: 'record', closing_soon_days: 60 },
+  // tol_rev: 2 = tax tolerances ±₹3 (31 Dec 2026). Settings saved before carry no tol_rev and their tax tolerances are raised once (see merge).
+  settings: { ...MATCH_DEFAULTS, tol_p: { ...MATCH_DEFAULTS.tol_p }, period_basis: 'record', closing_soon_days: 60, tol_rev: 2 },
   // Hours as requested (1, 3, 6, 9 PM IST) with a 20-minute offset: the dashboard's main Zoho sync runs on the hour and
   // the Neddle MSME sync at :10, so this module never competes with them for Zoho's per-minute limit.
   schedule: { enabled: true, times: ['13:20', '15:20', '18:20', '21:20'] },
@@ -51,11 +52,23 @@ function syncLimits(stored) {
   return { ...DEFAULT_CONFIG.sync, ...rest };
 }
 
+/**
+ * Matching settings as stored → as used. Settings saved before tol_rev 2 hold the old ₹1.00 tax tolerances: each tax component is
+ * raised to the ±₹3.00 rule (a larger value someone chose is kept; the taxable tolerance is left as it was). Once saved again from
+ * Settings → Matching & tolerances the record carries tol_rev 2 and whatever is entered there is used as it is.
+ */
+function matchSettings(stored) {
+  const st = stored || {};
+  const tol_p = { ...DEFAULT_CONFIG.settings.tol_p, ...(st.tol_p || {}) };
+  if (!(st.tol_rev >= 2)) for (const k of ['igst', 'cgst', 'sgst', 'cess']) tol_p[k] = Math.max(Number(tol_p[k]) || 0, DEFAULT_CONFIG.settings.tol_p[k]);
+  return { ...DEFAULT_CONFIG.settings, ...st, tol_p, tol_rev: DEFAULT_CONFIG.settings.tol_rev };
+}
+
 function merge(raw) {
   const c = raw || {};
   return {
     ...DEFAULT_CONFIG, ...c,
-    settings: { ...DEFAULT_CONFIG.settings, ...(c.settings || {}), tol_p: { ...DEFAULT_CONFIG.settings.tol_p, ...((c.settings || {}).tol_p || {}) } },
+    settings: matchSettings(c.settings),
     schedule: { ...DEFAULT_CONFIG.schedule, ...(c.schedule || {}) },
     sync: syncLimits(c.sync),
     companies: c.companies || [],

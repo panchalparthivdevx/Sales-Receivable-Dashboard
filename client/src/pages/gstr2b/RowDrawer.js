@@ -66,8 +66,8 @@ export default function RowDrawer({ rowKey, meta, onClose, onChanged }) {
             <tbody>
               {COMP.map(([c, n]) => (
                 <tr key={c}><td style={S.td}>{n}</td><td style={{ ...S.td, ...S.num }}>{inr(sum(r.b, c))}</td><td style={{ ...S.td, ...S.num }}>{inr(sum(r.p, c))}</td>
-                  <td style={{ ...S.td, ...S.num, color: r.diffs[c] ? (tol[c] ? '#B45309' : '#B91C1C') : '#15803D', fontWeight: 600 }}>{inr(r.diffs[c], { sign: true })}</td>
-                  <td style={{ ...S.td, ...S.num }}>±{inr(r.tolerance_p[c])}</td><td style={S.td}>{r.diffs[c] === 0 ? <Tag tone="green">Equal</Tag> : tol[c] ? <Tag tone="amber">Within tolerance</Tag> : <Tag tone="red">Outside tolerance</Tag>}</td></tr>))}
+                  <td style={{ ...S.td, ...S.num, color: r.diffs[c] ? (tol[c] || c === 'taxable' ? '#B45309' : '#B91C1C') : '#15803D', fontWeight: 600 }}>{inr(r.diffs[c], { sign: true })}</td>
+                  <td style={{ ...S.td, ...S.num }}>±{inr(r.tolerance_p[c])}</td><td style={S.td}>{r.diffs[c] === 0 ? <Tag tone="green">Equal</Tag> : tol[c] ? <Tag tone="amber">Within tolerance</Tag> : c === 'taxable' ? <Tag tone="amber" title="The taxable value does not decide the status — the tax amounts do. The difference is flagged for review.">Flagged — tax decides</Tag> : <Tag tone="red">Outside tolerance</Tag>}</td></tr>))}
               <tr><td style={S.td}>Invoice value <span style={S.small}>(information only)</span></td><td style={{ ...S.td, ...S.num }}>{inr(r.b.reduce((a, v) => a + sign * (v.value || 0), 0))}</td><td style={{ ...S.td, ...S.num }}>{inr(r.p.reduce((a, v) => a + sign * (v.value || 0), 0))}</td><td style={{ ...S.td, ...S.num }}>{inr(r.diffs.invoice_value, { sign: true })}</td><td colSpan={2} style={S.td} /></tr>
             </tbody>
           </table>
@@ -162,7 +162,7 @@ export default function RowDrawer({ rowKey, meta, onClose, onChanged }) {
       {modal && modal.type === 'approve' && (
         <ReasonModal title="Approve this suggested match" confirm="Approve" onCancel={() => setModal(null)}
           text="The two documents become a manual link, recorded under your name. Check the invoice with the supplier's copy first."
-          extra={r.diffs && !Object.values(r.within).every(Boolean) ? <label style={{ display: 'flex', gap: 6, marginTop: 8, fontSize: '0.78rem' }}><input type="checkbox" id="g2b-var" /> Also accept the differences shown as an approved tolerance for this pair</label> : null}
+          extra={r.diffs && ['igst', 'cgst', 'sgst', 'cess'].some(c => !r.within[c]) ?<label style={{ display: 'flex', gap: 6, marginTop: 8, fontSize: '0.78rem' }}><input type="checkbox" id="g2b-var" /> Also accept the differences shown as an approved tolerance for this pair</label> : null}
           onConfirm={async reason => { await run(async () => { const v = await g.approve({ keys: [r.key], reason, approve_variance: !!document.getElementById('g2b-var')?.checked }); if (!v.approved) throw new Error((v.skipped[0] || {}).why || 'Nothing was approved'); }); done(); }} />
       )}
       {modal && modal.type === 'unlink' && (

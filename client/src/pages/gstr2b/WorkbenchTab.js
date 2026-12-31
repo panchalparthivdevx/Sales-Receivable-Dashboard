@@ -123,7 +123,7 @@ export default function WorkbenchTab({ meta, filters, stamp, onChanged, title, q
                       <td style={{ ...S.td, minWidth: 160 }}>{pv ? <><div style={{ fontWeight: 600 }}>{pv.no || '—'}{r.p.length > 1 ? ` +${r.p.length - 1}` : ''}</div><div style={S.small}>{dt(pv.date)} · {monthName(pv.period)} · {pv.section}</div></> : <span style={{ color: '#C7D0D4' }}>—</span>}</td>
                       {COMP.map(([c]) => amt(p[c], c, r, 'p'))}
                       {COMP.map(([c]) => (r.diffs
-                        ? <td key={c} style={{ ...S.td, ...S.num, fontWeight: r.diffs[c] ? 700 : 400, color: !r.diffs[c] ? '#9BA8B0' : r.within[c] ? '#B45309' : '#B91C1C' }}>{r.diffs[c] ? inr(r.diffs[c], { sign: true }) : '0.00'}</td>
+                        ? <td key={c} style={{ ...S.td, ...S.num, fontWeight: r.diffs[c] ? 700 : 400, color: !r.diffs[c] ? '#9BA8B0' : r.within[c] || (c === 'taxable' && r.status !== 'mismatched') ? '#B45309' : '#B91C1C' }}>{r.diffs[c] ? inr(r.diffs[c], { sign: true }) : '0.00'}</td>
                         : <td key={c} style={{ ...S.td, ...S.num, color: '#C7D0D4' }}>—</td>))}
                       <td style={{ ...S.td, minWidth: 190 }}><FlagTags flags={r.flags.filter(f => !['zero_tax'].includes(f))} text={meta.flags} max={4} />
                         {r.exclusion && <div style={S.small}>{r.exclusion.text}</div>}</td>

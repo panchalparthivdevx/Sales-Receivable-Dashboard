@@ -13,7 +13,9 @@
  *   MANUAL  reviewer's link (honoured first; a reviewer's "not a match" block is honoured everywhere)
  *   R1      same supplier GSTIN + type + document number (exact text) + document date, one-to-one
  *   R2      same, with the number normalised for case, spaces and punctuation only (no leading-zero change)
- *   R3      R1/R2 identity with each tax component's difference inside its tolerance (status "tolerance")
+ *   R3      R1/R2 identity with each TAX component's difference (IGST, CGST, SGST, cess) inside its tolerance
+ *           (default ±₹3.00 each) → status "tolerance". The taxable value does not decide the status: when it is
+ *           outside its own tolerance (default ₹1) the row carries the flag "taxable_differs" (user's rule, 31 Dec 2026)
  *   R4      candidate suggestions — fuzzy number / date window / amounts — REVIEW REQUIRED, never automatic
  *   R5      cross-period: not a separate rule; late/early reporting is a flag on any matched row
  *   R6      grouped split / consolidated documents — REVIEW REQUIRED
@@ -24,12 +26,14 @@
 
 'use strict';
 
-const { COMPONENTS, diffAmounts, addAmounts, zeroAmounts } = require('./money');
+const { COMPONENTS, TAX_COMPONENTS, diffAmounts, addAmounts, zeroAmounts } = require('./money');
 const { editDistance, daysBetween, monthIndex, fyLabel, periodOfDate } = require('./normalize');
 const { hashOf, groupBy } = require('./util');
 
 const DEFAULTS = {
-  tol_p: { taxable: 100, igst: 100, cgst: 100, sgst: 100, cess: 100 },   // ₹1.00 per component (paise)
+  // paise: each tax component ±₹3.00 (decides "Matched within approved tolerance"); taxable ₹1.00 (only flags "taxable_differs",
+  // and keeps suggestions and grouped documents strict)
+  tol_p: { taxable: 100, igst: 300, cgst: 300, sgst: 300, cess: 300 },
   invoice_value_tol_p: 200,       // invoice value is informational only
   date_window_days: 7,            // R4: how far apart the dates may be
   fuzzy_edit_distance: 2,         // R4: characters that may differ in a document number
@@ -70,20 +74,27 @@ function tolFor(S, n = 1, approved = null) {
   return t;
 }
 
-/** Component-wise comparison of two sides (portal − books). No component is ever offset against another. */
+/** Tax-type mix: IGST vs CGST+SGST. Equal totals with a different mix is a mismatch, never a tolerance match. */
+function taxMix(a) { return `${a.igst ? 'I' : ''}${a.cgst || a.sgst ? 'C' : ''}${a.cess ? 'X' : ''}`; }
+const mixDiffers = (bs, ps) => taxMix(bs) !== taxMix(ps) && !!(bs.igst || ps.igst);
+
+/**
+ * Component-wise comparison of two sides (portal − books). No component is ever offset against another.
+ *   allWithin  every component, taxable included, inside its tolerance — used for suggestions and hints (strict)
+ *   taxWithin  every TAX component inside its tolerance and the same tax type on both sides — decides "tolerance"
+ */
 function evaluate(books, portal, S, approved = null) {
-  const diffs = diffAmounts(sumAmounts(portal), sumAmounts(books));
+  const sb = sumAmounts(books), sp = sumAmounts(portal);
+  const diffs = diffAmounts(sp, sb);
   const tol = tolFor(S, Math.max(books.length, portal.length), approved);
   const within = {};
   for (const c of COMPONENTS) within[c] = Math.abs(diffs[c]) <= tol[c];
   const allZero = COMPONENTS.every(c => diffs[c] === 0);
   const allWithin = COMPONENTS.every(c => within[c]);
+  const taxWithin = TAX_COMPONENTS.every(c => within[c]) && !mixDiffers(sb, sp);
   const value_diff = sumValue(portal) - sumValue(books);
-  return { diffs: { ...diffs, invoice_value: value_diff }, within, tol, allZero, allWithin, status: allZero ? 'exact' : allWithin ? 'tolerance' : 'mismatched' };
+  return { diffs: { ...diffs, invoice_value: value_diff }, within, tol, allZero, allWithin, taxWithin, status: allZero ? 'exact' : taxWithin ? 'tolerance' : 'mismatched' };
 }
-
-/** Tax-type mix: IGST vs CGST+SGST. Equal totals with a different mix is a mismatch, never a tolerance match. */
-function taxMix(a) { return `${a.igst ? 'I' : ''}${a.cgst || a.sgst ? 'C' : ''}${a.cess ? 'X' : ''}`; }
 
 function docFlags(d, side) {
   const f = [];
@@ -133,8 +144,9 @@ function makeRow({ status, rule, books = [], portal = [], S, flags = [], explain
     const ev = evaluate(books, portal, S, approved);
     row.diffs = ev.diffs; row.within = ev.within; row.tolerance_p = ev.tol;
     row._ev = ev;
-    if (taxMix(sumAmounts(books)) !== taxMix(sumAmounts(portal)) && (sumAmounts(books).igst || sumAmounts(portal).igst)) fl.add('tax_type_mismatch');
+    if (mixDiffers(sumAmounts(books), sumAmounts(portal))) fl.add('tax_type_mismatch');
     if (Math.abs(ev.diffs.invoice_value) > S.invoice_value_tol_p && ev.allWithin) fl.add('invoice_value_differs');
+    if (!ev.within.taxable && ev.taxWithin) fl.add('taxable_differs');            // taxes agree (within tolerance), the taxable value does not
     periodFlags(books, portal, S).forEach(x => fl.add(x));
   }
   if (ambiguous) fl.add('ambiguous');
@@ -392,9 +404,11 @@ function describeDiffs(ev) {
   for (const c of COMPONENTS) {
     const d = ev.diffs[c];
     if (d === 0) continue;
+    if (c === 'taxable' && !ev.within[c]) { out.push(`${names[c]} differs by ${(d / 100).toFixed(2)} (GSTR-2B − Books), beyond ₹${(ev.tol[c] / 100).toFixed(2)} — flagged for review; the status is decided by the tax amounts.`); continue; }
     out.push(`${names[c]} differs by ${(d / 100).toFixed(2)} (GSTR-2B − Books); tolerance ₹${(ev.tol[c] / 100).toFixed(2)} → ${ev.within[c] ? 'within' : 'OUTSIDE'} tolerance.`);
   }
   if (!out.length) out.push('All five amounts are identical.');
+  else if (ev.status === 'mismatched' && TAX_COMPONENTS.every(c => ev.within[c])) out.push('IGST and CGST/SGST are not charged the same way in Books and GSTR-2B — a different tax type is never a tolerance match.');
   return out;
 }
 
