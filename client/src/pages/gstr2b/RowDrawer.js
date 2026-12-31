@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { g, errMsg } from './gApi';
+import RenameModal from './RenameModal';
 import { S, Drawer, StatusPill, FlagTags, Tag, Field, Msg, ReasonModal, DueNote, OwnerSelect, ownerValue, ownerPatch, inr, dt, dtm, monthName, COMP } from './ui';
 
 const DQ = {
@@ -52,6 +53,8 @@ export default function RowDrawer({ rowKey, meta, onClose, onChanged }) {
         <div style={S.cardBody}>
           {r.explain.map((t, i) => <p key={i} style={{ margin: '0 0 6px', fontSize: '0.8rem', lineHeight: 1.5 }}>{t}</p>)}
           {r.decision.reason && <p style={{ ...S.muted, margin: 0 }}>Reviewer's reason: {r.decision.reason}</p>}
+          {r.decision.renamed && <div style={{ ...S.info, marginTop: 6 }}>Zoho bill number changed from <b>{r.decision.renamed.from}</b> to <b>{r.decision.renamed.to}</b> by {r.decision.renamed.by} on {dt(String(r.decision.renamed.at || '').slice(0, 10))}{r.decision.renamed.comment ? ' — a comment was added to the bill in Zoho' : ''}.</div>}
+          {rights.rename && r.status === 'suggested' && r.rename && !r.rename.ok && r.rule === 'R4' && <p style={{ ...S.small, margin: '6px 0 0' }}>Number cannot be updated in Zoho from here: {r.rename.why}</p>}
           {r.related && <div style={S.notice}>Possible wrong recipient GSTIN — the same document is {r.related.side === 'GSTR-2B' ? 'GSTR-2B-only' : 'Books-only'} under <b>{r.related.gstin}</b> ({r.related.company_name}). Nothing is matched across GSTINs.</div>}
           {r.exclusion && <div style={S.info}>Excluded: {r.exclusion.text}</div>}
           {dl && <div style={{ ...S.notice, marginTop: 8, marginBottom: 0 }}><b>ITC claim deadline (Section 16(4)): {dt(dl.deadline)}</b> — {dl.days_left >= 0 ? `${dl.days_left} day(s) left` : `passed ${-dl.days_left} day(s) ago`}. {dl.text}.<br />Unresolved, not lost: if the supplier reports this invoice before the deadline it appears in a later GSTR-2B.</div>}
@@ -151,14 +154,16 @@ export default function RowDrawer({ rowKey, meta, onClose, onChanged }) {
         </div>
       </div>
 
-      {rights.review && (
+      {(rights.review || rights.rename) && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {r.status === 'suggested' && <button style={S.primary} onClick={() => setModal({ type: 'approve' })}>Approve this match…</button>}
-          {pair && <button style={S.danger} onClick={() => setModal({ type: 'unlink' })}>{r.decision.mode === 'manual' ? 'Unlink…' : 'Not a match…'}</button>}
-          {d.review.exclusions.map(x => <button key={x.doc_id} style={S.ghost} onClick={() => run(async () => { await g.exclude({ company: r.company, gstin: r.gstin, doc_id: x.doc_id, include: true }); onChanged(); onClose(); })}>Include again ({x.by}: {x.reason})</button>)}
+          {rights.review && r.status === 'suggested' && <button style={S.primary} onClick={() => setModal({ type: 'approve' })}>Approve this match…</button>}
+          {rights.rename && r.rename && r.rename.ok && <button style={S.btn} title={`Change the Zoho bill number "${r.rename.from}" to "${r.rename.to}"`} onClick={() => setModal({ type: 'rename' })}>Update number in Zoho…</button>}
+          {rights.review && pair && <button style={S.danger} onClick={() => setModal({ type: 'unlink' })}>{r.decision.mode === 'manual' ? 'Unlink…' : 'Not a match…'}</button>}
+          {rights.review && d.review.exclusions.map(x => <button key={x.doc_id} style={S.ghost} onClick={() => run(async () => { await g.exclude({ company: r.company, gstin: r.gstin, doc_id: x.doc_id, include: true }); onChanged(); onClose(); })}>Include again ({x.by}: {x.reason})</button>)}
         </div>
       )}
 
+      {modal && modal.type === 'rename' && <RenameModal keys={[r.key]} onCancel={() => setModal(null)} onDone={() => done()} />}
       {modal && modal.type === 'approve' && (
         <ReasonModal title="Approve this suggested match" confirm="Approve" onCancel={() => setModal(null)}
           text="The two documents become a manual link, recorded under your name. Check the invoice with the supplier's copy first."

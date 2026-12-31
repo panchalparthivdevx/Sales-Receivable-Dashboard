@@ -4,13 +4,14 @@ import React from 'react';
 export const STATUS_META = {
   exact:       { color: '#15803D', bg: '#F0FDF4', border: '#BBF7D0' },
   tolerance:   { color: '#0F766E', bg: '#F0FDFA', border: '#99F6E4' },
+  updated:     { color: '#166534', bg: '#ECFDF5', border: '#86EFAC' },
   suggested:   { color: '#B45309', bg: '#FFFBEB', border: '#FDE68A' },
   mismatched:  { color: '#B91C1C', bg: '#FEF2F2', border: '#FECACA' },
   books_only:  { color: '#6D28D9', bg: '#F5F3FF', border: '#DDD6FE' },
   portal_only: { color: '#1D4ED8', bg: '#EFF6FF', border: '#BFDBFE' },
   excluded:    { color: '#64748B', bg: '#F8FAFC', border: '#E2E8F0' },
 };
-export const STATUS_ORDER = ['exact', 'tolerance', 'suggested', 'mismatched', 'books_only', 'portal_only', 'excluded'];
+export const STATUS_ORDER = ['exact', 'tolerance', 'updated', 'suggested', 'mismatched', 'books_only', 'portal_only', 'excluded'];
 
 export function StatusPill({ status, statuses, small }) {
   const m = STATUS_META[status] || STATUS_META.excluded;
@@ -28,7 +29,7 @@ export function Tag({ children, tone = 'grey', title }) {
 }
 const FLAG_TONE = {
   invalid_gstin: 'red', wrong_supplier_gstin: 'red', wrong_recipient_gstin: 'red', duplicate_suspected: 'red', tax_type_mismatch: 'red', incomplete_data: 'red', unsupported_section: 'grey',
-  duplicate_possible: 'amber', ambiguous: 'amber', normalization_collision: 'amber', cross_period: 'amber', late_reporting: 'amber', early_reporting: 'amber', cross_fy: 'amber', date_assumed: 'amber', zoho_changed_not_refreshed: 'amber', data_quality_note: 'amber', portal_duplicate: 'amber', number_differs: 'amber', invoice_value_differs: 'amber', taxable_differs: 'amber',
+  duplicate_possible: 'amber', ambiguous: 'amber', normalization_collision: 'amber', cross_period: 'amber', late_reporting: 'amber', early_reporting: 'amber', cross_fy: 'amber', date_assumed: 'amber', zoho_changed_not_refreshed: 'amber', data_quality_note: 'amber', portal_duplicate: 'amber', number_differs: 'amber', invoice_value_differs: 'amber', taxable_differs: 'amber', doc_no_updated: 'green',
   credit_note: 'blue', debit_note: 'blue', reverse_charge: 'blue', amendment: 'violet', grouped: 'violet', itc_not_available_per_portal: 'grey', zero_tax: 'grey',
 };
 export function FlagTags({ flags, text, max = 99 }) {

@@ -160,4 +160,35 @@ function makeFake({ pageSize = 3 } = {}) {
   return zr;
 }
 
-module.exports = { ORG, REC_A, REC_B, SUP_GJ, SUP_MH, BRANCHES, bill, credit, expense, makeFake };
+/**
+ * The two writes lib/zohoWrite.js makes, answered on the fake organisation's bills (same `http.request` shape as axios):
+ * PUT /bills/{id} (only the fields sent change, as Zoho answers) and POST /bills/{id}/comments. Everything else is refused, so a test
+ * can never send another kind of change. `w.fail` = { code, message } makes the PUT fail like Zoho does; `w.sideEffect(entry)` lets a
+ * test make Zoho change something else on save (the update must then report it).
+ */
+function writeHttp(zr) {
+  const w = { puts: [], comments: [], calls: [], fail: null, sideEffect: null };
+  w.request = async ({ method, url, params = {}, data }) => {
+    w.calls.push(`${String(method).toUpperCase()} ${String(url).replace(/^.*\/books\/v3/, '')}`);
+    const m = String(url).match(/\/books\/v3\/bills\/([^/?]+)(\/comments)?$/);
+    if (!m) throw new Error(`fake: unsupported write ${method} ${url}`);
+    const body = JSON.parse(data || '{}');
+    const e = zr.store.bills.get(m[1]);
+    if (!e) throw Object.assign(new Error('The bill does not exist.'), { response: { status: 404, data: { code: 1002, message: 'The bill does not exist.' } } });
+    if (m[2]) {
+      if (method !== 'post') throw new Error(`fake: ${method} on comments`);
+      w.comments.push({ id: m[1], org: params.organization_id, ...body });
+      return { status: 201, data: { code: 0, message: 'Comments added.' } };
+    }
+    if (method !== 'put') throw new Error(`fake: ${method} on a bill`);
+    if (w.fail) throw zohoError(400, w.fail.code, w.fail.message);
+    w.puts.push({ id: m[1], org: params.organization_id, body });
+    for (const [k, v] of Object.entries(body)) { e.detail[k] = v; if (k in e.row) e.row[k] = v; }
+    e.detail.last_modified_time = e.row.last_modified_time = '2026-12-31T12:00:00+0530';
+    if (w.sideEffect) w.sideEffect(e);
+    return { status: 200, data: { code: 0, message: 'Bill has been updated.', bill: e.detail } };
+  };
+  return w;
+}
+
+module.exports = { ORG, REC_A, REC_B, SUP_GJ, SUP_MH, BRANCHES, bill, credit, expense, makeFake, writeHttp };

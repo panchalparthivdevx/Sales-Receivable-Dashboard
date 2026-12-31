@@ -197,7 +197,7 @@ function create({ cfgNow, audit = { log: async () => {} }, log = console } = {})
       changes, summary, rows,
     };
     await store.write(reconKey(co.id, gstin), doc);
-    await audit.log({ by, action: 'recon.run', company: co.id, gstin, detail: `v${version} (${mode}): ${recomputed} partition(s) recomputed, ${reused} reused; ${summary.counts.exact + summary.counts.tolerance} matched, ${summary.counts.suggested} suggested, ${summary.counts.mismatched} mismatched, ${summary.counts.books_only} Books-only, ${summary.counts.portal_only} 2B-only` });
+    await audit.log({ by, action: 'recon.run', company: co.id, gstin, detail: `v${version} (${mode}): ${recomputed} partition(s) recomputed, ${reused} reused; ${summary.counts.exact + summary.counts.tolerance + summary.counts.updated} matched, ${summary.counts.suggested} suggested, ${summary.counts.mismatched} mismatched, ${summary.counts.books_only} Books-only, ${summary.counts.portal_only} 2B-only` });
     return { gstin, version, recomputed, reused, summary, changes, stale_links: doc.stale_links };
   }
 

@@ -2,7 +2,8 @@
  * Reviewer decisions — kept apart from the reconciliation result so a re-run never loses them.
  *
  * One document per company (review_<co>):
- *   links       manual links { books_ids, portal_ids, by, at, reason, approved_tol_p, approved_from }
+ *   links       manual links { books_ids, portal_ids, by, at, reason, approved_tol_p, approved_from, renamed? }
+ *               renamed = { from, to, by, at } when the link was made by "Update number in Zoho" (lib/rename.js)
  *   blocks      "not a match" decisions   { 'booksId|portalId': { by, at, reason } }
  *   exclusions  manual exclusions of one document { docId: { side, reason, by, at } }
  *   meta        per document (anchor)     { owner, owner_id, workflow, next_action, due, assigned_at, assigned_by, updated_at, updated_by }
@@ -40,14 +41,14 @@ async function decisionsFor(co) {
   return { links: Object.entries(d.links).map(([id, l]) => ({ id, ...l })), blocks: Object.keys(d.blocks), exclusions: d.exclusions, raw: d };
 }
 
-async function link(co, { books_ids, portal_ids, by, reason = '', approved_tol_p = null, approved_from = null }) {
+async function link(co, { books_ids, portal_ids, by, reason = '', approved_tol_p = null, approved_from = null, renamed = null }) {
   if (!books_ids || !books_ids.length || !portal_ids || !portal_ids.length) throw new Error('A link needs at least one Books document and one GSTR-2B document');
   const id = uid('lk_');
   await mutate(co, doc => {
     for (const [k, l] of Object.entries(doc.links)) if (l.books_ids.some(x => books_ids.includes(x)) || l.portal_ids.some(x => portal_ids.includes(x))) delete doc.links[k];   // a document is in one link only
     for (const b of books_ids) for (const p of portal_ids) delete doc.blocks[`${b}|${p}`];
-    doc.links[id] = { books_ids, portal_ids, by, at: nowIso(), reason: String(reason || '').slice(0, 300), approved_tol_p, approved_from };
-    addHistory(doc, [...books_ids, ...portal_ids], by, approved_from ? 'approve_suggestion' : 'link', reason);
+    doc.links[id] = { books_ids, portal_ids, by, at: nowIso(), reason: String(reason || '').slice(0, 300), approved_tol_p, approved_from, ...(renamed ? { renamed } : {}) };
+    addHistory(doc, [...books_ids, ...portal_ids], by, renamed ? 'zoho_number_updated' : approved_from ? 'approve_suggestion' : 'link', renamed ? `Zoho bill number "${renamed.from}" → "${renamed.to}"${reason ? ` — ${reason}` : ''}` : reason);
     return doc;
   });
   return id;

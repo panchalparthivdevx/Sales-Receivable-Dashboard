@@ -64,7 +64,7 @@ export default function OverviewTab({ meta, filters, stamp, onDrill, onChanged }
       <div style={S.grid(210)}>
         <Card title="GST in Books" value={inr0(s.books.gst)} sub={`${s.books.docs} documents · taxable ${inr0(s.books.amounts.taxable)}`} def={def.books_gst} onDrill={dr({})} />
         <Card title="GST in GSTR-2B" value={inr0(s.portal.gst)} sub={`${s.portal.docs} documents · taxable ${inr0(s.portal.amounts.taxable)}`} def={def.portal_gst} onDrill={dr({})} />
-        <Card title="Matched" value={`${s.matched.rows} rows`} tone="good" def={def.matched} onDrill={dr({ status: 'exact,tolerance' })}
+        <Card title="Matched" value={`${s.matched.rows} rows`} tone="good" def={def.matched} onDrill={dr({ status: 'exact,tolerance,updated' })}
           sub={<>Books {inr0(s.matched.books_gst)} · 2B {inr0(s.matched.portal_gst)}<br />Books docs {pct(s.rates.doc_books)} · tax {pct(s.rates.tax_books)} · 2B docs {pct(s.rates.doc_portal)}</>} />
         <Card title="Suggested — review" value={st.suggested.rows} tone={st.suggested.rows ? 'warn' : undefined} sub={`Books GST ${inr0(gstOf(st.suggested.books))}`} def="A rule found a likely pair but a person must approve it; not counted as matched." onDrill={dr({ status: 'suggested' })} />
         <Card title="Mismatched" value={st.mismatched.rows} tone={st.mismatched.rows ? 'bad' : undefined} sub={`Books ${inr0(gstOf(st.mismatched.books))} · 2B ${inr0(gstOf(st.mismatched.portal))}`} def="Same document in both, but an amount differs by more than the tolerance." onDrill={dr({ status: 'mismatched' })} />

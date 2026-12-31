@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { g, errMsg } from './gApi';
+import RenameModal from './RenameModal';
 import { S, StatusPill, FlagTags, Tag, Field, Msg, Modal, ReasonModal, DueNote, OwnerSelect, ownerPatch, inr, dt, monthName, COMP } from './ui';
 import RowDrawer from './RowDrawer';
 
@@ -46,6 +47,7 @@ export default function WorkbenchTab({ meta, filters, stamp, onChanged, title, q
   const suggested = picked.filter(r => r.status === 'suggested');
   const pairs = picked.filter(r => r.b.length && r.p.length && r.status !== 'excluded');
   const booksOnly = picked.filter(r => r.status === 'books_only'), portalOnly = picked.filter(r => r.status === 'portal_only');
+  const renamable = picked.filter(r => r.rename && r.rename.ok);                  // "Update number in Zoho" (lib/rename.js decides)
   const canLink = rights.review && sameScope && booksOnly.length >= 1 && portalOnly.length >= 1 && booksOnly.length + portalOnly.length === picked.length;
   const afterAction = msg => { setModal(null); setSel({}); setOk(msg); onChanged(); };
 
@@ -74,6 +76,7 @@ export default function WorkbenchTab({ meta, filters, stamp, onChanged, title, q
           {rights.prepare && <button style={S.btn} onClick={() => setModal({ type: 'assign' })}>Assign owner / next action…</button>}
           {rights.review && suggested.length > 0 && <button style={S.btn} onClick={() => setModal({ type: 'approve' })}>Approve {suggested.length} suggested…</button>}
           {rights.review && pairs.length > 0 && <button style={S.ghost} onClick={() => setModal({ type: 'reject' })}>Not a match ({pairs.length})…</button>}
+          {rights.rename && sameScope && renamable.length > 0 && <button style={S.btn} onClick={() => setModal({ type: 'rename' })}>Update {renamable.length} number{renamable.length === 1 ? '' : 's'} in Zoho…</button>}
           {canLink && <button style={S.btn} onClick={() => setModal({ type: 'link' })}>Link {booksOnly.length} Books + {portalOnly.length} GSTR-2B document(s)…</button>}
           {!sameScope && <span style={S.small}>Select rows of one GSTIN to act on them together.</span>}
           <button style={S.ghost} onClick={() => setSel({})}>Clear selection</button>
@@ -114,6 +117,7 @@ export default function WorkbenchTab({ meta, filters, stamp, onChanged, title, q
                       <td style={S.td}><StatusPill status={r.status} statuses={meta.statuses} small />
                         <div style={S.small}>{r.rule ? (r.rule === 'R3' && r.identity ? `R3 · ${r.identity}` : r.rule) : ''}{r.decision.mode === 'manual' ? ' · manual' : ''}</div>
                         {r.doc_type !== 'INV' && <Tag tone="blue">{r.doc_type === 'CRN' ? 'Credit note' : 'Debit note'}</Tag>}
+                        {rights.rename && r.rename && r.rename.ok && <div><Tag tone="green" title={`Zoho number "${r.rename.from}" can be changed to the GSTR-2B number "${r.rename.to}"`}>Number can be updated</Tag></div>}
                         {/* whose row it is, and whether it is late — here too, because the full column is far to the right of a wide table */}
                         {r.owner && <div style={{ ...S.small, color: '#5D6C7B', marginTop: 2 }} title={`Owner: ${r.owner}`}>{r.owner}</div>}
                         <DueNote due={r.due} state={r.due_state} days={r.due_days} short /></td>
@@ -163,6 +167,7 @@ export default function WorkbenchTab({ meta, filters, stamp, onChanged, title, q
           text={`${booksOnly.length} Books document(s) and ${portalOnly.length} GSTR-2B document(s) of ${picked[0].gstin} become one manual link (use several on one side for a split or consolidated invoice). Documents of different GSTINs can never be linked.`}
           onConfirm={async reason => run(async () => { await g.link({ company: picked[0].company, gstin: picked[0].gstin, books_ids: booksOnly.flatMap(x => x.b.map(v => v.id)), portal_ids: portalOnly.flatMap(x => x.p.map(v => v.id)), reason }); afterAction('Linked.'); })} />
       )}
+      {modal && modal.type === 'rename' && <RenameModal keys={renamable.map(r => r.key)} onCancel={() => setModal(null)} onDone={m => afterAction(m)} />}
       {modal && modal.type === 'assign' && <AssignModal meta={meta} picked={picked} onCancel={() => setModal(null)} onDone={m => afterAction(m)} setError={setError} />}
     </div>
   );

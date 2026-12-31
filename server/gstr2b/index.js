@@ -7,9 +7,12 @@
  *   g2b_review    "Review"                            link / unlink, approve suggestions, exclude documents
  *   g2b_approve   "Approve / lock"  (Phase 2)         approvals, ITC claim decisions, period locks
  *   g2b_config    "Configure"                         companies, GSTINs, branches, tolerances, schedule, access
+ *   g2b_rename    "Update document numbers in Zoho"   set a bill's number to the GSTR-2B number (one write, lib/zohoWrite.js)
  * Admins have every right. A user may be limited to some companies and GSTINs (Settings → Access).
  *
- * This module only READS from Zoho Books (lib/zohoRead.js has no write method) and never files or posts anything there or on the GST
+ * This module READS from Zoho Books (lib/zohoRead.js has no write method). Its one change in Zoho is "Update number in Zoho"
+ * (user's request, 31 Dec 2026): a reviewer with the g2b_rename right sets a bill's number to the supplier's GSTR-2B number, after a
+ * confirmation, and a comment is left on the bill (lib/zohoWrite.js, lib/rename.js). It never files or posts anything on the GST
  * portal. The one thing it sends is email to the dashboard's own users: reminders about the rows assigned to them (lib/reminders.js,
  * off until switched on in Settings → Email reminders). Logic lives in ./lib — see README.md and DESIGN.md.
  */
@@ -31,6 +34,8 @@ const ST = require('./lib/statements');
 const RV = require('./lib/review');
 const AUD = require('./lib/audit');
 const ZR = require('./lib/zohoRead');
+const ZW = require('./lib/zohoWrite');
+const RN = require('./lib/rename');
 const BS = require('./lib/booksSync');
 const books = require('./lib/booksStore');
 const RC = require('./lib/recon');
@@ -56,7 +61,8 @@ router.init = (deps = {}) => {
   const sync = BS.create({ zr, cfgNow, readSynced: deps.readSynced || (async () => null), audit: AUD, log: deps.log || console, useLease: IS_VERCEL });
   const mailer = deps.mailer || MAILER.create();
   const reminders = RM.create({ cfgNow, usersOf: () => usersOf(), recon, mailer, audit: AUD, log: deps.log || console });
-  ctx = { zr, recon, sync, reminders, mailer };
+  const zw = deps.zw || ZW.create({ zr, http: deps.zohoHttp, zoho: deps.zoho });
+  ctx = { zr, recon, sync, reminders, mailer, zw };
   return ctx;
 };
 const need = () => ctx || router.init();
@@ -74,10 +80,11 @@ async function rights(req) {
   const p = u.permissions?.gstr2b;
   const view = admin || p?.enabled === true;
   const sec = k => admin || (view && p?.sections?.[k] === true);
-  return { user: u, users, admin, view, prepare: sec('g2b_prepare'), review: sec('g2b_review'), approve: sec('g2b_approve'), config: sec('g2b_config') };
+  return { user: u, users, admin, view, prepare: sec('g2b_prepare'), review: sec('g2b_review'), approve: sec('g2b_approve'), config: sec('g2b_config'), rename: sec('g2b_rename') };
 }
 const WHY = { prepare: 'This needs the "Prepare" right (sync, upload statements, run reconciliation).', review: 'This needs the "Review" right (link, approve, exclude).', approve: 'This needs the "Approve / lock" right.',
-  config: 'This needs the "Configure" right (companies, GSTINs, settings).', admin: 'Only an administrator can do this.' };
+  config: 'This needs the "Configure" right (companies, GSTINs, settings).', admin: 'Only an administrator can do this.',
+  rename: 'This needs the "Update document numbers in Zoho" right (User Settings → GSTR-2B Reco).' };
 function gate(right) {
   return wrap(async (req, res, next) => {
     const r = await rights(req);
@@ -144,9 +151,10 @@ function listView(r, reviews, today = N.todayIST()) {
     related: r.related || null, owner: m.owner || '', owner_id: m.owner_id || '', workflow: m.workflow || '', next_action: m.next_action || '', due: m.due || '', notes: notes.length,
     open: T.isOpen(r, m), due_state: due.state, due_days: due.days, assigned_at: m.assigned_at || '', assigned_by: m.assigned_by || '',
     summary: (r.explain && r.explain[0]) || '', candidates: (r.candidates || []).length,
+    ...(r.status === 'suggested' ? { rename: RN.check(r) } : {}),
   };
 }
-const STATUS_ORDER = { mismatched: 0, suggested: 1, portal_only: 2, books_only: 3, tolerance: 4, exact: 5, excluded: 6 };
+const STATUS_ORDER = { mismatched: 0, suggested: 1, portal_only: 2, books_only: 3, updated: 4, tolerance: 5, exact: 6, excluded: 7 };
 function sortRows(rows, sort, dir, reviews = {}) {
   const k = sort || 'status', sign = dir === 'desc' ? -1 : 1;
   const name = r => String(r.supplier_name || r.supplier || '').toLowerCase();
@@ -178,11 +186,11 @@ router.get('/meta', gate(), wrap(async (req, res) => {
   }));
   const sched = await store.read('sched', {});
   res.json({
-    rights: { prepare: r.prepare, review: r.review, approve: r.approve, config: r.config, admin: r.admin },
+    rights: { prepare: r.prepare, review: r.review, approve: r.approve, config: r.config, rename: r.rename, admin: r.admin },
     me: { id: r.user.id, username: r.user.username, name: r.user.name },
     companies, settings: cfg.settings, schedule: { ...cfg.schedule, last: sched }, sync: cfg.sync, online_schedule: CFG.ONLINE_SCHEDULE, period_bases: CFG.PERIOD_BASES,
     statuses: M.STATUS, flags: EX.FLAG_TEXT, workflow: RV.WORKFLOW, definitions: D.DEFINITIONS, rules: RULES.RULES, coverage_matrix: RC.COVERAGE_MATRIX,
-    integrations: { zoho: need().zr.identity(), zoho_dedicated: need().zr.dedicated(), read_only: true, vercel: IS_VERCEL, scheduler: !IS_VERCEL, max_upload_mb: IS_VERCEL ? 4 : 40 },
+    integrations: { zoho: need().zr.identity(), zoho_dedicated: need().zr.dedicated(), read_only: true, zoho_writes: ['bill number (Update number in Zoho)'], vercel: IS_VERCEL, scheduler: !IS_VERCEL, max_upload_mb: IS_VERCEL ? 4 : 40 },
     phases: { implemented: ['Zoho read-only sync', 'GSTR-2B JSON / Excel import with versions', 'Matching engine and review', 'Dashboards, vendor summary, bridge', 'Excel export', 'Audit trail'],
       planned: ['Phase 2: ITC register, approvals, vendor message drafts, period locks, evidence attachments', 'Phase 3: authorised GSTN / IMS connectivity, advanced analytics'] },
     people: T.people(r.users),                                       // who a row can be given to: the users that can open this module (names only)
@@ -548,6 +556,67 @@ router.post('/recon/approve', gate('review'), wrap(async (req, res) => {
   if (done.length) await AUD.log({ by: byName(req), action: 'recon.approve', company: co.id, gstin: reg.gstin, detail: `${done.length} suggested match(es) approved${req.body?.approve_variance ? ' with their variance' : ''}: ${reason}`.slice(0, 300) });
   const v = done.length ? (await rerun(co, reg, byName(req))).results[0].version : null;
   res.json({ approved: done.length, skipped, version: v });
+}));
+
+// ── Update number in Zoho (bills only; user's request 31 Dec 2026 — see lib/rename.js and lib/zohoWrite.js) ──
+const RENAME_MAX = 25;                                            // rows per request: 4 Zoho calls each, well inside Vercel's 300 s
+async function renamePlan(req) {
+  const { co, reg, rows } = await pickRows(req, req.body?.keys);
+  if (co.demo) throw Object.assign(new Error('Demo data is never written to Zoho'), { status: 400 });
+  // every bill of the company (all its GSTINs): a vendor must not end up with two bills carrying one number
+  const all = [];
+  for (const g of co.registrations) { const d = await need().recon.load(co.id, g.gstin); if (d) all.push(...d.rows); }
+  const plan = rows.map(r => {
+    const c = RN.check(r);
+    const dup = c.ok ? RN.duplicateOf(r, all) : null;
+    return { key: rowKey({ ...r, company: co.id }), row: r, supplier: r.supplier_name, supplier_gstin: r.supplier_gstin, date: (r.b[0] || r.p[0] || {}).date || '', period: (r.p[0] || {}).period || '',
+      from: c.from, to: c.to, ok: c.ok && !dup, url: (r.b[0] || {}).url || '',
+      why: dup ? `Another bill of this vendor in Zoho already has the number "${dup.no}" (dated ${dup.date}) — the vendor would have two bills with one number.` : c.why };
+  });
+  return { co, reg, plan };
+}
+const planView = p => ({ key: p.key, supplier: p.supplier, supplier_gstin: p.supplier_gstin, date: p.date, period: p.period, from: p.from, to: p.to, ok: p.ok, why: p.why, url: p.url });
+
+/** What "Update number in Zoho" would do for the ticked rows — no Zoho call */
+router.post('/recon/rename/preview', gate('rename'), wrap(async (req, res) => {
+  const { co, reg, plan } = await renamePlan(req);
+  res.json({ company: co.id, gstin: reg.gstin, rows: plan.map(planView), ok: plan.filter(p => p.ok).length, max: RENAME_MAX });
+}));
+
+/** Change the bill numbers in Zoho to the GSTR-2B numbers (confirmed by the user), keep each pair as a "renamed" link, reconcile once */
+router.post('/recon/rename', gate('rename'), wrap(async (req, res) => {
+  if (req.body?.confirm !== true) return bad(res, 400, 'Confirm the change first');
+  if ((Array.isArray(req.body?.keys) ? req.body.keys : []).length > RENAME_MAX) return bad(res, 400, `Update at most ${RENAME_MAX} rows at a time`);
+  const { co, reg, plan } = await renamePlan(req);
+  const by = byName(req), reason = String(req.body?.reason || '').trim().slice(0, 300);
+  const results = [];
+  let done = 0;
+  for (const p of plan) {
+    if (!p.ok) { results.push({ ...planView(p), result: 'skipped' }); continue; }
+    const b = p.row.b[0];
+    const zohoId = ((await books.get(co.id, b.id)) || {}).zoho_id || String(b.id).split(':').pop();
+    let out;
+    try {
+      out = await need().zw.updateBillNumber(co.org_id, zohoId, { from: p.from, to: p.to, comment: RN.commentText({ from: p.from, to: p.to, period: RN.periodText(p.period), gstin: reg.gstin, by }) });
+    } catch (e) {
+      const why = ZW.errText(e);
+      results.push({ ...planView(p), result: 'failed', why });
+      await AUD.log({ by, action: 'zoho.bill_number_failed', company: co.id, gstin: reg.gstin, ref: b.id, detail: `"${p.from}" → "${p.to}": ${why}`.slice(0, 300) });
+      continue;
+    }
+    const renamed = { from: p.from, to: p.to, by, at: new Date().toISOString(), zoho_bill_id: zohoId, comment: out.comment_ok, other_changes: out.changed_other };
+    let note = '';
+    try { await RV.link(co.id, { books_ids: p.row.books_ids, portal_ids: p.row.portal_ids, by, reason: reason || 'Bill number updated in Zoho to the GSTR-2B number', approved_from: p.row.rule, renamed }); }
+    catch (e) { note = `Zoho was changed, but the dashboard could not record it (${e.message}) — the next sync shows the new number.`; }
+    try { await need().sync.refreshOne(co.id, b.id, by, { detail: out.after }); }
+    catch (e) { note = note || `Zoho was changed; the dashboard's copy of the bill is refreshed at the next sync (${e.message}).`; }
+    await AUD.log({ by, action: 'zoho.bill_number', company: co.id, gstin: reg.gstin, ref: b.id,
+      detail: `Zoho bill ${zohoId}: "${p.from}" → "${p.to}"${out.already ? ' (Zoho already had it)' : ''}${out.changed_other.length ? `; Zoho also shows a change in: ${out.changed_other.join(', ')}` : ''}${out.comment_ok ? '' : '; comment not added'}`.slice(0, 300) });
+    done++;
+    results.push({ ...planView(p), result: 'updated', already: !!out.already, other_changes: out.changed_other, comment_ok: out.comment_ok, comment_error: out.comment_error || '', note });
+  }
+  const version = done ? (await rerun(co, reg, by)).results[0].version : null;
+  res.json({ updated: done, failed: results.filter(r => r.result === 'failed').length, skipped: results.filter(r => r.result === 'skipped').length, results, version });
 }));
 
 router.post('/recon/exclude', gate('review'), wrap(async (req, res) => {

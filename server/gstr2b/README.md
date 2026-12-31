@@ -13,6 +13,8 @@
 | Matches by clear written rules and shows **why** every row got its status | Decide whether tax credit is **eligible** — "matched" is not "eligible". The ITC register is **Phase 2** and is not built yet |
 | Shows Books-only GST as **unresolved exposure** (with the Section 16(4) deadline), never as "lost" | Match across different GSTINs or companies, or on a vendor name / similar amount alone |
 
+**One exception (31 Dec 2026): "Update number in Zoho".** On a *suggested* match where only the invoice number differs (same supplier GSTIN, same invoice date, taxes within ±₹3), a user with the **Update document numbers in Zoho** tick can change the Zoho bill number to the GSTR-2B number — from the row (*Update number in Zoho…*) or for ticked rows in the Workbench. A list of Zoho number → GSTR-2B number is shown first; only after *Update … in Zoho* is anything changed. Only the bill number is sent; the bill is read again to prove nothing else changed, and a comment with the user's name is added to the bill. The row then shows **Matched after Updation of Document Number**. Bills only (not vendor credits or expenses); to undo, change the number back in Zoho.
+
 ## One-time setup (CFO / administrator)
 
 1. **Restart the dashboard server once** (the module's server code is new) and press **F5** in the browser. The sidebar then shows **GSTR-2B Reco** to administrators.

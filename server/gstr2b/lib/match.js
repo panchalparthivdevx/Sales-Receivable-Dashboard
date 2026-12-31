@@ -11,6 +11,8 @@
  *
  * Rules, in order (the first to claim a document wins):
  *   MANUAL  reviewer's link (honoured first; a reviewer's "not a match" block is honoured everywhere)
+ *   UPD     a reviewer's link made by "Update number in Zoho" (lib/rename.js): while Zoho still carries the GSTR-2B number and every
+ *           tax is within tolerance → "Matched after Updation of Document Number" (status "updated"), else Mismatched
  *   R1      same supplier GSTIN + type + document number (exact text) + document date, one-to-one
  *   R2      same, with the number normalised for case, spaces and punctuation only (no leading-zero change)
  *   R3      R1/R2 identity with each TAX component's difference (IGST, CGST, SGST, cess) inside its tolerance
@@ -49,6 +51,7 @@ const DEFAULTS = {
 const STATUS = {
   exact: 'Exact matched',
   tolerance: 'Matched within approved tolerance',
+  updated: 'Matched after Updation of Document Number',
   suggested: 'Suggested match — review required',
   mismatched: 'Mismatched',
   books_only: 'Books only',
@@ -201,10 +204,17 @@ function matchSet(booksIn, portalIn, settings, decisions = {}, opts = {}) {
     const ps = (lk.portal_ids || []).map(id => portalById.get(id));
     if (!bs.length || !ps.length || bs.some(x => !x || usedB.has(x.id)) || ps.some(x => !x || usedP.has(x.id))) { stale.push(lk); continue; }
     const ev = evaluate(bs, ps, S, lk.approved_tol_p);
-    emit({ status: ev.status, rule: 'MANUAL', books: bs, portal: ps,
-      decision: { mode: 'manual', by: lk.by || '', at: lk.at || '', reason: lk.reason || '', approved_from: lk.approved_from || null },
+    // UPD: the bill's number was changed in Zoho to the GSTR-2B number from this module (lib/rename.js) — honoured while Zoho still has it
+    const ren = lk.renamed || null;
+    const renamedNow = !!ren && bs.length === 1 && String(bs[0].doc_no ?? '').trim() === String(ren.to ?? '').trim();
+    const renText = ren ? (renamedNow
+      ? `Bill number changed in Zoho from "${ren.from}" to "${ren.to}" (the GSTR-2B number) by ${ren.by || lk.by || 'a reviewer'} on ${String(ren.at || lk.at || '').slice(0, 10)}.`
+      : `The bill number was changed in Zoho to "${ren.to}" from this module, but Zoho now shows "${bs[0] ? bs[0].doc_no : '?'}" — kept as a reviewer's link.`) : null;
+    emit({ status: renamedNow ? (ev.taxWithin ? 'updated' : 'mismatched') : ev.status, rule: renamedNow ? 'UPD' : 'MANUAL', books: bs, portal: ps,
+      flags: renamedNow ? ['doc_no_updated'] : [],
+      decision: { mode: 'manual', by: lk.by || '', at: lk.at || '', reason: lk.reason || '', approved_from: lk.approved_from || null, ...(ren ? { renamed: ren } : {}) },
       approved: lk.approved_tol_p || null,
-      explain: [`Linked by ${lk.by || 'a reviewer'}${lk.reason ? ` — ${lk.reason}` : ''}.`, ...describeDiffs(ev)] });
+      explain: [...(renText ? [renText] : [`Linked by ${lk.by || 'a reviewer'}${lk.reason ? ` — ${lk.reason}` : ''}.`]), ...describeDiffs(ev)] });
   }
 
   // ── R1 / R2 (+R3): identity pairing per supplier GSTIN and document type ──

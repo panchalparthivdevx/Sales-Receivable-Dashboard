@@ -79,6 +79,7 @@ const MODULES = {
       g2b_review:  'Review (link / unlink, approve suggested matches, exclude documents)',
       g2b_approve: 'Approve / lock (ITC claim decisions, period locks — Phase 2)',
       g2b_config:  'Configure (companies, GSTINs, branches, tolerances, schedule)',
+      g2b_rename:  'Update document numbers in Zoho (set a bill\'s number to the GSTR-2B number)',
     },
   },
   vendor_regs: { label: 'Vendor Registrations', sections: {} },

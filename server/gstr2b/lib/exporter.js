@@ -19,7 +19,7 @@ const FLAG_TEXT = {
   duplicate_suspected: 'Duplicate suspected', duplicate_possible: 'Possible duplicate (same date and amounts)', invalid_gstin: 'Invalid GSTIN', wrong_supplier_gstin: 'Wrong supplier GSTIN?', wrong_recipient_gstin: 'Wrong recipient GSTIN?',
   cross_period: 'Cross-period', late_reporting: 'Late reporting', early_reporting: 'Early reporting', cross_fy: 'Across financial years', amendment: 'Amendment', credit_note: 'Credit note', debit_note: 'Debit note', reverse_charge: 'Reverse charge',
   incomplete_data: 'Incomplete data', unsupported_section: 'Unsupported section', itc_not_available_per_portal: 'ITC not available per portal', date_assumed: 'Invoice date assumed (posting date)', tax_type_mismatch: 'IGST vs CGST/SGST mismatch',
-  ambiguous: 'Ambiguous (several candidates)', normalization_collision: 'Number normalisation collision', invoice_value_differs: 'Invoice value differs', taxable_differs: 'Taxable value differs', zero_tax: 'No GST on document', grouped: 'Grouped (split / consolidated)',
+  ambiguous: 'Ambiguous (several candidates)', normalization_collision: 'Number normalisation collision', invoice_value_differs: 'Invoice value differs', taxable_differs: 'Taxable value differs', doc_no_updated: 'Document number updated in Zoho', zero_tax: 'No GST on document', grouped: 'Grouped (split / consolidated)',
   zoho_changed_not_refreshed: 'Changed in Zoho — not refreshed', data_quality_note: 'Data-quality note', portal_duplicate: 'Reported twice on GSTR-2B', number_differs: 'Different document numbers',
 };
 const flagText = r => r.flags.map(f => FLAG_TEXT[f] || f).join('; ');
@@ -129,7 +129,7 @@ function build(ctx) {
   const byG = new Map();
   for (const r of rows) { const k = `${r.company}|${r.recipient_gstin}`; (byG.get(k) || byG.set(k, []).get(k)).push(r); }
   add('GSTIN summary', sheet([
-    ['Company', g => cname(g.company)], ['Recipient GSTIN', g => g.gstin], ['Rows', g => g.s.rows], ['Exact', g => g.s.by_status.exact.rows], ['Within tolerance', g => g.s.by_status.tolerance.rows], ['Suggested', g => g.s.by_status.suggested.rows], ['Mismatched', g => g.s.by_status.mismatched.rows],
+    ['Company', g => cname(g.company)], ['Recipient GSTIN', g => g.gstin], ['Rows', g => g.s.rows], ['Exact', g => g.s.by_status.exact.rows], ['Within tolerance', g => g.s.by_status.tolerance.rows], ['After number updated', g => g.s.by_status.updated.rows], ['Suggested', g => g.s.by_status.suggested.rows], ['Mismatched', g => g.s.by_status.mismatched.rows],
     ['Books only', g => g.s.by_status.books_only.rows], ['GSTR-2B only', g => g.s.by_status.portal_only.rows], ['Excluded', g => g.s.by_status.excluded.rows],
     ['Books GST', g => g.s.books.gst, 'money'], ['GSTR-2B GST', g => g.s.portal.gst, 'money'], ['Books-only GST', g => g.s.exposure.books_only_gst, 'money'], ['Time-barred', g => g.s.exposure.time_barred_gst, 'money']],
   [...byG.entries()].map(([k, list]) => ({ company: list[0].company, gstin: list[0].recipient_gstin, s: D.summarize(list, { regOf: ctx.regOf, today, soonDays: ctx.summary.exposure.soon_days }) }))));
@@ -151,7 +151,7 @@ function build(ctx) {
   const b = [['Reconciliation bridge — each component ties out independently (₹)'], [],
     ['', ...Object.keys(names).map(k => names[k])]];
   const line = (label, key) => b.push([label, ...Object.keys(names).map(c => rupees(br.components[c][key]))]);
-  line('Books — matchable documents', 'books_total'); line('   of which matched (exact + tolerance)', 'matched_books'); line('   of which suggested (not yet approved)', 'suggested_books'); line('   of which mismatched', 'mismatched_books'); line('   of which Books only', 'books_only');
+  line('Books — matchable documents', 'books_total'); line('   of which matched (exact, tolerance, number updated)', 'matched_books'); line('   of which suggested (not yet approved)', 'suggested_books'); line('   of which mismatched', 'mismatched_books'); line('   of which Books only', 'books_only');
   b.push([]); line('GSTR-2B — matchable documents', 'portal_total'); line('   of which matched', 'matched_portal'); line('   of which suggested', 'suggested_portal'); line('   of which mismatched', 'mismatched_portal'); line('   of which GSTR-2B only', 'portal_only');
   b.push([]); line('Difference: Books − GSTR-2B', 'difference'); line('Explained by the statuses above', 'explained');
   b.push(['Ties out', ...Object.keys(names).map(c => (br.components[c].ties ? 'Yes' : 'NO — investigate'))], [], ['Excluded documents (outside the bridge)'], ['Reason', 'Books docs', 'GSTR-2B docs', 'Books taxable', 'Books GST', 'GSTR-2B taxable', 'GSTR-2B GST']);

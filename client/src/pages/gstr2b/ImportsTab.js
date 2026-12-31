@@ -279,7 +279,7 @@ function UploadPanel({ meta, onChanged }) {
         {result && (
           <div style={S.ok}>
             Imported {result.statement.gstin} {result.statement.period} — version {result.statement.version}{result.statement.is_current ? ' (now current)' : ' (kept as history only)'}: {result.statement.docs} documents.
-            {result.reconciliation && result.reconciliation.summary && <> Reconciled: {result.reconciliation.summary.exact + result.reconciliation.summary.tolerance} matched, {result.reconciliation.summary.suggested} suggested, {result.reconciliation.summary.mismatched} mismatched, {result.reconciliation.summary.books_only} Books-only, {result.reconciliation.summary.portal_only} GSTR-2B-only.
+            {result.reconciliation && result.reconciliation.summary && <> Reconciled: {result.reconciliation.summary.exact + result.reconciliation.summary.tolerance + (result.reconciliation.summary.updated || 0)} matched, {result.reconciliation.summary.suggested} suggested, {result.reconciliation.summary.mismatched} mismatched, {result.reconciliation.summary.books_only} Books-only, {result.reconciliation.summary.portal_only} GSTR-2B-only.
               {result.reconciliation.changes && !result.reconciliation.changes.first_run && <> {result.reconciliation.changes.moved || 0} existing row(s) changed status.</>}</>}
             {result.reconciliation && result.reconciliation.error && <> Reconciliation did not run: {result.reconciliation.error}</>}
           </div>)}

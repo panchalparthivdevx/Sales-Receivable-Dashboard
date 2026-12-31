@@ -505,7 +505,7 @@ function create({ zr, cfgNow, readSynced = async () => null, audit = { log: asyn
   }
 
   /** Re-read one document from Zoho now (the workbench "refresh from Zoho" action) */
-  async function refreshOne(companyId, docId, by = 'user') {
+  async function refreshOne(companyId, docId, by = 'user', { detail = null } = {}) {            // detail: Zoho's answer already in hand (no GET)
     const cfg = await cfgNow();
     const co = cfg.companies.find(c => c.id === companyId);
     if (!co || co.demo) throw new Error('This company cannot be refreshed from Zoho');
@@ -515,7 +515,7 @@ function create({ zr, cfgNow, readSynced = async () => null, audit = { log: asyn
     const ctx = await buildCtx(co, st);
     const K = KINDS[doc.kind];
     let full;
-    try { full = C.fromDetail((await zr.get(co.org_id, K.detail(doc.zoho_id), {}, { paceMs: 300 }))[K.dkey], null, ctx, doc.kind); }
+    try { full = C.fromDetail(detail || (await zr.get(co.org_id, K.detail(doc.zoho_id), {}, { paceMs: 300 }))[K.dkey], null, ctx, doc.kind); }
     catch (e) {
       if (!zr.isGone(e)) throw e;
       full = { ...doc, deleted: true, deleted_at: nowIso(), excluded: 'deleted', excluded_text: C.EXCLUSIONS.deleted, detail_pending: false, hash: `deleted:${doc.id}` };

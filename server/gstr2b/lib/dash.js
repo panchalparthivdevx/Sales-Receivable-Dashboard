@@ -16,7 +16,7 @@ const T = require('./tasks');
 const DEFINITIONS = {
   books_gst: 'GST (IGST + CGST + SGST + cess) on Books documents that can be matched against GSTR-2B in the selected scope: bills with a supplier GSTIN, vendor credits (negative) and GST-bearing expenses. Excluded documents are shown separately. Not reduced for TDS.',
   portal_gst: 'GST on GSTR-2B documents in the selected scope that this phase can match (B2B, B2BA, B2B credit/debit notes and their amendments). Sections that are only imported (ISD, imports, ECO, Rule 37A) are listed under Excluded. Credit notes are negative. This is the portal\'s statement, not an eligibility decision.',
-  matched: 'Rows whose status is "Exact matched" or "Matched within approved tolerance" — by a rule or by a reviewer\'s link. A suggested match is NOT counted until a reviewer approves it.',
+  matched: 'Rows whose status is "Exact matched", "Matched within approved tolerance" or "Matched after Updation of Document Number" — by a rule or by a reviewer\'s link. A suggested match is NOT counted until a reviewer approves it.',
   doc_rate_books: 'Matched Books documents ÷ all matchable Books documents in scope (matched + suggested + mismatched + Books-only).',
   tax_rate_books: 'GST on matched Books documents ÷ GST on all matchable Books documents in scope.',
   doc_rate_portal: 'Matched GSTR-2B documents ÷ all matchable GSTR-2B documents in scope (matched + suggested + mismatched + GSTR-2B-only).',
@@ -33,7 +33,7 @@ const dayLabel = iso => (/^\d{4}-\d{2}-\d{2}$/.test(iso || '') ? `${+iso.slice(8
 const gst = a => (a ? (a.igst || 0) + (a.cgst || 0) + (a.cess || 0) + (a.sgst || 0) : 0);
 const sgn = r => (r.doc_type === 'CRN' ? -1 : 1);
 const sumSide = (views, sign) => views.reduce((a, v) => { for (const c of COMPONENTS) a[c] += sign * ((v.amounts && v.amounts[c]) || 0); return a; }, zeroAmounts());
-const MATCHED = new Set(['exact', 'tolerance']);
+const MATCHED = new Set(['exact', 'tolerance', 'updated']);
 const ATTENTION_FLAGS = ['ambiguous', 'duplicate_suspected', 'wrong_supplier_gstin', 'wrong_recipient_gstin', 'normalization_collision'];
 
 /**
@@ -95,11 +95,11 @@ function summarize(rows, { regOf = () => null, today = N.todayIST(), soonDays = 
     x.rows++; x.books_docs += r.b.length; x.portal_docs += r.p.length;
     x.books = addAmounts(x.books, sumSide(r.b, sgn(r))); x.portal = addAmounts(x.portal, sumSide(r.p, sgn(r)));
   }
-  const live = ['exact', 'tolerance', 'suggested', 'mismatched', 'books_only', 'portal_only'];
+  const live = ['exact', 'tolerance', 'updated', 'suggested', 'mismatched', 'books_only', 'portal_only'];
   const bSide = s => live.reduce((a, k) => a + (s === 'docs' ? by[k].books_docs : gst(by[k].books)), 0);
   const pSide = s => live.reduce((a, k) => a + (s === 'docs' ? by[k].portal_docs : gst(by[k].portal)), 0);
   const matchedB = MATCHED_SUM(by, 'books_docs'), matchedP = MATCHED_SUM(by, 'portal_docs');
-  const matchedBg = gst(addAmounts(by.exact.books, by.tolerance.books)), matchedPg = gst(addAmounts(by.exact.portal, by.tolerance.portal));
+  const matchedBg = gst(addAmounts(addAmounts(by.exact.books, by.tolerance.books), by.updated.books)), matchedPg = gst(addAmounts(addAmounts(by.exact.portal, by.tolerance.portal), by.updated.portal));
   const rate = (a, b) => (b ? a / b : null);
 
   // ── exposure: Books-only GST that is neither credit note nor reverse charge, by Section 16(4) deadline ──
@@ -156,14 +156,14 @@ function summarize(rows, { regOf = () => null, today = N.todayIST(), soonDays = 
     rows: rows.length, by_status: by,
     books: { docs: bSide('docs'), gst: bSide('gst'), amounts: live.reduce((a, k) => addAmounts(a, by[k].books), zeroAmounts()) },
     portal: { docs: pSide('docs'), gst: pSide('gst'), amounts: live.reduce((a, k) => addAmounts(a, by[k].portal), zeroAmounts()) },
-    matched: { rows: by.exact.rows + by.tolerance.rows, books_docs: matchedB, portal_docs: matchedP, books_gst: matchedBg, portal_gst: matchedPg },
+    matched: { rows: by.exact.rows + by.tolerance.rows + by.updated.rows, books_docs: matchedB, portal_docs: matchedP, books_gst: matchedBg, portal_gst: matchedPg },
     rates: { doc_books: rate(matchedB, bSide('docs')), tax_books: rate(matchedBg, bSide('gst')), doc_portal: rate(matchedP, pSide('docs')) },
     exposure: ex, pending_review: pending, follow_up: { vendors_with_issues: vendorsWithIssues, open_followups: followupOpen }, tasks,
     excluded: Object.values(excluded), flags: flagCounts, definitions: DEFINITIONS,
     phase2: ['Proposed eligible ITC', 'Deferred ITC', 'Ineligible ITC', 'Claimed', 'Reversed', 'Reclaimed'],
   };
 }
-function MATCHED_SUM(by, key) { return by.exact[key] + by.tolerance[key]; }
+function MATCHED_SUM(by, key) { return by.exact[key] + by.tolerance[key] + by.updated[key]; }
 
 /** Per supplier: what is open, how often, how late */
 function vendors(rows) {
@@ -200,7 +200,7 @@ function vendors(rows) {
 /** Control totals: Books and GSTR-2B tie out per component, independently; exclusions listed apart */
 function bridge(rows) {
   const out = { components: {}, excluded: {}, ties: true };
-  const parts = ['exact', 'tolerance', 'suggested', 'mismatched'];
+  const parts = ['exact', 'tolerance', 'updated', 'suggested', 'mismatched'];
   for (const c of [...COMPONENTS, 'gst']) {
     const val = (r, side) => { const v = sumSide(side === 'b' ? r.b : r.p, sgn(r)); return c === 'gst' ? gst(v) : v[c]; };
     const t = { books_total: 0, matched_books: 0, suggested_books: 0, mismatched_books: 0, books_only: 0, portal_total: 0, matched_portal: 0, suggested_portal: 0, mismatched_portal: 0, portal_only: 0 };
@@ -208,7 +208,7 @@ function bridge(rows) {
       if (r.status === 'excluded') continue;
       const b = val(r, 'b'), p = val(r, 'p');
       t.books_total += b; t.portal_total += p;
-      if (r.status === 'exact' || r.status === 'tolerance') { t.matched_books += b; t.matched_portal += p; }
+      if (MATCHED.has(r.status)) { t.matched_books += b; t.matched_portal += p; }
       else if (r.status === 'suggested') { t.suggested_books += b; t.suggested_portal += p; }
       else if (r.status === 'mismatched') { t.mismatched_books += b; t.mismatched_portal += p; }
       else if (r.status === 'books_only') t.books_only += b;

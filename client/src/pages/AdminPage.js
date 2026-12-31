@@ -80,6 +80,7 @@ const MODULES = {
       g2b_review:  'Review (link / unlink, approve suggested matches, exclude documents)',
       g2b_approve: 'Approve / lock (ITC claim decisions, period locks — Phase 2)',
       g2b_config:  'Configure (companies, GSTINs, branches, tolerances, schedule)',
+      g2b_rename:  'Update document numbers in Zoho (set a bill\'s number to the GSTR-2B number)',
     },
   },
   tds:          { label: 'TDS Dashboard',              sections: {} },
@@ -121,7 +122,7 @@ const MODULES = {
 };
 
 // Edit rights (not just viewing): ticked one by one — never by "All" or a new user's default access
-const GRANT_ONLY = new Set(['vpr_purchase_team', 'vpr_accounts_team', 'rr_edit', 'bb_review', 'bb_create_draft', 'bb_config', 'g2b_prepare', 'g2b_review', 'g2b_approve', 'g2b_config', 'fs_import', 'fs_adjust', 'fs_inputs', 't26_prepare', 't26_review', 't26_config', 'cf_plan', 'cf_payments', 'cf_config',
+const GRANT_ONLY = new Set(['vpr_purchase_team', 'vpr_accounts_team', 'rr_edit', 'bb_review', 'bb_create_draft', 'bb_config', 'g2b_prepare', 'g2b_review', 'g2b_approve', 'g2b_config', 'g2b_rename', 'fs_import', 'fs_adjust', 'fs_inputs', 't26_prepare', 't26_review', 't26_config', 'cf_plan', 'cf_payments', 'cf_config',
   'c2_initiator', 'c2_approver', 'c2_master', 'c2_rules', 'c2_admin', 'c2_auditor']);
 // Pages seen only when ticked (Sidebar `grantOnly`; the server checks the same). Every other module stays open
 // to a user saved before it existed (AuthContext.hasPerm: no entry = allowed).

@@ -24,6 +24,7 @@ const USERS = [
   { id: '4', username: 'reader', name: 'Reader', role: 'user', active: true, permissions: { gstr2b: { enabled: true, sections: {} } } },
   { id: '5', username: 'nobody', name: 'No access', role: 'user', active: true, permissions: { gstr2b: { enabled: false } } },
   { id: '6', username: 'cfo', name: 'CFO', role: 'user', active: true, permissions: { gstr2b: { enabled: true, sections: { g2b_prepare: true, g2b_review: true, g2b_config: true, g2b_approve: true } } } },
+  { id: '7', username: 'ren', name: 'Renamer', role: 'user', active: true, permissions: { gstr2b: { enabled: true, sections: { g2b_rename: true } } } },
 ];
 
 async function boot(tc) {
@@ -35,7 +36,8 @@ async function boot(tc) {
   const zr = F.makeFake();
   Object.assign(zr, { listOrganizations: async () => [{ id: F.ORG, name: 'Test Org', gst_registered: true, currency: 'INR', default: true }], listBranches: async () => F.BRANCHES,
     checkAccess: async () => ({ ok: true, credentials: 'fake', read_only: true, results: [{ label: 'Bills', ok: true }] }) });
-  router.init({ zr, loadUsers: async () => USERS, log: { error() {} } });
+  const zw = F.writeHttp(zr);                                              // Zoho writes go to the fake organisation only — never to axios
+  router.init({ zr, zohoHttp: zw, zoho: { getAccessToken: async () => 'fake-token' }, loadUsers: async () => USERS, log: { error() {} } });
   const app = express();
   app.use(express.json());
   app.use((req, res, next) => { req.user = { id: req.headers['x-user'] || '1' }; next(); });
@@ -52,7 +54,7 @@ async function boot(tc) {
   let closed = false;
   const close = async () => { if (closed) return; closed = true; router.stopScheduler(); server.closeAllConnections && server.closeAllConnections(); await new Promise(r => server.close(r)); rm(dir); };
   if (tc && tc.after) tc.after(close);                                    // always closed, even when an assertion fails
-  return { dir, server, call, zr, router, close };
+  return { dir, server, call, zr, zw, router, close };
 }
 const COMPANY = { id: 'devx', name: 'Test Co', short: 'T', org_id: F.ORG, invoice_date_field: 'cf_vendor_bill_date', credit_date_field: 'cf_bill_date', credit_number_field: 'vendor_credit_number', registrations: [{ gstin: F.REC_A, label: 'GJ', branch_ids: ['br_a'] }, { gstin: F.REC_B, label: 'MH', branch_ids: ['br_b'] }] };
 const form = (buf, name, extra = {}) => { const f = new FormData(); f.append('file', new Blob([buf]), name); for (const [k, v] of Object.entries(extra)) f.append(k, v); return f; };
@@ -61,7 +63,7 @@ test('rights: no access, read-only, preparer, reviewer, configurer — each acti
   const t = await boot(tc);
   assert.equal((await t.call('GET', '/meta', { user: '5' })).status, 403);
   assert.equal((await t.call('GET', '/meta', { user: '4' })).status, 200);
-  assert.deepEqual((await t.call('GET', '/meta', { user: '4' })).body.rights, { prepare: false, review: false, approve: false, config: false, admin: false });
+  assert.deepEqual((await t.call('GET', '/meta', { user: '4' })).body.rights, { prepare: false, review: false, approve: false, config: false, rename: false, admin: false });
   assert.equal((await t.call('PUT', '/config/companies', { user: '3', body: { companies: [COMPANY] } })).status, 403);                // reviewer cannot configure
   assert.equal((await t.call('POST', '/sync/run', { user: '4', body: { company: 'devx', mode: 'incremental' } })).status, 403);       // reader cannot sync
   assert.equal((await t.call('POST', '/recon/approve', { user: '2', body: { keys: ['x'], reason: 'r' } })).status, 403);              // preparer cannot approve
@@ -241,6 +243,80 @@ test('approving suggestions: single approval, bulk safeguards for risky ones, va
   await t.close();
 });
 
+test('Update number in Zoho: preview, right, confirmation, refusals, the change in Zoho, the new status and the audit trail', async tc => {
+  const t = await boot(tc);
+  await t.call('PUT', '/config/companies', { user: '6', body: { companies: [COMPANY] } });
+  const C = require('../lib/canonBooks');
+  const cfg = (await t.call('GET', '/meta', { user: '6' })).body;
+  const ctx = { company: cfg.companies[0], branches: new Map(F.BRANCHES.map(b => [b.id, { name: b.name, gstin: b.gstin, state: b.state_code }])), vendors: new Map() };
+  const specs = [
+    { id: 'a', no: '2025-26/CS-1163', date: '2026-10-05' },        // only the number differs → qualifies
+    { id: 'b', no: 'LZ/0012', date: '2026-10-06' },                // the GSTR-2B date is a day later → does not qualify
+    { id: 'd', no: 'K-10O', date: '2026-10-08' },                  // GSTR-2B "K-100" — but bill e of this vendor already has that number
+    { id: 'e', no: 'K-100', date: '2026-09-01' },
+  ];
+  for (const s of specs) t.zr.put('bills', F.bill({ ...s, taxable: 1000 }));
+  await books.upsertMany('devx', specs.map(s => { const x = F.bill({ ...s, taxable: 1000 }); return C.fromDetail(x.detail, x.row, ctx, 'bill'); }));
+  const buf = stmt({ b2b: [sup(F.SUP_GJ, [inv('20252026/CS/1163', '05-10-2026', 1000, 90), inv('LZ/12', '07-10-2026', 1000, 90), inv('K-100', '08-10-2026', 1000, 90)])] });
+  const pv = (await t.call('POST', '/import/preview', { user: '2', form: form(buf, 's.json') })).body;
+  await t.call('POST', '/import/commit', { user: '2', body: { preview_id: pv.preview_id } });
+  const rows = (await t.call('GET', '/recon/rows?company=devx', { user: '4' })).body.rows;
+  const by = no => rows.find(r => r.b.some(v => v.no === no));
+  for (const no of ['2025-26/CS-1163', 'LZ/0012', 'K-10O']) assert.equal(by(no).status, 'suggested', no);
+  assert.equal(by('2025-26/CS-1163').rename.ok, true); assert.equal(by('LZ/0012').rename.ok, false); assert.match(by('LZ/0012').rename.why, /dates differ/);
+  const keys = ['2025-26/CS-1163', 'LZ/0012', 'K-10O'].map(no => by(no).key);
+
+  // the right: a reviewer without the tick cannot; the user with only the tick can; admins can
+  assert.equal((await t.call('POST', '/recon/rename/preview', { user: '3', body: { keys } })).status, 403);
+  assert.equal((await t.call('GET', '/meta', { user: '7' })).body.rights.rename, true);
+  const prev = (await t.call('POST', '/recon/rename/preview', { user: '7', body: { keys } })).body;
+  assert.equal(prev.ok, 1);
+  const pr = no => prev.rows.find(r => r.from === no);
+  assert.deepEqual([pr('2025-26/CS-1163').ok, pr('2025-26/CS-1163').to], [true, '20252026/CS/1163']);
+  assert.match(pr('K-10O').why, /already has the number "K-100"/);
+  assert.equal(t.zw.calls.length, 0, 'the preview writes nothing');
+  assert.equal((await t.call('POST', '/recon/rename', { user: '7', body: { keys } })).status, 400);                         // not confirmed
+
+  // Zoho refuses → nothing recorded, the row stays a suggestion, the refusal is audited
+  t.zw.fail = { code: 13011, message: 'Transactions before 01/11/2026 are locked.' };
+  const refused = (await t.call('POST', '/recon/rename', { user: '7', body: { keys, confirm: true } })).body;
+  assert.deepEqual([refused.updated, refused.failed, refused.skipped], [0, 1, 2]);
+  assert.match(refused.results.find(r => r.from === '2025-26/CS-1163').why, /locked\. \(code 13011\)/);
+  assert.equal((await t.call('GET', '/recon/rows?company=devx', { user: '4' })).body.rows.find(r => r.b.some(v => v.id.endsWith(':a'))).status, 'suggested');
+  t.zw.fail = null;
+
+  // confirmed → Zoho's bill carries the GSTR-2B number, a comment names the user, the row shows the new status
+  const done = (await t.call('POST', '/recon/rename', { user: '7', body: { keys, confirm: true, reason: 'as per GSTR-2B' } })).body;
+  assert.deepEqual([done.updated, done.failed, done.skipped], [1, 0, 2]);
+  assert.deepEqual(t.zw.puts.map(x => [x.id, x.org, x.body]), [['a', F.ORG, { vendor_id: 'v1', bill_number: '20252026/CS/1163' }]]);
+  assert.match(t.zw.comments[0].description, /from "2025-26\/CS-1163" to "20252026\/CS\/1163".*GSTR-2B \(Nov 2026\).*Done by Renamer/);
+  assert.equal(t.zr.store.bills.get('a').detail.bill_number, '20252026/CS/1163');
+  assert.equal(t.zr.store.bills.get('d').detail.bill_number, 'K-10O');                                                     // the refused ones are untouched
+  const now = (await t.call('GET', '/recon/rows?company=devx', { user: '4' })).body.rows;
+  const a = now.find(r => r.b.some(v => v.id.endsWith(':a')));
+  assert.equal(a.status, 'updated'); assert.equal(a.rule, 'UPD'); assert.equal(a.b[0].no, '20252026/CS/1163');
+  assert.ok(a.flags.includes('doc_no_updated')); assert.equal(a.decision.renamed.by, 'Renamer');
+  const meta = (await t.call('GET', '/meta', { user: '4' })).body;
+  assert.equal(meta.statuses.updated, 'Matched after Updation of Document Number');
+  const sum = (await t.call('GET', '/recon/summary?company=devx', { user: '4' })).body.summary;
+  assert.equal(sum.by_status.updated.rows, 1); assert.equal(sum.matched.rows, sum.by_status.exact.rows + sum.by_status.tolerance.rows + 1);
+  const detail = (await t.call('GET', `/recon/row?key=${encodeURIComponent(a.key)}`, { user: '4' })).body;
+  assert.ok(detail.review.history.some(h => h.action === 'zoho_number_updated' && /2025-26\/CS-1163/.test(h.detail)));
+  const audit = (await t.call('GET', '/audit', { user: '6' })).body.entries;
+  assert.ok(audit.some(e => e.action === 'zoho.bill_number' && /"2025-26\/CS-1163" → "20252026\/CS\/1163"/.test(e.detail)));
+  assert.ok(audit.some(e => e.action === 'zoho.bill_number_failed'));
+  assert.equal((await t.call('GET', '/audit/verify', { user: '6' })).body.ok, true);
+  // an Excel export names the status
+  const res = await t.call('GET', '/export/xlsx?company=devx', { user: '4', raw: true });
+  const wb = XLSX.read(Buffer.from(await res.arrayBuffer()), { type: 'buffer' });
+  assert.ok(XLSX.utils.sheet_to_json(wb.Sheets['Detailed reconciliation']).some(r => r['Primary status'] === 'Matched after Updation of Document Number'));
+  // the demo company is never written to Zoho
+  await t.call('POST', '/demo/load', { user: '1' });
+  const demoRow = (await t.call('GET', '/recon/rows?company=demo&status=suggested', { user: '1' })).body.rows[0];
+  assert.match((await t.call('POST', '/recon/rename/preview', { user: '1', body: { keys: [demoRow.key] } })).body.error, /Demo data is never written to Zoho/);
+  await t.close();
+});
+
 test('demo data loads as a clearly separate company, reconciles every scenario, and is removed completely', async tc => {
   const t = await boot(tc);
   const r = (await t.call('POST', '/demo/load', { user: '1' })).body;
@@ -282,7 +358,7 @@ test('assignments over HTTP: the owner is one of the people who can open the mod
   const ist = n => new Date(Date.now() + 330 * 60000 + n * 86400000).toISOString().slice(0, 10);          // a date n days from today in India
   // every module user sees who a row can be given to — names only; the full user list stays with administrators
   const meta = (await t.call('GET', '/meta', { user: '4' })).body;
-  assert.deepEqual(meta.people, [{ id: '1', name: 'Admin' }, { id: '6', name: 'CFO' }, { id: '2', name: 'Preparer' }, { id: '4', name: 'Reader' }, { id: '3', name: 'Reviewer' }]);
+  assert.deepEqual(meta.people, [{ id: '1', name: 'Admin' }, { id: '6', name: 'CFO' }, { id: '2', name: 'Preparer' }, { id: '4', name: 'Reader' }, { id: '7', name: 'Renamer' }, { id: '3', name: 'Reviewer' }]);
   assert.equal(meta.admin_users, undefined);
   // chosen from the list; typed in other capitals; somebody who cannot open the module; a date that is not one
   const a = await t.call('POST', '/recon/assign', { user: '2', body: { keys: [key('INV/002')], owner_id: '4', workflow: 'vendor_followup', due: ist(-3) } });
