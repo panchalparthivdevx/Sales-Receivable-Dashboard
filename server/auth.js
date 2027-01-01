@@ -86,6 +86,8 @@ const MODULES = {
   rpt:         { label: 'Related Party Transactions', sections: {} },
   gst:         { label: 'GST Dashboard', sections: {} },
   tds:         { label: 'TDS Dashboard', sections: {} },
+  // Payment Request: seen only when ticked; each right ticked one by one (see server/payment-request/index.js `rightsOf`)
+  payment_request: { label: 'Payment Request', sections: require('./payment-request/lib/settings').SECTIONS },
   payroll:     { label: 'Payroll Dashboard', sections: {} },
   compliance:  { label: 'Compliance Dashboard', sections: {} },
   // Compliance Dashboard Vr.2.0: seen only when ticked; each right ticked one by one (see server/compliance2/lib/access.js)

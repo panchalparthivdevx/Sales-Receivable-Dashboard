@@ -84,6 +84,19 @@ const MODULES = {
     },
   },
   tds:          { label: 'TDS Dashboard',              sections: {} },
+  // Same ticks as server/payment-request/lib/settings.js SECTIONS
+  payment_request: {
+    label: 'Payment Request',
+    sections: {
+      pr_procurement: 'Procurement Team — create payment requests, upload missing bills, Procurement Remarks',
+      pr_level2:      'Level-2 approval (Anurag) — approve, return or reject procurement requests',
+      pr_accounts:    'Accounts verification (Sameer) — TDS entry, first-level Accounts approval, Accounts Remarks, Bill Booked',
+      pr_final:       'Final Accounts approval — final approve, return to Accounts verification, reject, Accounts Remarks, Bill Booked',
+      pr_gst_verify:  'Record vendor GST verification (registration and return filing, with evidence)',
+      pr_view_all:    'View all payment requests (consolidated view)',
+      pr_config:      'Configure (stage names, company access, GST due-date extensions, vendor mapping)',
+    },
+  },
   payroll:      { label: 'Payroll Dashboard',          sections: {} },
   compliance:   { label: 'Compliance Dashboard',       sections: {} },
   // Same ticks as server/compliance2/lib/access.js SECTIONS
@@ -123,10 +136,11 @@ const MODULES = {
 
 // Edit rights (not just viewing): ticked one by one — never by "All" or a new user's default access
 const GRANT_ONLY = new Set(['vpr_purchase_team', 'vpr_accounts_team', 'rr_edit', 'bb_review', 'bb_create_draft', 'bb_config', 'g2b_prepare', 'g2b_review', 'g2b_approve', 'g2b_config', 'g2b_rename', 'fs_import', 'fs_adjust', 'fs_inputs', 't26_prepare', 't26_review', 't26_config', 'cf_plan', 'cf_payments', 'cf_config',
-  'c2_initiator', 'c2_approver', 'c2_master', 'c2_rules', 'c2_admin', 'c2_auditor']);
+  'c2_initiator', 'c2_approver', 'c2_master', 'c2_rules', 'c2_admin', 'c2_auditor',
+  'pr_procurement', 'pr_level2', 'pr_accounts', 'pr_final', 'pr_gst_verify', 'pr_view_all', 'pr_config']);
 // Pages seen only when ticked (Sidebar `grantOnly`; the server checks the same). Every other module stays open
 // to a user saved before it existed (AuthContext.hasPerm: no entry = allowed).
-const TICK_ONLY_MODULES = new Set(['cashflow', 'bill_booking', 'gstr2b', 'compliance_v2', 'tds26as']);
+const TICK_ONLY_MODULES = new Set(['cashflow', 'bill_booking', 'gstr2b', 'compliance_v2', 'tds26as', 'payment_request']);
 
 // A module or right this page does not know (added on the server only) is treated the safe way: off until ticked.
 const isGrantOnly = (mod, sk) => GRANT_ONLY.has(sk) || !(MODULES[mod] && sk in MODULES[mod].sections);

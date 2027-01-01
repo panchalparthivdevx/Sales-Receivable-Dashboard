@@ -16656,6 +16656,19 @@ app.use('/api/gstr2b', gstr2b);
 app.get('/api/cron/gstr2b', cronAuth, gstr2b.cron);
 app.get('/api/cron/gstr2b-recheck', cronAuth, gstr2b.cronRecheck);
 
+// ─── Payment Request (GSTR-2B Missing Bills + PO-based vendor payment requests with approvals) ─
+// Self-contained module — see server/payment-request/README.md. It only READS: GSTR-2B Reco's saved results and Zoho Books
+// (through the GSTR-2B module's read-only reader); the vendor master from each organisation's central sync data when there is one.
+const paymentRequest = require('./payment-request');
+paymentRequest.init({
+  readSynced: async (orgId, entity) => {
+    if (String(orgId) === String(process.env.ZOHO_ORG_ID)) return _devxSyncEngine.readSyncedData(entity);
+    const co = Object.values(companyCtx.COMPANIES).find(c => String(c.orgId) === String(orgId));
+    return co && _companyEngines[co.id] ? _companyEngines[co.id].readSyncedData(entity) : null;
+  },
+});
+app.use('/api/payment-request', paymentRequest);
+
 // ─── Financial Reporting (Financial Statements page: imported workbooks → statements, reconciliation, analytics) ─
 // Self-contained module — see server/fin-reporting/README.md. It never writes to Zoho; the balance sheet and P&L already in
 // this module (financial_bs_data / financial_pl_data) are read only to compare them with the imported figures.

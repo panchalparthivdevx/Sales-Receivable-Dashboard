@@ -26,6 +26,7 @@ import ComplianceDashboard from './pages/ComplianceDashboard';
 import Compliance2 from './pages/Compliance2';
 import BillBooking from './pages/BillBooking';
 import Gstr2bReco from './pages/Gstr2bReco';
+import PaymentRequest from './pages/PaymentRequest';
 import Tds26asReco from './pages/Tds26asReco';
 import CashFlow from './pages/CashFlow';
 
@@ -97,6 +98,8 @@ function AppInner() {
           {/* Granted explicitly (the server checks the same) */}
           {page === 'gstr2b' && (user.role === 'admin' || user.permissions?.gstr2b?.enabled === true) && <Gstr2bReco />}
           {page === 'tds'          && hasModule('tds')          && <TDSDashboard />}
+          {/* Granted explicitly (the server checks the same) */}
+          {page === 'payment-request' && (user.role === 'admin' || user.permissions?.payment_request?.enabled === true) && <PaymentRequest />}
           {page === 'payroll'      && hasModule('payroll')      && <PayrollDashboard />}
           {page === 'compliance'   && hasModule('compliance')   && <ComplianceDashboard />}
           {/* Granted explicitly (the server checks the same) */}

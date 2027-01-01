@@ -41,6 +41,9 @@ server/compliance2/data/
 server/compliance2/files/
 # Revenue Report: its copy of the three companies' invoices, credit notes, journals, dashboard edits and edit log
 server/revenue-report/data/
+# Payment Request: uploaded bills, supporting documents, GST evidence, requests and approvals (confidential, never in git)
+server/payment-request/data/
+server/payment-request/files/
 
 # Company documents and data — stay on this PC, never in git (deployed data lives in Neon)
 Client Agreements/

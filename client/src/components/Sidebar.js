@@ -4,7 +4,7 @@ import {
   Landmark, Users, ShieldCheck, BarChart3,
   ChevronLeft, ChevronRight, ChevronDown, GitMerge, ClipboardList,
   Settings, LogOut, CreditCard, TrendingDown, Inbox, Activity, BookOpen, Target, BadgeCheck, RefreshCw,
-  ScanText, GitCompareArrows, FileCheck2, Building2, Repeat, Wallet,
+  ScanText, GitCompareArrows, FileCheck2, Building2, Repeat, Wallet, HandCoins,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -28,6 +28,8 @@ const NAV = [
   // grantOnly: shown only to admins and to users ticked for it in User Settings
   { id: 'gstr2b',       label: 'GSTR-2B Reco',          icon: GitCompareArrows, live: true, module: 'gstr2b', grantOnly: true },
   { id: 'tds',          label: 'TDS Dashboard',         icon: Percent,      live: true,  module: 'tds' },
+  // grantOnly: shown only to admins and to users ticked for it in User Settings
+  { id: 'payment-request', label: 'Payment Request',    icon: HandCoins,    live: true,  module: 'payment_request', grantOnly: true },
   { id: 'banking',      label: 'Banking Dashboard',     icon: Landmark,     live: false },
   { id: 'payroll',      label: 'Payroll Dashboard',     icon: Users,        live: true,  module: 'payroll' },
   { id: 'compliance',   label: 'Compliance Dashboard',  icon: ShieldCheck,  live: true,  module: 'compliance' },

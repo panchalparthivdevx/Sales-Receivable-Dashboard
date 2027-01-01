@@ -26,6 +26,9 @@ server/bill-booking/tests/
 server/gstr2b/files/
 server/gstr2b/data/
 server/gstr2b/tests/
+server/payment-request/data/
+server/payment-request/files/
+server/payment-request/tests/
 server/compliance/data/
 server/compliance/backups/
 compliance_storage/
